@@ -22,6 +22,8 @@ export const PERMISSION_CODES = [
   "clients:manage",
   "team:view",
   "team:manage",
+  "services:view",
+  "services:manage",
   "compensation:view",
   "schedule:view",
   "schedule:manage",
@@ -72,6 +74,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "clients:manage",
     "team:view",
     "team:manage",
+    "services:view",
+    "services:manage",
     "compensation:view",
     "schedule:view",
     "schedule:manage",
@@ -89,6 +93,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "clients:manage",
     "team:view",
     "team:manage",
+    "services:view",
+    "services:manage",
     "schedule:view",
     "schedule:manage",
     "profile:view_own",
@@ -97,6 +103,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "operations:view",
     "clients:view",
     "clients:manage",
+    "services:view",
     "schedule:view",
     "schedule:manage",
     "profile:view_own",
@@ -131,6 +138,8 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "clients:manage",
     "team:view",
     "team:manage",
+    "services:view",
+    "services:manage",
     "compensation:view",
     "schedule:view",
     "schedule:manage",
@@ -292,6 +301,26 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Gerenciar equipe e profissionais",
           description:
             "Permite cadastrar, editar, vincular unidades e inativar colaboradores/profissionais.",
+        },
+      ],
+    },
+    {
+      id: "servicos",
+      label: "Serviços e disponibilidade",
+      description:
+        "Catálogo de serviços, habilitações e grades de horários de atendimento.",
+      permissions: [
+        {
+          code: "services:view",
+          label: "Visualizar serviços e disponibilidade",
+          description:
+            "Permite consultar catálogo, preços, durações e horários livres.",
+        },
+        {
+          code: "services:manage",
+          label: "Gerenciar serviços e horários",
+          description:
+            "Permite editar catálogo, habilitar profissionais e configurar grades/exceções.",
         },
       ],
     },

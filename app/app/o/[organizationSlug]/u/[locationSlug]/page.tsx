@@ -6,6 +6,7 @@ import {
   ContactRound,
   KeyRound,
   MapPin,
+  Scissors,
   ShieldCheck,
   UserCog,
   Users,
@@ -55,6 +56,8 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "clients:manage": "Cadastrar, editar e inativar clientes",
   "team:view": "Consultar equipe e profissionais",
   "team:manage": "Cadastrar, editar e vincular equipe e profissionais",
+  "services:view": "Consultar serviços, preços e disponibilidade",
+  "services:manage": "Gerenciar catálogo de serviços e grades de horários",
   "compensation:view": "Remuneração e comissões (restrito)",
   "schedule:view": "Agenda da unidade (etapa futura)",
   "schedule:manage": "Operação de agenda (etapa futura)",
@@ -91,6 +94,7 @@ async function UnitHomeContent({
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
+  const canSeeServices = scope.permissions.includes("services:view");
   const canSeeAccess =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -192,6 +196,34 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Abrir equipe</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeeServices ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <Scissors className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Serviços e horários</CardTitle>
+                <CardDescription>
+                  Catálogo de serviços, habilitações por profissional, horários
+                  semanais, pausas e exceções da unidade.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/servicos`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir serviços e horários</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>
