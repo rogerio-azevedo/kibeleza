@@ -1227,5 +1227,111 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
     expect(moved.durationMinutesSnapshot).toBe(75);
     expect(moved.endMinute).toBe(15 * 60 + 15);
     expect(moved.bookingSource).toBe("professional");
+    expect(moved.isFirstVisit).toBe(true);
+
+    // 6) Valida cálculo dinâmico de "1ª vez" (isFirstVisit):
+    // Habilita expediente na quinta-feira (weekday = 4 -> 2026-07-16) para testar retorno em data futura
+    const NEXT_DAY = "2026-07-16";
+    await setLocationHoursRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/location-hours",
+        "PUT",
+        ownerCookie,
+        {
+          intervals: [
+            { weekday: 3, startMinute: "08:00", endMinute: "20:00" },
+            { weekday: 4, startMinute: "08:00", endMinute: "20:00" },
+          ],
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    await setProfScheduleRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/professionals/${prof1Id}/schedule`,
+        "PUT",
+        ownerCookie,
+        {
+          intervals: [
+            { weekday: 3, startMinute: "08:00", endMinute: "12:00" },
+            { weekday: 3, startMinute: "13:00", endMinute: "19:00" },
+            { weekday: 4, startMinute: "08:00", endMinute: "18:00" },
+          ],
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          professionalId: prof1Id,
+        }),
+      },
+    );
+
+    // customer1 já teve atendimento válido em TEST_DATE (moved), então no dia seguinte é recorrente (isFirstVisit: false)
+    const returningRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: NEXT_DAY,
+          startTime: "09:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(returningRes.status).toBe(201);
+    const { appointment: returningAppt } = await returningRes.json();
+    expect(returningAppt.isFirstVisit).toBe(false);
+
+    // Se o atendimento anterior de customer1 for cancelado, o do dia seguinte volta a ser 1ª vez!
+    await transitionAppointmentStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${blueAppt.id}/status`,
+        "POST",
+        recepCookie,
+        { expectedVersion: moved.version, status: "cancelled" },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: blueAppt.id,
+        }),
+      },
+    );
+
+    const nextDayBoardRes = await getAgendaRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments?date=${NEXT_DAY}`,
+        "GET",
+        recepCookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    const nextDayBoard = await nextDayBoardRes.json();
+    const checkedNextDay = nextDayBoard.appointments.find(
+      (a: { id: string }) => a.id === returningAppt.id,
+    );
+    expect(checkedNextDay?.isFirstVisit).toBe(true);
   });
 });

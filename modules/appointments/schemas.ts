@@ -155,6 +155,7 @@ export type AppointmentDTO = {
   timezone: string;
   status: AppointmentStatus;
   bookingSource: BookingSource;
+  isFirstVisit: boolean;
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;

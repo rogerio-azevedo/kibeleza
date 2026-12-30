@@ -17,6 +17,7 @@ import {
   Plus,
   Search,
   Smartphone,
+  Star,
   UserPlus,
   XCircle,
 } from "lucide-react";
@@ -212,10 +213,21 @@ type DragInteraction = {
   appointment: AppointmentDTO;
   originClientX: number;
   originClientY: number;
+  grabOffsetY: number;
+  pointerClientX: number;
+  pointerClientY: number;
   hasMoved: boolean;
   previewProfId: string;
   previewStartMinute: number;
   previewDuration: number;
+};
+
+type OptimisticMove = {
+  appointmentId: string;
+  baseVersion: number;
+  professionalProfileId: string;
+  startMinute: number;
+  durationMinutesSnapshot: number;
 };
 
 export function AgendaBoard({
@@ -266,6 +278,9 @@ export function AgendaBoard({
   // Interação de Drag & Drop (mover) e Resize pela borda inferior
   const [dragState, setDragState] = useState<DragInteraction | null>(null);
   const dragStateRef = useRef<DragInteraction | null>(null);
+  const [optimisticMove, setOptimisticMove] = useState<OptimisticMove | null>(
+    null,
+  );
 
   // Sheet de novo agendamento
   const [bookingOpen, setBookingOpen] = useState(false);
@@ -341,8 +356,28 @@ export function AgendaBoard({
     );
   }, [board.professionals, selectedProfFilter]);
 
+  const effectiveAppointments = useMemo(() => {
+    if (!optimisticMove) return board.appointments;
+    return board.appointments.map((a) => {
+      if (
+        a.id === optimisticMove.appointmentId &&
+        a.version === optimisticMove.baseVersion
+      ) {
+        return {
+          ...a,
+          professionalProfileId: optimisticMove.professionalProfileId,
+          startMinute: optimisticMove.startMinute,
+          endMinute:
+            optimisticMove.startMinute + optimisticMove.durationMinutesSnapshot,
+          durationMinutesSnapshot: optimisticMove.durationMinutesSnapshot,
+        };
+      }
+      return a;
+    });
+  }, [board.appointments, optimisticMove]);
+
   const visibleAppointments = useMemo(() => {
-    return board.appointments.filter((a) => {
+    return effectiveAppointments.filter((a) => {
       if (!showCancelled && a.status === "cancelled") return false;
       if (
         selectedProfFilter !== "all" &&
@@ -352,7 +387,7 @@ export function AgendaBoard({
       }
       return true;
     });
-  }, [board.appointments, selectedProfFilter, showCancelled]);
+  }, [effectiveAppointments, selectedProfFilter, showCancelled]);
 
   const timeTicks = useMemo(() => {
     const ticks: number[] = [];
@@ -413,6 +448,15 @@ export function AgendaBoard({
           (p) => p.professionalProfileId === finalInteraction.previewProfId,
         )?.displayName ?? appt.professionalDisplayName;
 
+      // Posicionamento otimista imediato para evitar "piscar" de volta enquanto o servidor confirma
+      setOptimisticMove({
+        appointmentId: appt.id,
+        baseVersion: appt.version,
+        professionalProfileId: finalInteraction.previewProfId,
+        startMinute: finalInteraction.previewStartMinute,
+        durationMinutesSnapshot: finalInteraction.previewDuration,
+      });
+
       setFeedback(null);
       startTransition(async () => {
         const res = await rescheduleAppointmentAction({
@@ -428,6 +472,7 @@ export function AgendaBoard({
         });
 
         if (!res.ok) {
+          setOptimisticMove(null);
           setFeedback({
             type: "error",
             message:
@@ -458,102 +503,267 @@ export function AgendaBoard({
     [board.professionals, locationSlug, organizationSlug, router],
   );
 
-  // Listeners globais de pointer para Drag & Drop e Resize pela borda inferior
+  // Avalia visualmente se o destino do Drag & Drop / Resize está livre
+  const dragPreviewStatus = useMemo(() => {
+    if (!dragState?.hasMoved) {
+      return { valid: true, reason: null as string | null };
+    }
+    const appt = dragState.appointment;
+    const targetCol = board.professionals.find(
+      (p) => p.professionalProfileId === dragState.previewProfId,
+    );
+    if (!targetCol) {
+      return { valid: false, reason: "Profissional indisponível" };
+    }
+
+    if (dragState.previewProfId !== appt.professionalProfileId) {
+      const svc = board.bookableServices.find((s) => s.id === appt.serviceId);
+      if (
+        svc &&
+        !svc.enabledProfessionals.some(
+          (p) => p.professionalProfileId === dragState.previewProfId,
+        )
+      ) {
+        return {
+          valid: false,
+          reason: `${targetCol.displayName} não faz ${appt.serviceNameSnapshot}`,
+        };
+      }
+    }
+
+    const startM = dragState.previewStartMinute;
+    const endM = startM + dragState.previewDuration;
+    if (!isRangeCoveredByIntervals(targetCol.workingIntervals, startM, endM)) {
+      return { valid: false, reason: "Fora do expediente / pausa" };
+    }
+    const hitsBlock = targetCol.blockedIntervals.some(
+      (b) => startM < b.endMinute && endM > b.startMinute,
+    );
+    if (hitsBlock) {
+      return { valid: false, reason: "Horário bloqueado" };
+    }
+    const hitsAppt = board.appointments.some(
+      (other) =>
+        other.id !== appt.id &&
+        other.professionalProfileId === dragState.previewProfId &&
+        other.status !== "cancelled" &&
+        other.status !== "no_show" &&
+        startM < other.endMinute &&
+        endM > other.startMinute,
+    );
+    if (hitsAppt) {
+      return { valid: false, reason: "Horário já ocupado" };
+    }
+
+    return { valid: true, reason: null as string | null };
+  }, [dragState, board.professionals, board.bookableServices, board.appointments]);
+
+  // Listeners globais de pointer + auto-scroll suave nas bordas para arrastar de manhã até a tarde
   const isInteracting = dragState !== null;
   useEffect(() => {
     if (!isInteracting) return;
 
-    function handlePointerMove(e: PointerEvent) {
-      const current = dragStateRef.current;
-      if (!current) return;
+    let rafId: number | null = null;
+    const previousUserSelect = document.body.style.userSelect;
+    const previousCursor = document.body.style.cursor;
 
-      const dx = e.clientX - current.originClientX;
-      const dy = e.clientY - current.originClientY;
-      const movedEnough = current.hasMoved || Math.hypot(dx, dy) >= 6;
+    function computeNextFromCoords(
+      current: DragInteraction,
+      clientX: number,
+      clientY: number,
+    ): DragInteraction {
+      const dx = clientX - current.originClientX;
+      const dy = clientY - current.originClientY;
+      const movedEnough = current.hasMoved || Math.hypot(dx, dy) >= 5;
 
-      if (!movedEnough) return;
+      if (!movedEnough) {
+        return {
+          ...current,
+          pointerClientX: clientX,
+          pointerClientY: clientY,
+        };
+      }
 
-      const snappedDeltaMins =
-        Math.round(dy / PX_PER_MINUTE / SLOT_STEP) * SLOT_STEP;
+      let targetProfId =
+        current.mode === "move"
+          ? current.previewProfId
+          : current.appointment.professionalProfileId;
 
-      let nextState: DragInteraction;
+      if (current.mode === "move") {
+        for (const [profId, el] of columnRefs.current.entries()) {
+          const rect = el.getBoundingClientRect();
+          if (clientX >= rect.left && clientX <= rect.right) {
+            targetProfId = profId;
+            break;
+          }
+        }
+      }
+
+      const colEl =
+        columnRefs.current.get(targetProfId) ??
+        columnRefs.current.get(current.appointment.professionalProfileId);
+
+      if (!colEl) {
+        return {
+          ...current,
+          hasMoved: true,
+          pointerClientX: clientX,
+          pointerClientY: clientY,
+          previewProfId: targetProfId,
+        };
+      }
+
+      const colRect = colEl.getBoundingClientRect();
+
       if (current.mode === "resize") {
+        const pointerMinute =
+          board.gridStartMinute + (clientY - colRect.top) / PX_PER_MINUTE;
+        const rawDuration = pointerMinute - current.appointment.startMinute;
+        const snappedDur = Math.round(rawDuration / SLOT_STEP) * SLOT_STEP;
         const maxDuration = Math.min(
           600,
           board.gridEndMinute - current.appointment.startMinute,
         );
-        const nextDur = Math.max(
-          SLOT_STEP,
-          Math.min(
-            maxDuration,
-            current.appointment.durationMinutesSnapshot + snappedDeltaMins,
-          ),
-        );
-        nextState = {
+        const nextDur = Math.max(SLOT_STEP, Math.min(maxDuration, snappedDur));
+
+        return {
           ...current,
           hasMoved: true,
+          pointerClientX: clientX,
+          pointerClientY: clientY,
           previewDuration: nextDur,
-        };
-      } else {
-        const maxStart =
-          board.gridEndMinute - current.appointment.durationMinutesSnapshot;
-        const nextStart = Math.max(
-          board.gridStartMinute,
-          Math.min(maxStart, current.appointment.startMinute + snappedDeltaMins),
-        );
-
-        let hoveredProfId = current.previewProfId;
-        for (const [profId, el] of columnRefs.current.entries()) {
-          const rect = el.getBoundingClientRect();
-          if (e.clientX >= rect.left && e.clientX <= rect.right) {
-            hoveredProfId = profId;
-            break;
-          }
-        }
-
-        nextState = {
-          ...current,
-          hasMoved: true,
-          previewProfId: hoveredProfId,
-          previewStartMinute: nextStart,
         };
       }
 
+      // Modo "move": calcula o horário diretamente pela posição real na coluna (imune à rolagem!)
+      const cardTopInColPx = clientY - current.grabOffsetY - colRect.top;
+      const rawStartMinute =
+        board.gridStartMinute + cardTopInColPx / PX_PER_MINUTE;
+      const snappedStart = Math.round(rawStartMinute / SLOT_STEP) * SLOT_STEP;
+      const maxStart =
+        board.gridEndMinute - current.appointment.durationMinutesSnapshot;
+      const nextStart = Math.max(
+        board.gridStartMinute,
+        Math.min(maxStart, snappedStart),
+      );
+
+      return {
+        ...current,
+        hasMoved: true,
+        pointerClientX: clientX,
+        pointerClientY: clientY,
+        previewProfId: targetProfId,
+        previewStartMinute: nextStart,
+      };
+    }
+
+    function applyUpdate(clientX: number, clientY: number) {
+      const current = dragStateRef.current;
+      if (!current) return;
+      const nextState = computeNextFromCoords(current, clientX, clientY);
+      if (nextState.hasMoved && !current.hasMoved) {
+        document.body.style.userSelect = "none";
+        document.body.style.cursor =
+          nextState.mode === "resize" ? "ns-resize" : "grabbing";
+      }
       dragStateRef.current = nextState;
       setDragState(nextState);
     }
 
-    function handlePointerUp() {
+    function handlePointerMove(e: PointerEvent) {
+      applyUpdate(e.clientX, e.clientY);
+    }
+
+    function handleScroll() {
+      const current = dragStateRef.current;
+      if (!current || !current.hasMoved) return;
+      applyUpdate(current.pointerClientX, current.pointerClientY);
+    }
+
+    function runAutoScrollLoop() {
+      const current = dragStateRef.current;
+      if (!current) return;
+
+      if (current.hasMoved) {
+        const edgeZone = 115;
+        const vh = window.innerHeight;
+        let scrollDelta = 0;
+
+        if (current.pointerClientY > vh - edgeZone) {
+          const intensity = Math.min(
+            1,
+            (current.pointerClientY - (vh - edgeZone)) / edgeZone,
+          );
+          scrollDelta = Math.round(6 + intensity * 18);
+        } else if (current.pointerClientY < edgeZone) {
+          const intensity = Math.min(
+            1,
+            (edgeZone - current.pointerClientY) / edgeZone,
+          );
+          scrollDelta = -Math.round(6 + intensity * 18);
+        }
+
+        if (scrollDelta !== 0) {
+          const beforeY = window.scrollY;
+          window.scrollBy(0, scrollDelta);
+          if (window.scrollY !== beforeY) {
+            applyUpdate(current.pointerClientX, current.pointerClientY);
+          }
+        }
+      }
+
+      rafId = window.requestAnimationFrame(runAutoScrollLoop);
+    }
+
+    rafId = window.requestAnimationFrame(runAutoScrollLoop);
+
+    function finishInteraction(commit: boolean) {
       const current = dragStateRef.current;
       dragStateRef.current = null;
       setDragState(null);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
 
       if (!current) return;
       if (current.hasMoved) {
         suppressNextClickRef.current = true;
         window.setTimeout(() => {
           suppressNextClickRef.current = false;
-        }, 120);
-        commitDragInteraction(current);
+        }, 140);
+        if (commit) {
+          commitDragInteraction(current);
+        }
       }
+    }
+
+    function handlePointerUp() {
+      finishInteraction(true);
+    }
+
+    function handlePointerCancel() {
+      finishInteraction(false);
     }
 
     function handleKeyDown(e: KeyboardEvent) {
       if (e.key === "Escape") {
-        dragStateRef.current = null;
-        setDragState(null);
+        finishInteraction(false);
       }
     }
 
     window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("scroll", handleScroll, { passive: true });
     window.addEventListener("pointerup", handlePointerUp);
-    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerCancel);
     window.addEventListener("keydown", handleKeyDown);
 
     return () => {
+      if (rafId !== null) window.cancelAnimationFrame(rafId);
+      document.body.style.userSelect = previousUserSelect;
+      document.body.style.cursor = previousCursor;
       window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("scroll", handleScroll);
       window.removeEventListener("pointerup", handlePointerUp);
-      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerCancel);
       window.removeEventListener("keydown", handleKeyDown);
     };
   }, [
@@ -577,11 +787,23 @@ export function AgendaBoard({
     }
     e.preventDefault();
 
+    const cardEl = (e.currentTarget as HTMLElement).closest(
+      "[data-appointment-card]",
+    );
+    const cardRect = cardEl?.getBoundingClientRect();
+    const grabOffsetY =
+      mode === "move" && cardRect
+        ? Math.max(0, Math.min(cardRect.height, e.clientY - cardRect.top))
+        : 0;
+
     const initial: DragInteraction = {
       mode,
       appointment: appt,
       originClientX: e.clientX,
       originClientY: e.clientY,
+      grabOffsetY,
+      pointerClientX: e.clientX,
+      pointerClientY: e.clientY,
       hasMoved: false,
       previewProfId: appt.professionalProfileId,
       previewStartMinute: appt.startMinute,
@@ -1165,6 +1387,13 @@ export function AgendaBoard({
               <span className="h-3 w-3 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
               Bloqueio
             </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
+              <span className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[10px] leading-tight text-[#92400E]">
+                <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                1ª vez
+              </span>
+              Primeira visita
+            </span>
           </div>
         </CardContent>
       </Card>
@@ -1422,25 +1651,32 @@ export function AgendaBoard({
                     {/* Ghost de destino durante Drag & Drop (mover) */}
                     {moveGhostHere ? (
                       <div
+                        data-drop-ghost="true"
                         style={{
                           top: `${(moveGhostHere.previewStartMinute - board.gridStartMinute) * PX_PER_MINUTE}px`,
                           height: `${Math.max(38, moveGhostHere.previewDuration * PX_PER_MINUTE - 2)}px`,
                         }}
-                        className="pointer-events-none absolute inset-x-1 z-30 flex flex-col justify-between rounded-[8px] border-2 border-dashed border-primary bg-primary/15 px-2 py-1 text-left shadow-md"
+                        className={cn(
+                          "pointer-events-none absolute inset-x-1 z-30 flex flex-col justify-between rounded-[8px] border-2 border-dashed px-2 py-1 text-left shadow-md",
+                          dragPreviewStatus.valid
+                            ? "border-[#185A3F] bg-[#D2EDDF]/90 text-[#0F3928]"
+                            : "border-[#A62D32] bg-[#FDECEC]/95 text-[#7A1E22]",
+                        )}
                       >
                         <div className="space-y-0.5">
-                          <span className="inline-block rounded-xs bg-primary px-1.5 py-0.25 text-[10px] font-semibold text-primary-foreground">
-                            Soltar em{" "}
-                            {formatMinutesToHHMM(
-                              moveGhostHere.previewStartMinute,
+                          <span
+                            className={cn(
+                              "inline-block rounded-xs px-1.5 py-0.25 text-[10px] font-semibold text-white",
+                              dragPreviewStatus.valid
+                                ? "bg-[#185A3F]"
+                                : "bg-[#A62D32]",
                             )}
-                            –
-                            {formatMinutesToHHMM(
-                              moveGhostHere.previewStartMinute +
-                                moveGhostHere.previewDuration,
-                            )}
+                          >
+                            {dragPreviewStatus.valid
+                              ? `Soltar em ${formatMinutesToHHMM(moveGhostHere.previewStartMinute)}–${formatMinutesToHHMM(moveGhostHere.previewStartMinute + moveGhostHere.previewDuration)}`
+                              : `${dragPreviewStatus.reason ?? "Indisponível"} · ${formatMinutesToHHMM(moveGhostHere.previewStartMinute)}`}
                           </span>
-                          <p className="truncate text-xs font-semibold text-foreground">
+                          <p className="truncate text-xs font-semibold">
                             {moveGhostHere.appointment.customerName}
                           </p>
                         </div>
@@ -1487,12 +1723,21 @@ export function AgendaBoard({
                         board.canManage &&
                         (appt.status === "scheduled" ||
                           appt.status === "confirmed");
+                      const showThirdLine = canDragOrResize
+                        ? height >= 70
+                        : height >= 56;
+                      const showCornerFirstVisit =
+                        appt.isFirstVisit && height >= 70;
+                      const showInlineFirstVisit =
+                        appt.isFirstVisit && !showCornerFirstVisit;
 
                       return (
                         <div
                           key={appt.id}
                           data-appointment-card={appt.id}
-                          title={`${appt.customerName} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${visual.isProfessionalHighlight ? " · Via Profissional (App)" : ""}`}
+                          draggable={false}
+                          onDragStart={(e) => e.preventDefault()}
+                          title={`${appt.customerName}${appt.isFirstVisit ? " (1ª vez no salão)" : ""} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${visual.isProfessionalHighlight ? " · Via Profissional (App)" : ""}`}
                           role="button"
                           tabIndex={0}
                           onPointerDown={
@@ -1509,13 +1754,16 @@ export function AgendaBoard({
                           }}
                           style={{ top: `${top}px`, height: `${height}px` }}
                           className={cn(
-                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-l-4 px-2 pt-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-l-4 px-2 pt-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring select-none",
                             canDragOrResize
-                              ? "pb-3 cursor-grab active:cursor-grabbing"
+                              ? "pb-3 touch-none cursor-grab active:cursor-grabbing"
                               : "pb-1 cursor-pointer",
                             visual.cardClass,
                             isBeingMoved && "opacity-35",
-                            isBeingResized && "z-30 ring-2 ring-primary shadow-md",
+                            isBeingResized &&
+                              (dragPreviewStatus.valid
+                                ? "z-30 ring-2 ring-[#185A3F] shadow-md"
+                                : "z-30 ring-2 ring-[#A62D32] shadow-md"),
                           )}
                         >
                           <div className="min-w-0 space-y-0.5">
@@ -1565,20 +1813,36 @@ export function AgendaBoard({
                               </span>
                             </div>
 
-                            <p
-                              className={cn(
-                                "truncate text-xs font-semibold leading-tight",
-                                visual.textClass,
-                              )}
-                            >
-                              {appt.customerName}
-                            </p>
+                            <div className="flex items-center justify-between gap-1 min-w-0">
+                              <p
+                                className={cn(
+                                  "truncate text-xs font-semibold leading-tight",
+                                  visual.textClass,
+                                )}
+                              >
+                                {appt.customerName}
+                              </p>
+                              {showInlineFirstVisit ? (
+                                <span
+                                  data-first-visit-badge={appt.id}
+                                  title="Primeira vez deste cliente no salão"
+                                  className="pointer-events-none inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[9.5px] font-bold leading-tight text-[#92400E]"
+                                >
+                                  <Star
+                                    className="h-2.5 w-2.5 shrink-0 fill-current"
+                                    aria-hidden="true"
+                                  />
+                                  1ª vez
+                                </span>
+                              ) : null}
+                            </div>
 
-                            {(canDragOrResize ? height >= 70 : height >= 56) ? (
+                            {showThirdLine ? (
                               <p
                                 className={cn(
                                   "truncate text-[11px] leading-tight",
                                   visual.subTextClass,
+                                  showCornerFirstVisit && "pr-14",
                                 )}
                               >
                                 {appt.serviceNameSnapshot} ·{" "}
@@ -1586,6 +1850,24 @@ export function AgendaBoard({
                               </p>
                             ) : null}
                           </div>
+
+                          {/* Badge "1ª vez" no canto inferior direito do cartão */}
+                          {showCornerFirstVisit ? (
+                            <span
+                              data-first-visit-badge={appt.id}
+                              title="Primeira vez deste cliente no salão"
+                              className={cn(
+                                "pointer-events-none absolute right-1.5 inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#92400E] shadow-2xs",
+                                canDragOrResize ? "bottom-3.5" : "bottom-1.5",
+                              )}
+                            >
+                              <Star
+                                className="h-2.5 w-2.5 shrink-0 fill-current"
+                                aria-hidden="true"
+                              />
+                              1ª vez
+                            </span>
+                          ) : null}
 
                           {/* Alça inferior (=) para estender/reduzir duração arrastando */}
                           {canDragOrResize ? (
@@ -1743,22 +2025,36 @@ export function AgendaBoard({
                                   {formatMinutesToHHMM(appt.startMinute)}–
                                   {formatMinutesToHHMM(appt.endMinute)}
                                 </span>
-                                <span
-                                  className={cn(
-                                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
-                                    visual.pillClass,
-                                  )}
-                                >
-                                  {visual.isProfessionalHighlight ? (
-                                    <Smartphone
-                                      className="h-3 w-3"
-                                      aria-hidden="true"
-                                    />
+                                <div className="flex flex-wrap items-center gap-1">
+                                  {appt.isFirstVisit ? (
+                                    <span
+                                      data-first-visit-badge={appt.id}
+                                      className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-bold text-[#92400E]"
+                                    >
+                                      <Star
+                                        className="h-3 w-3 fill-current"
+                                        aria-hidden="true"
+                                      />
+                                      1ª vez
+                                    </span>
                                   ) : null}
-                                  {visual.isProfessionalHighlight
-                                    ? "Via Profissional"
-                                    : APPOINTMENT_STATUS_LABELS[appt.status]}
-                                </span>
+                                  <span
+                                    className={cn(
+                                      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                                      visual.pillClass,
+                                    )}
+                                  >
+                                    {visual.isProfessionalHighlight ? (
+                                      <Smartphone
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                    ) : null}
+                                    {visual.isProfessionalHighlight
+                                      ? "Via Profissional"
+                                      : APPOINTMENT_STATUS_LABELS[appt.status]}
+                                  </span>
+                                </div>
                               </div>
                               <p
                                 className={cn(
@@ -2288,6 +2584,15 @@ export function AgendaBoard({
                   <Badge variant={statusBadgeVariant(activeAppointment.status)}>
                     {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
                   </Badge>
+                  {activeAppointment.isFirstVisit ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-2.5 py-0.5 text-xs font-semibold text-[#92400E]">
+                      <Star
+                        className="h-3 w-3 fill-current"
+                        aria-hidden="true"
+                      />
+                      1ª vez no salão
+                    </span>
+                  ) : null}
                   {activeAppointment.bookingSource === "professional" ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#1D63B8] px-2.5 py-0.5 text-xs font-medium text-white">
                       <Smartphone className="h-3 w-3" aria-hidden="true" />
@@ -2565,6 +2870,32 @@ export function AgendaBoard({
           </div>
         ) : null}
       </Sheet>
+
+      {/* Indicador flutuante junto ao cursor durante Drag & Drop */}
+      {dragState?.hasMoved && dragState.mode === "move" ? (
+        <div
+          aria-hidden="true"
+          style={{
+            left: `${dragState.pointerClientX + 14}px`,
+            top: `${Math.max(12, dragState.pointerClientY - 22)}px`,
+          }}
+          className={cn(
+            "pointer-events-none fixed z-50 max-w-[240px] rounded-[8px] border px-2.5 py-1.5 text-xs shadow-lg",
+            dragPreviewStatus.valid
+              ? "border-[#185A3F] bg-[#0F3928] text-white"
+              : "border-[#A62D32] bg-[#7A1E22] text-white",
+          )}
+        >
+          <p className="truncate font-semibold">
+            {dragState.appointment.customerName}
+          </p>
+          <p className="truncate text-[11px] opacity-90">
+            {dragPreviewStatus.valid
+              ? `${board.professionals.find((p) => p.professionalProfileId === dragState.previewProfId)?.displayName ?? ""} · ${formatMinutesToHHMM(dragState.previewStartMinute)}–${formatMinutesToHHMM(dragState.previewStartMinute + dragState.previewDuration)}`
+              : `${dragPreviewStatus.reason ?? "Horário indisponível"} (${formatMinutesToHHMM(dragState.previewStartMinute)})`}
+          </p>
+        </div>
+      ) : null}
     </div>
   );
 }

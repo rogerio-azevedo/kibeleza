@@ -50,7 +50,7 @@ import {
   type SuggestedSlotsDTO,
 } from "./schemas";
 
-type DbOrTx = Pick<Database, "select" | "insert" | "update">;
+type DbOrTx = Pick<Database, "select" | "selectDistinct" | "insert" | "update">;
 
 function clipUtcIntervalToLocalDate(
   startsAt: Date,
@@ -131,6 +131,37 @@ async function loadOccupyingBusyIntervalsForProfessionalOnDate(params: {
   return intervals;
 }
 
+/**
+ * Retorna o conjunto de clientes que já tiveram atendimento válido
+ * (não cancelado e não ausência) em data anterior a `beforeUtc` no salão.
+ * Clientes fora desse conjunto estão em sua primeira visita (`isFirstVisit = true`).
+ */
+async function loadReturningCustomerIdsBeforeDate(params: {
+  db: DbOrTx;
+  organizationId: string;
+  customerProfileIds: string[];
+  beforeUtc: Date;
+}): Promise<Set<string>> {
+  const uniqueIds = Array.from(new Set(params.customerProfileIds));
+  if (uniqueIds.length === 0) return new Set();
+
+  const rows = await params.db
+    .selectDistinct({
+      customerProfileId: appointments.customerProfileId,
+    })
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.organizationId, params.organizationId),
+        inArray(appointments.customerProfileId, uniqueIds),
+        inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
+        lt(appointments.startsAt, params.beforeUtc),
+      ),
+    );
+
+  return new Set(rows.map((r) => r.customerProfileId));
+}
+
 async function loadAppointmentDtoById(
   db: DbOrTx,
   organizationId: string,
@@ -209,6 +240,14 @@ async function loadAppointmentDtoById(
       ? localEnd.minuteOfDay
       : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot);
 
+  const dayStartUtc = zonedDateMinuteToUtc(localStart.dateIso, 0, row.timezone);
+  const returningIds = await loadReturningCustomerIdsBeforeDate({
+    db,
+    organizationId,
+    customerProfileIds: [row.customerProfileId],
+    beforeUtc: dayStartUtc,
+  });
+
   return {
     id: row.id,
     locationId: row.locationId,
@@ -233,6 +272,7 @@ async function loadAppointmentDtoById(
     timezone: row.timezone,
     status: row.status,
     bookingSource: row.bookingSource,
+    isFirstVisit: !returningIds.has(row.customerProfileId),
     notes: row.notes,
     cancellationReason: row.cancellationReason,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -415,6 +455,13 @@ export async function getDayAgendaBoard(params: {
   const includeCustomerPhone =
     scope.permissions.includes("clients:view") || canManage;
 
+  const returningCustomerIds = await loadReturningCustomerIdsBeforeDate({
+    db,
+    organizationId: scope.organizationId,
+    customerProfileIds: appointmentRows.map((row) => row.customerProfileId),
+    beforeUtc: dayStartUtc,
+  });
+
   const formattedAppointments: AppointmentDTO[] = appointmentRows.map((row) => {
     const localStart = utcToZonedDateMinute(row.startsAt, scope.locationTimezone);
     const localEnd = utcToZonedDateMinute(row.endsAt, scope.locationTimezone);
@@ -447,6 +494,7 @@ export async function getDayAgendaBoard(params: {
       timezone: row.timezone,
       status: row.status,
       bookingSource: row.bookingSource,
+      isFirstVisit: !returningCustomerIds.has(row.customerProfileId),
       notes: row.notes,
       cancellationReason: row.cancellationReason,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,

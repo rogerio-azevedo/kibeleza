@@ -755,7 +755,8 @@ async function main() {
         notes?: string;
         cancellationReason?: string;
       }> = [
-        // Ontem (concluídas — preenchem histórico das clientes)
+        // Ontem (concluídas — clientes recorrentes que já frequentam o salão;
+        // Eduarda Bastos, Gabriela Peixoto e Helena Queiroz ficam como clientes de 1ª vez hoje!)
         {
           customerIdx: 0,
           profKey: "patricia",
@@ -772,6 +773,42 @@ async function main() {
           svcKey: "pe_e_mao",
           dateIso: yesterdayIso,
           startMinute: 14 * 60,
+          status: "completed",
+          bookingSource: "reception",
+        },
+        {
+          customerIdx: 2,
+          profKey: "patricia",
+          svcKey: "hidratacao",
+          dateIso: yesterdayIso,
+          startMinute: 11 * 60,
+          status: "completed",
+          bookingSource: "reception",
+        },
+        {
+          customerIdx: 3,
+          profKey: "renata",
+          svcKey: "hidratacao",
+          dateIso: yesterdayIso,
+          startMinute: 10 * 60,
+          status: "completed",
+          bookingSource: "reception",
+        },
+        {
+          customerIdx: 5,
+          profKey: "fernanda",
+          svcKey: "manicure",
+          dateIso: yesterdayIso,
+          startMinute: 10 * 60,
+          status: "completed",
+          bookingSource: "reception",
+        },
+        {
+          customerIdx: 10,
+          profKey: "camila",
+          svcKey: "escova_lisa",
+          dateIso: yesterdayIso,
+          startMinute: 15 * 60,
           status: "completed",
           bookingSource: "reception",
         },
