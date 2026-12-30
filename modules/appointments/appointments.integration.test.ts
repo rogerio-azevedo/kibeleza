@@ -1334,4 +1334,193 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
     );
     expect(checkedNextDay?.isFirstVisit).toBe(true);
   });
+
+  it("permite Encaixe real (isSqueezeIn) sobrepondo horário ou pausa mantendo validação de serviço, RBAC e histórico", async () => {
+    // 1) Reserva normal às 09:00–10:00 com prof1
+    const baseRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(baseRes.status).toBe(201);
+
+    // 2) Reserva normal sobreposta às 09:15 -> 409 CONFLICT
+    const normalOverlap = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:15",
+          isSqueezeIn: false,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(normalOverlap.status).toBe(409);
+
+    // 3) Encaixe real (isSqueezeIn: true) às 09:15 sobrepondo 09:00–10:00 -> 201 CREATED!
+    const squeezeRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:15",
+          isSqueezeIn: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(squeezeRes.status).toBe(201);
+    const { appointment: squeezeAppt } = await squeezeRes.json();
+    expect(squeezeAppt.isSqueezeIn).toBe(true);
+    expect(squeezeAppt.startMinute).toBe(9 * 60 + 15);
+
+    // 4) Encaixe em profissional NÃO habilitada para o serviço ainda é recusado (400) e profissional sem schedule:manage é bloqueada (403)
+    const unenabledSqueeze = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof2Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:15",
+          isSqueezeIn: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(unenabledSqueeze.status).toBe(400);
+
+    const profSqueezeDenied = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        profUserCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "12:00",
+          isSqueezeIn: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(profSqueezeDenied.status).toBe(403);
+
+    // 5) Mover o Encaixe para o horário de almoço (12:00–13:00) funciona (200); tentar desmarcar isSqueezeIn no almoço gera 409!
+    const moveSqueezeLunch = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${squeezeAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 1,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "12:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: squeezeAppt.id,
+        }),
+      },
+    );
+    expect(moveSqueezeLunch.status).toBe(200);
+    const movedLunch = await moveSqueezeLunch.json();
+    expect(movedLunch.isSqueezeIn).toBe(true);
+    expect(movedLunch.startMinute).toBe(12 * 60);
+
+    const removeSqueezeFlagOnLunch = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${squeezeAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 2,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "12:00",
+          isSqueezeIn: false,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: squeezeAppt.id,
+        }),
+      },
+    );
+    expect(removeSqueezeFlagOnLunch.status).toBe(409);
+
+    // Histórico do cliente preserva isSqueezeIn: true
+    const history = await listCustomerAppointments({
+      actor: {
+        userId: ownerUserId,
+        name: "Clara",
+        email: "owner@escovato.test",
+        accountStatus: "active",
+        sessionId: "s",
+        sessionExpiresAt: new Date(Date.now() + 3600_000),
+      },
+      organizationSlug: orgA.slug,
+      locationSlug: locA1.slug,
+      customerProfileId: customer2Id,
+    });
+    const histSqueeze = history.find((h) => h.id === squeezeAppt.id);
+    expect(histSqueeze?.isSqueezeIn).toBe(true);
+  });
 });

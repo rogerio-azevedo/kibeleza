@@ -4,6 +4,7 @@ import {
   formatMinutesToHHMM,
   intersectIntervals,
   isRangeCoveredByIntervals,
+  layoutOverlappingIntervals,
   parsePriceReaisToCents,
   subtractIntervals,
   utcToZonedDateMinute,
@@ -75,5 +76,19 @@ describe("lib/time-slots — álgebra de intervalos, duração real e fuso horá
     expect(parsePriceReaisToCents("R$ 1.250,00")).toBe(125000);
     expect(parsePriceReaisToCents("")).toBeNull();
     expect(Number.isNaN(parsePriceReaisToCents("-10"))).toBe(true);
+  });
+
+  it("posiciona encaixes sobrepostos lado a lado sem afetar horários livres", () => {
+    const layout = layoutOverlappingIntervals([
+      { id: "a", startMinute: 9 * 60, endMinute: 10 * 60 },
+      { id: "b", startMinute: 13 * 60 + 30, endMinute: 14 * 60 + 30 },
+      { id: "c", startMinute: 13 * 60 + 45, endMinute: 14 * 60 + 30 },
+      { id: "d", startMinute: 14 * 60 + 30, endMinute: 15 * 60 + 30 },
+    ]);
+
+    expect(layout.get("a")).toEqual({ laneIndex: 0, laneCount: 1 });
+    expect(layout.get("b")).toEqual({ laneIndex: 0, laneCount: 2 });
+    expect(layout.get("c")).toEqual({ laneIndex: 1, laneCount: 2 });
+    expect(layout.get("d")).toEqual({ laneIndex: 0, laneCount: 1 });
   });
 });

@@ -752,6 +752,7 @@ async function main() {
         durationOverride?: number;
         status: "scheduled" | "confirmed" | "completed" | "no_show" | "cancelled";
         bookingSource?: "reception" | "professional" | "online";
+        isSqueezeIn?: boolean;
         notes?: string;
         cancellationReason?: string;
       }> = [
@@ -844,6 +845,17 @@ async function main() {
           status: "scheduled",
           bookingSource: "reception",
           notes: "Livre abaixo para testar arrastar horário ou estender duração pela borda.",
+        },
+        {
+          customerIdx: 12,
+          profKey: "patricia",
+          svcKey: "hidratacao",
+          dateIso: todayIso,
+          startMinute: 13 * 60 + 45,
+          status: "scheduled",
+          bookingSource: "reception",
+          isSqueezeIn: true,
+          notes: "Encaixe aprovado pela recepção (exibido lado a lado na coluna).",
         },
         {
           customerIdx: 3,
@@ -944,6 +956,7 @@ async function main() {
           priceCentsSnapshot: svc.price,
           status: b.status,
           bookingSource: b.bookingSource ?? "reception",
+          isSqueezeIn: b.isSqueezeIn ?? false,
           notes: b.notes ?? null,
           cancellationReason: b.cancellationReason ?? null,
           cancelledAt: b.status === "cancelled" ? now : null,

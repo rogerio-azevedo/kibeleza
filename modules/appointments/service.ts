@@ -188,6 +188,7 @@ async function loadAppointmentDtoById(
       timezone: appointments.timezone,
       status: appointments.status,
       bookingSource: appointments.bookingSource,
+      isSqueezeIn: appointments.isSqueezeIn,
       notes: appointments.notes,
       cancellationReason: appointments.cancellationReason,
       cancelledAt: appointments.cancelledAt,
@@ -272,6 +273,7 @@ async function loadAppointmentDtoById(
     timezone: row.timezone,
     status: row.status,
     bookingSource: row.bookingSource,
+    isSqueezeIn: row.isSqueezeIn,
     isFirstVisit: !returningIds.has(row.customerProfileId),
     notes: row.notes,
     cancellationReason: row.cancellationReason,
@@ -394,6 +396,7 @@ export async function getDayAgendaBoard(params: {
               timezone: appointments.timezone,
               status: appointments.status,
               bookingSource: appointments.bookingSource,
+              isSqueezeIn: appointments.isSqueezeIn,
               notes: appointments.notes,
               cancellationReason: appointments.cancellationReason,
               cancelledAt: appointments.cancelledAt,
@@ -494,6 +497,7 @@ export async function getDayAgendaBoard(params: {
       timezone: row.timezone,
       status: row.status,
       bookingSource: row.bookingSource,
+      isSqueezeIn: row.isSqueezeIn,
       isFirstVisit: !returningCustomerIds.has(row.customerProfileId),
       notes: row.notes,
       cancellationReason: row.cancellationReason,
@@ -866,24 +870,8 @@ export async function createAppointment(params: {
       );
     }
 
-    // Não permite encaixe sobreposto nem violação de expediente/pausa/bloqueio
-    if (!isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)) {
-      const suggestions = avail.availableStartMinutes.slice(0, 8);
-      throw new DomainError(
-        "CONFLICT",
-        suggestions.length > 0
-          ? `Horário ${formatMinutesToHHMM(startMinute)} indisponível para ${avail.effectiveDurationMinutes} min (conflito de agenda, pausa ou fora do expediente). Escolha um dos horários livres sugeridos.`
-          : avail.unavailableReason ??
-              `Horário ${formatMinutesToHHMM(startMinute)} indisponível nesta data.`,
-        409,
-        {
-          suggestedStartMinutes: suggestions,
-          effectiveDurationMinutes: avail.effectiveDurationMinutes,
-        },
-      );
-    }
-
-    // Dupla checagem direta em UTC para reservas que eventualmente cruzem fronteira
+    // Agendamento normal bloqueia sobreposição/pausa/expediente;
+    // Encaixe explícito (isSqueezeIn = true) permite sobrepor mantendo serviço/profissional válidos e auditoria.
     const startsAtUtc = zonedDateMinuteToUtc(
       data.date,
       startMinute,
@@ -893,29 +881,50 @@ export async function createAppointment(params: {
       startsAtUtc.getTime() + avail.effectiveDurationMinutes * 60 * 1000,
     );
 
-    const [utcOverlap] = await tx
-      .select({ id: appointments.id })
-      .from(appointments)
-      .where(
-        and(
-          eq(appointments.organizationId, scope.organizationId),
-          eq(appointments.professionalProfileId, data.professionalProfileId),
-          inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
-          lt(appointments.startsAt, endsAtUtc),
-          gt(appointments.endsAt, startsAtUtc),
-        ),
-      )
-      .limit(1);
+    if (!data.isSqueezeIn) {
+      if (
+        !isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)
+      ) {
+        const suggestions = avail.availableStartMinutes.slice(0, 8);
+        throw new DomainError(
+          "CONFLICT",
+          suggestions.length > 0
+            ? `Horário ${formatMinutesToHHMM(startMinute)} indisponível para ${avail.effectiveDurationMinutes} min (conflito de agenda, pausa ou fora do expediente). Escolha um horário livre ou use Encaixe.`
+            : avail.unavailableReason ??
+                `Horário ${formatMinutesToHHMM(startMinute)} indisponível nesta data.`,
+          409,
+          {
+            suggestedStartMinutes: suggestions,
+            effectiveDurationMinutes: avail.effectiveDurationMinutes,
+          },
+        );
+      }
 
-    if (utcOverlap) {
-      throw new DomainError(
-        "CONFLICT",
-        "Este horário acabou de ser ocupado por outro agendamento. Selecione outro horário livre.",
-        409,
-        {
-          suggestedStartMinutes: avail.availableStartMinutes.slice(0, 8),
-        },
-      );
+      // Dupla checagem direta em UTC para reservas que eventualmente cruzem fronteira
+      const [utcOverlap] = await tx
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, scope.organizationId),
+            eq(appointments.professionalProfileId, data.professionalProfileId),
+            inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
+            lt(appointments.startsAt, endsAtUtc),
+            gt(appointments.endsAt, startsAtUtc),
+          ),
+        )
+        .limit(1);
+
+      if (utcOverlap) {
+        throw new DomainError(
+          "CONFLICT",
+          "Este horário acabou de ser ocupado por outro agendamento. Selecione outro horário livre ou agende como Encaixe.",
+          409,
+          {
+            suggestedStartMinutes: avail.availableStartMinutes.slice(0, 8),
+          },
+        );
+      }
     }
 
     // 5) Insere agendamento com snapshot imutável de serviço/duração/preço
@@ -935,6 +944,7 @@ export async function createAppointment(params: {
         priceCentsSnapshot: avail.effectivePriceCents,
         status: "scheduled",
         bookingSource: data.bookingSource,
+        isSqueezeIn: data.isSqueezeIn,
         notes: data.notes,
         idempotencyKey: data.idempotencyKey,
         version: 1,
@@ -956,6 +966,8 @@ export async function createAppointment(params: {
           durationMinutes: avail.effectiveDurationMinutes,
           dateIso: data.date,
           startMinute,
+          bookingSource: data.bookingSource,
+          isSqueezeIn: data.isSqueezeIn,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -1103,8 +1115,17 @@ export async function rescheduleAppointment(params: {
 
     const startMinute = data.startTime;
     const endMinute = startMinute + targetDurationMinutes;
+    const targetIsSqueezeIn = data.isSqueezeIn ?? existing.isSqueezeIn;
+
+    if (endMinute > 1440) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "O horário selecionado ultrapassa o fim do dia.",
+      );
+    }
+
     if (
-      endMinute > 1440 ||
+      !targetIsSqueezeIn &&
       !isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)
     ) {
       const suggestions = avail.availableStartMinutes.slice(0, 8);
@@ -1116,7 +1137,7 @@ export async function rescheduleAppointment(params: {
         "CONFLICT",
         isResizeOnly
           ? `Não foi possível estender para ${targetDurationMinutes} min (${formatMinutesToHHMM(startMinute)}–${formatMinutesToHHMM(endMinute)}): há outro atendimento, pausa ou fim do expediente nesse intervalo.`
-          : `O novo horário (${formatMinutesToHHMM(startMinute)}–${formatMinutesToHHMM(endMinute)}) está indisponível. Escolha um horário livre sugerido.`,
+          : `O novo horário (${formatMinutesToHHMM(startMinute)}–${formatMinutesToHHMM(endMinute)}) está indisponível. Escolha um horário livre ou marque como Encaixe.`,
         409,
         { suggestedStartMinutes: suggestions },
       );
@@ -1138,6 +1159,7 @@ export async function rescheduleAppointment(params: {
         startsAt: newStartsAtUtc,
         endsAt: newEndsAtUtc,
         durationMinutesSnapshot: targetDurationMinutes,
+        isSqueezeIn: targetIsSqueezeIn,
         timezone: scope.locationTimezone,
         notes: data.notes,
         updatedByUserId: params.actor.userId,
@@ -1175,6 +1197,7 @@ export async function rescheduleAppointment(params: {
           dateIso: data.date,
           startMinute,
           durationMinutes: targetDurationMinutes,
+          isSqueezeIn: targetIsSqueezeIn,
           changedDuration:
             targetDurationMinutes !== existing.durationMinutesSnapshot,
           changedProfessional:
@@ -1366,6 +1389,7 @@ export async function listCustomerAppointments(params: {
       timezone: appointments.timezone,
       status: appointments.status,
       bookingSource: appointments.bookingSource,
+      isSqueezeIn: appointments.isSqueezeIn,
       notes: appointments.notes,
     })
     .from(appointments)
@@ -1411,6 +1435,7 @@ export async function listCustomerAppointments(params: {
       startsAtUtc: row.startsAt.toISOString(),
       status: row.status,
       bookingSource: row.bookingSource,
+      isSqueezeIn: row.isSqueezeIn,
       notes: row.notes,
     };
   });

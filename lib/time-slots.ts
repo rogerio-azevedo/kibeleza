@@ -345,3 +345,77 @@ export function computeCandidateStartMinutes(
 
   return starts;
 }
+
+export type OverlapLanePlacement = {
+  laneIndex: number;
+  laneCount: number;
+};
+
+/**
+ * Calcula posicionamento lado a lado (colunas internas) para agendamentos
+ * que se sobrepõem no tempo na mesma coluna de profissional (ex.: Encaixes).
+ * - Cartões sem sobreposição recebem `laneIndex: 0, laneCount: 1` (largura total).
+ * - Cartões sobrepostos no mesmo grupo dividem a largura igualmente sem esconder um ao outro.
+ */
+export function layoutOverlappingIntervals<
+  T extends { id: string; startMinute: number; endMinute: number },
+>(items: T[]): Map<string, OverlapLanePlacement> {
+  const result = new Map<string, OverlapLanePlacement>();
+  if (items.length === 0) return result;
+
+  const sorted = [...items].sort((a, b) => {
+    if (a.startMinute !== b.startMinute) return a.startMinute - b.startMinute;
+    if (a.endMinute !== b.endMinute) return b.endMinute - a.endMinute;
+    return a.id.localeCompare(b.id);
+  });
+
+  // Agrupa em clusters conectados por sobreposição temporal
+  const clusters: T[][] = [];
+  let currentCluster: T[] = [];
+  let clusterMaxEnd = -1;
+
+  for (const item of sorted) {
+    const safeEnd = Math.max(item.startMinute + 1, item.endMinute);
+    if (currentCluster.length === 0 || item.startMinute < clusterMaxEnd) {
+      currentCluster.push(item);
+      clusterMaxEnd = Math.max(clusterMaxEnd, safeEnd);
+    } else {
+      clusters.push(currentCluster);
+      currentCluster = [item];
+      clusterMaxEnd = safeEnd;
+    }
+  }
+  if (currentCluster.length > 0) {
+    clusters.push(currentCluster);
+  }
+
+  for (const cluster of clusters) {
+    const laneEndMinutes: number[] = [];
+    const assigned: Array<{ id: string; laneIndex: number }> = [];
+
+    for (const item of cluster) {
+      const safeEnd = Math.max(item.startMinute + 1, item.endMinute);
+      let chosenLane = -1;
+      for (let lane = 0; lane < laneEndMinutes.length; lane++) {
+        if (laneEndMinutes[lane]! <= item.startMinute) {
+          chosenLane = lane;
+          break;
+        }
+      }
+      if (chosenLane === -1) {
+        chosenLane = laneEndMinutes.length;
+        laneEndMinutes.push(safeEnd);
+      } else {
+        laneEndMinutes[chosenLane] = safeEnd;
+      }
+      assigned.push({ id: item.id, laneIndex: chosenLane });
+    }
+
+    const laneCount = Math.max(1, laneEndMinutes.length);
+    for (const entry of assigned) {
+      result.set(entry.id, { laneIndex: entry.laneIndex, laneCount });
+    }
+  }
+
+  return result;
+}

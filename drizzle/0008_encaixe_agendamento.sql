@@ -1,0 +1,1 @@
+ALTER TABLE "appointments" ADD COLUMN "is_squeeze_in" boolean DEFAULT false NOT NULL;

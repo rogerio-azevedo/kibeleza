@@ -72,6 +72,7 @@ export const createAppointmentInputSchema = z.object({
     .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
   startTime: startTimeSchema,
   bookingSource: z.enum(BOOKING_SOURCES).optional().default("reception"),
+  isSqueezeIn: z.boolean().optional().default(false),
   notes: optionalNotesSchema,
   idempotencyKey: z
     .string()
@@ -97,6 +98,7 @@ export const rescheduleAppointmentInputSchema = z.object({
     .min(15, "A duração mínima na agenda é de 15 minutos.")
     .max(600, "A duração máxima é de 600 minutos.")
     .optional(),
+  isSqueezeIn: z.boolean().optional(),
   notes: optionalNotesSchema,
 });
 
@@ -155,6 +157,7 @@ export type AppointmentDTO = {
   timezone: string;
   status: AppointmentStatus;
   bookingSource: BookingSource;
+  isSqueezeIn: boolean;
   isFirstVisit: boolean;
   notes: string | null;
   cancellationReason: string | null;
@@ -228,5 +231,6 @@ export type CustomerAppointmentHistoryItemDTO = {
   startsAtUtc: string;
   status: AppointmentStatus;
   bookingSource: BookingSource;
+  isSqueezeIn: boolean;
   notes: string | null;
 };

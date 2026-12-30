@@ -34,6 +34,7 @@ export async function createAppointmentAction(params: {
   date: string;
   startTime: string;
   bookingSource?: BookingSource;
+  isSqueezeIn?: boolean;
   notes?: string | null;
   idempotencyKey?: string | null;
 }): Promise<AppointmentMutationResult> {
@@ -51,6 +52,7 @@ export async function createAppointmentAction(params: {
         date: params.date,
         startTime: params.startTime,
         bookingSource: params.bookingSource ?? "reception",
+        isSqueezeIn: params.isSqueezeIn ?? false,
         notes: params.notes ?? null,
         idempotencyKey: params.idempotencyKey ?? null,
       },
@@ -84,6 +86,7 @@ export async function rescheduleAppointmentAction(params: {
   date: string;
   startTime: string;
   durationMinutes?: number;
+  isSqueezeIn?: boolean;
   notes?: string | null;
 }): Promise<AppointmentMutationResult> {
   try {
@@ -100,6 +103,7 @@ export async function rescheduleAppointmentAction(params: {
         date: params.date,
         startTime: params.startTime,
         durationMinutes: params.durationMinutes,
+        isSqueezeIn: params.isSqueezeIn,
         notes: params.notes ?? null,
       },
       ipAddress: extractClientIp(hdrs),

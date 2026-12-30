@@ -20,6 +20,7 @@ import {
   Star,
   UserPlus,
   XCircle,
+  Zap,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -56,6 +57,7 @@ import {
   formatMinutesToHHMM,
   formatPriceCentsPtBr,
   isRangeCoveredByIntervals,
+  layoutOverlappingIntervals,
   subtractIntervals,
   WEEKDAY_LABELS,
 } from "@/lib/time-slots";
@@ -134,12 +136,12 @@ function getAppointmentCardVisual(
     case "confirmed":
       return {
         cardClass:
-          "bg-[#D2EDDF] hover:bg-[#C2E5D3] border-[#78BE99] border-l-[#185A3F]",
-        pillClass: "bg-[#185A3F] text-white",
-        timeClass: "text-[#0F3928]",
-        textClass: "text-[#0B2D1F]",
-        subTextClass: "text-[#1E543D]",
-        handleClass: "bg-[#185A3F]/55 group-hover/resize:bg-[#185A3F]",
+          "bg-[#C8E9D7] hover:bg-[#B8E1CB] border-[#66B68C] border-l-[#145339]",
+        pillClass: "bg-[#145339] text-white",
+        timeClass: "text-[#0D3826]",
+        textClass: "text-[#09291C]",
+        subTextClass: "text-[#194D37]",
+        handleClass: "bg-[#145339]/55 group-hover/resize:bg-[#145339]",
         isProfessionalHighlight: false,
       };
     case "completed":
@@ -288,6 +290,7 @@ export function AgendaBoard({
     () => makeIdempotencyKey(),
   );
   const [bookingError, setBookingError] = useState<string | null>(null);
+  const [bookingIsConflict, setBookingIsConflict] = useState(false);
   const [conflictSuggestions, setConflictSuggestions] = useState<number[]>([]);
 
   // Seleção/cadastro rápido de cliente dentro do agendamento
@@ -324,6 +327,7 @@ export function AgendaBoard({
   const [bookingTime, setBookingTime] = useState("09:00");
   const [bookingSource, setBookingSource] =
     useState<BookingSource>("reception");
+  const [bookingIsSqueezeIn, setBookingIsSqueezeIn] = useState(false);
   const [bookingNotes, setBookingNotes] = useState("");
   const [slotsResultState, setSlotsResultState] = useState<{
     key: string;
@@ -338,6 +342,7 @@ export function AgendaBoard({
   const [reschedDateVal, setReschedDateVal] = useState(board.dateIso);
   const [reschedTimeVal, setReschedTimeVal] = useState("09:00");
   const [reschedDurVal, setReschedDurVal] = useState("60");
+  const [reschedIsSqueezeIn, setReschedIsSqueezeIn] = useState(false);
   const [reschedNotesVal, setReschedNotesVal] = useState("");
   const [reschedSlots, setReschedSlots] = useState<SuggestedSlotsDTO | null>(
     null,
@@ -533,6 +538,15 @@ export function AgendaBoard({
 
     const startM = dragState.previewStartMinute;
     const endM = startM + dragState.previewDuration;
+    if (endM > 1440) {
+      return { valid: false, reason: "Ultrapassa o fim do dia" };
+    }
+
+    // Encaixes permitem sobrepor outro horário/pausa/bloqueio na coluna
+    if (appt.isSqueezeIn) {
+      return { valid: true, reason: null as string | null };
+    }
+
     if (!isRangeCoveredByIntervals(targetCol.workingIntervals, startM, endM)) {
       return { valid: false, reason: "Fora do expediente / pausa" };
     }
@@ -923,13 +937,16 @@ export function AgendaBoard({
   function openBookingSheet(prefill?: {
     professionalProfileId?: string;
     startMinute?: number;
+    isSqueezeIn?: boolean;
   }) {
     setBookingError(null);
+    setBookingIsConflict(false);
     setConflictSuggestions([]);
     setQuickCreateError(null);
     setQuickDupMatches([]);
     setQuickCreateOpen(false);
     setBookingSource("reception");
+    setBookingIsSqueezeIn(prefill?.isSqueezeIn ?? false);
     setBookingIdempotencyKey(makeIdempotencyKey());
     setBookingDate(board.dateIso);
 
@@ -1019,7 +1036,7 @@ export function AgendaBoard({
     }
   }
 
-  function handleSubmitBooking() {
+  function handleSubmitBooking(forceSqueezeIn?: boolean) {
     if (!selectedCustomer) {
       setBookingError("Selecione um cliente ou cadastre rapidamente acima.");
       return;
@@ -1029,7 +1046,9 @@ export function AgendaBoard({
       return;
     }
 
+    const useSqueezeIn = forceSqueezeIn ?? bookingIsSqueezeIn;
     setBookingError(null);
+    setBookingIsConflict(false);
     setConflictSuggestions([]);
 
     startTransition(async () => {
@@ -1042,12 +1061,14 @@ export function AgendaBoard({
         date: bookingDate,
         startTime: bookingTime,
         bookingSource,
+        isSqueezeIn: useSqueezeIn,
         notes: bookingNotes.trim() || null,
         idempotencyKey: bookingIdempotencyKey,
       });
 
       if (!res.ok) {
         setBookingError(res.error ?? "Não foi possível agendar.");
+        setBookingIsConflict(Boolean(res.conflict));
         setConflictSuggestions(res.suggestedStartMinutes ?? []);
         setBookingIdempotencyKey(makeIdempotencyKey());
         return;
@@ -1055,10 +1076,11 @@ export function AgendaBoard({
 
       setBookingOpen(false);
       setBookingNotes("");
+      setBookingIsSqueezeIn(false);
       setSelectedCustomer(null);
       setFeedback({
         type: "success",
-        message: `Agendamento confirmado na agenda para ${res.appointment?.customerName} (${formatMinutesToHHMM(res.appointment?.startMinute ?? 0)}–${formatMinutesToHHMM(res.appointment?.endMinute ?? 0)}).`,
+        message: `${useSqueezeIn ? "Encaixe registrado" : "Agendamento confirmado"} na agenda para ${res.appointment?.customerName} (${formatMinutesToHHMM(res.appointment?.startMinute ?? 0)}–${formatMinutesToHHMM(res.appointment?.endMinute ?? 0)}).`,
       });
       if (bookingDate !== board.dateIso) {
         navigateToDate(bookingDate);
@@ -1080,6 +1102,7 @@ export function AgendaBoard({
     setReschedDateVal(appt.dateIso);
     setReschedTimeVal(formatMinutesToHHMM(appt.startMinute));
     setReschedDurVal(String(appt.durationMinutesSnapshot));
+    setReschedIsSqueezeIn(appt.isSqueezeIn);
     setReschedNotesVal(appt.notes ?? "");
   }
 
@@ -1131,6 +1154,7 @@ export function AgendaBoard({
           Number.isInteger(parsedDur) && parsedDur >= 15
             ? parsedDur
             : activeAppointment.durationMinutesSnapshot,
+        isSqueezeIn: reschedIsSqueezeIn,
         notes: reschedNotesVal.trim() || null,
       });
       if (!res.ok) {
@@ -1236,15 +1260,26 @@ export function AgendaBoard({
         </div>
 
         {board.canManage ? (
-          <Button
-            variant="primary"
-            className="w-full sm:w-auto"
-            onClick={() => openBookingSheet()}
-            disabled={board.bookableServices.length === 0}
-          >
-            <Plus className="h-4 w-4" aria-hidden="true" />
-            Novo agendamento
-          </Button>
+          <div className="flex flex-wrap sm:flex-nowrap shrink-0 items-center gap-2 w-full sm:w-auto">
+            <Button
+              variant="outline"
+              className="flex-1 sm:flex-none whitespace-nowrap border-[#C084FC] bg-[#F3E8FF]/70 text-[#6B21A8] hover:bg-[#F3E8FF]"
+              onClick={() => openBookingSheet({ isSqueezeIn: true })}
+              disabled={board.bookableServices.length === 0}
+            >
+              <Zap className="h-4 w-4" aria-hidden="true" />
+              Encaixe
+            </Button>
+            <Button
+              variant="primary"
+              className="flex-1 sm:flex-none whitespace-nowrap"
+              onClick={() => openBookingSheet({ isSqueezeIn: false })}
+              disabled={board.bookableServices.length === 0}
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Novo agendamento
+            </Button>
+          </div>
         ) : null}
       </div>
 
@@ -1362,8 +1397,9 @@ export function AgendaBoard({
               <span className="h-3 w-3 rounded-xs border border-[#9ED2B7] bg-[#E5F4EC] border-l-2 border-l-[#2E7D5B]" />
               Em aberto
             </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-[#78BE99] bg-[#D2EDDF] border-l-2 border-l-[#185A3F]" />
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#0D3826]">
+              <span className="h-3 w-3 rounded-xs border border-[#66B68C] bg-[#C8E9D7] border-l-2 border-l-[#145339]" />
+              <Check className="h-3 w-3 text-[#145339]" aria-hidden="true" />
               Confirmado
             </span>
             <span className="inline-flex items-center gap-1.5 font-medium text-[#143D73]">
@@ -1387,12 +1423,20 @@ export function AgendaBoard({
               <span className="h-3 w-3 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
               Bloqueio
             </span>
+            <span className="text-border" aria-hidden="true">
+              |
+            </span>
+            <span className="inline-flex items-center gap-1 font-semibold text-[#6B21A8]">
+              <span className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1.5 py-0.25 text-[10px] leading-tight text-[#6B21A8]">
+                <Zap className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                Encaixe
+              </span>
+            </span>
             <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
               <span className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[10px] leading-tight text-[#92400E]">
                 <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
                 1ª vez
               </span>
-              Primeira visita
             </span>
           </div>
         </CardContent>
@@ -1523,6 +1567,22 @@ export function AgendaBoard({
               {visibleProfessionals.map((col) => {
                 const colAppts = visibleAppointments.filter(
                   (a) => a.professionalProfileId === col.professionalProfileId,
+                );
+                const colOverlapLayout = layoutOverlappingIntervals(
+                  colAppts.map((a) => {
+                    const isResizing =
+                      dragState?.hasMoved &&
+                      dragState.mode === "resize" &&
+                      dragState.appointment.id === a.id;
+                    const effDur = isResizing
+                      ? dragState.previewDuration
+                      : a.durationMinutesSnapshot;
+                    return {
+                      id: a.id,
+                      startMinute: a.startMinute,
+                      endMinute: a.startMinute + effDur,
+                    };
+                  }),
                 );
                 const totalHeightPx = timeTicks.length * SLOT_HEIGHT_PX;
                 const moveGhostHere =
@@ -1659,7 +1719,9 @@ export function AgendaBoard({
                         className={cn(
                           "pointer-events-none absolute inset-x-1 z-30 flex flex-col justify-between rounded-[8px] border-2 border-dashed px-2 py-1 text-left shadow-md",
                           dragPreviewStatus.valid
-                            ? "border-[#185A3F] bg-[#D2EDDF]/90 text-[#0F3928]"
+                            ? moveGhostHere.appointment.isSqueezeIn
+                              ? "border-[#6B21A8] bg-[#F3E8FF]/95 text-[#581C87]"
+                              : "border-[#185A3F] bg-[#D2EDDF]/90 text-[#0F3928]"
                             : "border-[#A62D32] bg-[#FDECEC]/95 text-[#7A1E22]",
                         )}
                       >
@@ -1668,12 +1730,14 @@ export function AgendaBoard({
                             className={cn(
                               "inline-block rounded-xs px-1.5 py-0.25 text-[10px] font-semibold text-white",
                               dragPreviewStatus.valid
-                                ? "bg-[#185A3F]"
+                                ? moveGhostHere.appointment.isSqueezeIn
+                                  ? "bg-[#6B21A8]"
+                                  : "bg-[#185A3F]"
                                 : "bg-[#A62D32]",
                             )}
                           >
                             {dragPreviewStatus.valid
-                              ? `Soltar em ${formatMinutesToHHMM(moveGhostHere.previewStartMinute)}–${formatMinutesToHHMM(moveGhostHere.previewStartMinute + moveGhostHere.previewDuration)}`
+                              ? `${moveGhostHere.appointment.isSqueezeIn ? "Soltar Encaixe" : "Soltar em"} ${formatMinutesToHHMM(moveGhostHere.previewStartMinute)}–${formatMinutesToHHMM(moveGhostHere.previewStartMinute + moveGhostHere.previewDuration)}`
                               : `${dragPreviewStatus.reason ?? "Indisponível"} · ${formatMinutesToHHMM(moveGhostHere.previewStartMinute)}`}
                           </span>
                           <p className="truncate text-xs font-semibold">
@@ -1683,7 +1747,7 @@ export function AgendaBoard({
                       </div>
                     ) : null}
 
-                    {/* Camada de agendamentos com Drag & Drop + Alça de Resize (=) */}
+                    {/* Camada de agendamentos com layout lado a lado (encaixes), Drag & Drop + Resize (=) */}
                     {colAppts.map((appt) => {
                       const isBeingMoved =
                         dragState?.hasMoved &&
@@ -1715,6 +1779,18 @@ export function AgendaBoard({
                         (clampedEnd - clampedStart) * PX_PER_MINUTE - 2,
                       );
 
+                      const placement = colOverlapLayout.get(appt.id) ?? {
+                        laneIndex: 0,
+                        laneCount: 1,
+                      };
+                      const isSideBySide = placement.laneCount > 1;
+                      const leftStyle = isSideBySide
+                        ? `calc(${(placement.laneIndex / placement.laneCount) * 100}% + ${placement.laneIndex === 0 ? 3 : 1}px)`
+                        : "4px";
+                      const widthStyle = isSideBySide
+                        ? `calc(${100 / placement.laneCount}% - ${placement.laneIndex === 0 || placement.laneIndex === placement.laneCount - 1 ? 4 : 2}px)`
+                        : "calc(100% - 8px)";
+
                       const visual = getAppointmentCardVisual(
                         appt.status,
                         appt.bookingSource,
@@ -1723,21 +1799,32 @@ export function AgendaBoard({
                         board.canManage &&
                         (appt.status === "scheduled" ||
                           appt.status === "confirmed");
-                      const showThirdLine = canDragOrResize
-                        ? height >= 70
-                        : height >= 56;
-                      const showCornerFirstVisit =
-                        appt.isFirstVisit && height >= 70;
-                      const showInlineFirstVisit =
-                        appt.isFirstVisit && !showCornerFirstVisit;
+                      const isConfirmedOnBlue =
+                        visual.isProfessionalHighlight &&
+                        appt.status === "confirmed";
+                      const hasCornerTags =
+                        appt.isSqueezeIn || appt.isFirstVisit;
+                      const showThirdLine = isSideBySide
+                        ? hasCornerTags
+                          ? height >= 94
+                          : height >= 70
+                        : canDragOrResize
+                          ? height >= 70
+                          : height >= 56;
+                      const showBottomCornerTags =
+                        hasCornerTags && height >= 70;
+                      const showInlineTags =
+                        hasCornerTags && !showBottomCornerTags;
 
                       return (
                         <div
                           key={appt.id}
                           data-appointment-card={appt.id}
+                          data-lane-count={placement.laneCount}
+                          data-lane-index={placement.laneIndex}
                           draggable={false}
                           onDragStart={(e) => e.preventDefault()}
-                          title={`${appt.customerName}${appt.isFirstVisit ? " (1ª vez no salão)" : ""} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${visual.isProfessionalHighlight ? " · Via Profissional (App)" : ""}`}
+                          title={`${appt.customerName}${appt.isFirstVisit ? " · 1ª vez no salão" : ""}${appt.isSqueezeIn ? " · Encaixe" : ""}${appt.status === "confirmed" ? " · Presença confirmada" : ""} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${appt.bookingSource === "professional" ? " · Via Profissional (App)" : ""}`}
                           role="button"
                           tabIndex={0}
                           onPointerDown={
@@ -1752,9 +1839,15 @@ export function AgendaBoard({
                               openAppointmentDetail(appt);
                             }
                           }}
-                          style={{ top: `${top}px`, height: `${height}px` }}
+                          style={{
+                            top: `${top}px`,
+                            height: `${height}px`,
+                            left: leftStyle,
+                            width: widthStyle,
+                          }}
                           className={cn(
-                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-l-4 px-2 pt-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring select-none",
+                            "absolute z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-l-4 pt-1 text-left shadow-xs transition-shadow hover:z-25 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring select-none",
+                            isSideBySide ? "px-1.5" : "px-2",
                             canDragOrResize
                               ? "pb-3 touch-none cursor-grab active:cursor-grabbing"
                               : "pb-1 cursor-pointer",
@@ -1770,103 +1863,189 @@ export function AgendaBoard({
                             <div className="flex items-center justify-between gap-1">
                               <span
                                 className={cn(
-                                  "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap tabular-nums text-[11px] font-semibold leading-tight",
+                                  "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap tabular-nums font-semibold leading-tight",
+                                  isSideBySide ? "text-[10px]" : "text-[11px]",
                                   visual.timeClass,
                                 )}
                               >
-                                {canDragOrResize ? (
+                                {canDragOrResize && !isSideBySide ? (
                                   <GripVertical
                                     className="h-3 w-3 shrink-0 opacity-55"
                                     aria-hidden="true"
                                   />
                                 ) : null}
-                                {formatMinutesToHHMM(appt.startMinute)}–
-                                {formatMinutesToHHMM(effectiveEndMinute)}
+                                {isSideBySide
+                                  ? formatMinutesToHHMM(appt.startMinute)
+                                  : `${formatMinutesToHHMM(appt.startMinute)}–${formatMinutesToHHMM(effectiveEndMinute)}`}
                               </span>
-                              <span
-                                title={
-                                  visual.isProfessionalHighlight
-                                    ? "Agendado via Profissional (App)"
-                                    : APPOINTMENT_STATUS_LABELS[appt.status]
-                                }
-                                className={cn(
-                                  "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full px-1.5 py-0.25 text-[10px] font-semibold leading-tight",
-                                  visual.pillClass,
-                                )}
-                              >
-                                {visual.isProfessionalHighlight ? (
-                                  <Smartphone
-                                    className="h-2.5 w-2.5 shrink-0"
-                                    aria-hidden="true"
-                                  />
-                                ) : appt.status === "no_show" ? (
-                                  <AlertTriangle
-                                    className="h-2.5 w-2.5 shrink-0"
-                                    aria-hidden="true"
-                                  />
+
+                              <div className="flex min-w-0 items-center gap-0.5">
+                                {isConfirmedOnBlue ? (
+                                  <span
+                                    data-confirmed-badge={appt.id}
+                                    title="Presença confirmada pela recepção"
+                                    className="inline-flex shrink-0 items-center justify-center rounded-full bg-[#145339] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-white"
+                                  >
+                                    <Check
+                                      className="h-2.5 w-2.5"
+                                      aria-hidden="true"
+                                    />
+                                    <span className="sr-only">Confirmado</span>
+                                  </span>
                                 ) : null}
-                                <span className="truncate">
-                                  {visual.isProfessionalHighlight
-                                    ? "Prof."
-                                    : APPOINTMENT_STATUS_LABELS[appt.status]}
+
+                                <span
+                                  title={
+                                    visual.isProfessionalHighlight
+                                      ? "Agendado via Profissional (App)"
+                                      : appt.status === "confirmed"
+                                        ? "Presença confirmada pela recepção"
+                                        : APPOINTMENT_STATUS_LABELS[appt.status]
+                                  }
+                                  className={cn(
+                                    "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full px-1.5 py-0.25 text-[10px] font-semibold leading-tight",
+                                    visual.pillClass,
+                                  )}
+                                >
+                                  {visual.isProfessionalHighlight ? (
+                                    <Smartphone
+                                      className="h-2.5 w-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : appt.status === "confirmed" ? (
+                                    <Check
+                                      className="h-2.5 w-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : appt.status === "no_show" ? (
+                                    <AlertTriangle
+                                      className="h-2.5 w-2.5 shrink-0"
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                  {!isSideBySide ? (
+                                    <span className="truncate">
+                                      {visual.isProfessionalHighlight
+                                        ? "Prof."
+                                        : appt.status === "confirmed"
+                                          ? "Conf."
+                                          : APPOINTMENT_STATUS_LABELS[
+                                              appt.status
+                                            ]}
+                                    </span>
+                                  ) : !visual.isProfessionalHighlight &&
+                                    appt.status !== "confirmed" &&
+                                    appt.status !== "no_show" ? (
+                                    <span className="truncate text-[9px]">
+                                      {appt.status === "scheduled"
+                                        ? "Aberto"
+                                        : APPOINTMENT_STATUS_LABELS[
+                                            appt.status
+                                          ]}
+                                    </span>
+                                  ) : null}
                                 </span>
-                              </span>
+                              </div>
                             </div>
 
                             <div className="flex items-center justify-between gap-1 min-w-0">
                               <p
                                 className={cn(
-                                  "truncate text-xs font-semibold leading-tight",
+                                  "truncate font-semibold leading-tight",
+                                  isSideBySide ? "text-[11px]" : "text-xs",
                                   visual.textClass,
                                 )}
                               >
                                 {appt.customerName}
                               </p>
-                              {showInlineFirstVisit ? (
-                                <span
-                                  data-first-visit-badge={appt.id}
-                                  title="Primeira vez deste cliente no salão"
-                                  className="pointer-events-none inline-flex shrink-0 items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[9.5px] font-bold leading-tight text-[#92400E]"
-                                >
-                                  <Star
-                                    className="h-2.5 w-2.5 shrink-0 fill-current"
-                                    aria-hidden="true"
-                                  />
-                                  1ª vez
-                                </span>
+                              {showInlineTags ? (
+                                <div className="flex shrink-0 items-center gap-0.5">
+                                  {appt.isSqueezeIn ? (
+                                    <span
+                                      data-squeeze-badge={appt.id}
+                                      title="Atendimento de Encaixe"
+                                      className="pointer-events-none inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-[#6B21A8]"
+                                    >
+                                      <Zap
+                                        className="h-2.5 w-2.5 shrink-0 fill-current"
+                                        aria-hidden="true"
+                                      />
+                                      {!isSideBySide ? "Enc." : null}
+                                    </span>
+                                  ) : null}
+                                  {appt.isFirstVisit ? (
+                                    <span
+                                      data-first-visit-badge={appt.id}
+                                      title="Primeira vez deste cliente no salão"
+                                      className="pointer-events-none inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-[#92400E]"
+                                    >
+                                      <Star
+                                        className="h-2.5 w-2.5 shrink-0 fill-current"
+                                        aria-hidden="true"
+                                      />
+                                      {!isSideBySide ? "1ª vez" : null}
+                                    </span>
+                                  ) : null}
+                                </div>
                               ) : null}
                             </div>
 
                             {showThirdLine ? (
                               <p
                                 className={cn(
-                                  "truncate text-[11px] leading-tight",
+                                  "truncate leading-tight",
+                                  isSideBySide ? "text-[10px]" : "text-[11px]",
                                   visual.subTextClass,
-                                  showCornerFirstVisit && "pr-14",
+                                  showBottomCornerTags &&
+                                    !isSideBySide &&
+                                    (appt.isSqueezeIn && appt.isFirstVisit
+                                      ? "pr-28"
+                                      : "pr-16"),
                                 )}
                               >
-                                {appt.serviceNameSnapshot} ·{" "}
-                                {effectiveDuration} min
+                                {appt.serviceNameSnapshot}
+                                {!isSideBySide
+                                  ? ` · ${effectiveDuration} min`
+                                  : ""}
                               </p>
                             ) : null}
                           </div>
 
-                          {/* Badge "1ª vez" no canto inferior direito do cartão */}
-                          {showCornerFirstVisit ? (
-                            <span
-                              data-first-visit-badge={appt.id}
-                              title="Primeira vez deste cliente no salão"
+                          {/* Selos acumuláveis (Encaixe / 1ª vez) no canto inferior direito do cartão */}
+                          {showBottomCornerTags ? (
+                            <div
                               className={cn(
-                                "pointer-events-none absolute right-1.5 inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.5 text-[10px] font-bold leading-none text-[#92400E] shadow-2xs",
+                                "pointer-events-none absolute right-1.5 flex items-center gap-1",
                                 canDragOrResize ? "bottom-3.5" : "bottom-1.5",
                               )}
                             >
-                              <Star
-                                className="h-2.5 w-2.5 shrink-0 fill-current"
-                                aria-hidden="true"
-                              />
-                              1ª vez
-                            </span>
+                              {appt.isSqueezeIn ? (
+                                <span
+                                  data-squeeze-badge={appt.id}
+                                  title="Atendimento de Encaixe"
+                                  className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-[#6B21A8] shadow-2xs"
+                                >
+                                  <Zap
+                                    className="h-2.5 w-2.5 shrink-0 fill-current"
+                                    aria-hidden="true"
+                                  />
+                                  {isSideBySide ? "Enc." : "Encaixe"}
+                                </span>
+                              ) : null}
+                              {appt.isFirstVisit ? (
+                                <span
+                                  data-first-visit-badge={appt.id}
+                                  title="Primeira vez deste cliente no salão"
+                                  className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-[#92400E] shadow-2xs"
+                                >
+                                  <Star
+                                    className="h-2.5 w-2.5 shrink-0 fill-current"
+                                    aria-hidden="true"
+                                  />
+                                  {isSideBySide ? "1ª" : "1ª vez"}
+                                </span>
+                              ) : null}
+                            </div>
                           ) : null}
 
                           {/* Alça inferior (=) para estender/reduzir duração arrastando */}
@@ -2026,6 +2205,18 @@ export function AgendaBoard({
                                   {formatMinutesToHHMM(appt.endMinute)}
                                 </span>
                                 <div className="flex flex-wrap items-center gap-1">
+                                  {appt.isSqueezeIn ? (
+                                    <span
+                                      data-squeeze-badge={appt.id}
+                                      className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-2 py-0.5 text-[11px] font-bold text-[#6B21A8]"
+                                    >
+                                      <Zap
+                                        className="h-3 w-3 fill-current"
+                                        aria-hidden="true"
+                                      />
+                                      Encaixe
+                                    </span>
+                                  ) : null}
                                   {appt.isFirstVisit ? (
                                     <span
                                       data-first-visit-badge={appt.id}
@@ -2038,6 +2229,19 @@ export function AgendaBoard({
                                       1ª vez
                                     </span>
                                   ) : null}
+                                  {visual.isProfessionalHighlight &&
+                                  appt.status === "confirmed" ? (
+                                    <span
+                                      data-confirmed-badge={appt.id}
+                                      className="inline-flex items-center gap-0.5 rounded-full bg-[#145339] px-2 py-0.5 text-[11px] font-semibold text-white"
+                                    >
+                                      <Check
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                      Confirmado
+                                    </span>
+                                  ) : null}
                                   <span
                                     className={cn(
                                       "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
@@ -2046,6 +2250,11 @@ export function AgendaBoard({
                                   >
                                     {visual.isProfessionalHighlight ? (
                                       <Smartphone
+                                        className="h-3 w-3"
+                                        aria-hidden="true"
+                                      />
+                                    ) : appt.status === "confirmed" ? (
+                                      <Check
                                         className="h-3 w-3"
                                         aria-hidden="true"
                                       />
@@ -2110,16 +2319,34 @@ export function AgendaBoard({
         </>
       )}
 
-      {/* SHEET: NOVO AGENDAMENTO (COM BUSCA E CADASTRO RÁPIDO DE CLIENTE INLINE) */}
+      {/* SHEET: NOVO AGENDAMENTO / ENCAIXE */}
       <Sheet
         open={bookingOpen}
         onOpenChange={setBookingOpen}
         side="right"
         size="md"
-        title="Novo agendamento"
-        description="Selecione cliente, serviço, profissional habilitado e um horário livre. Nenhum envio externo de mensagem ocorre nesta etapa."
+        title={bookingIsSqueezeIn ? "Novo encaixe" : "Novo agendamento"}
+        description={
+          bookingIsSqueezeIn
+            ? "Modo Encaixe ativo: permite agendar mesmo sobrepondo outro atendimento ou pausa na coluna da profissional."
+            : "Selecione cliente, serviço, profissional habilitado e um horário livre. Nenhum envio externo de mensagem ocorre nesta etapa."
+        }
       >
         <div className="space-y-4">
+          {bookingIsSqueezeIn ? (
+            <div className="flex items-start gap-2 rounded-[10px] border border-[#C084FC] bg-[#F3E8FF] px-3 py-2.5 text-xs text-[#581C87]">
+              <Zap
+                className="mt-0.5 h-4 w-4 shrink-0 fill-current text-[#6B21A8]"
+                aria-hidden="true"
+              />
+              <p>
+                <strong>Encaixe ativado:</strong> este atendimento exibirá o
+                selo <strong>Encaixe</strong> e ficará lado a lado na coluna se
+                houver sobreposição.
+              </p>
+            </div>
+          ) : null}
+
           {bookingError ? (
             <Alert variant="warning" title="Horário ou dados inválidos">
               <div className="space-y-2">
@@ -2138,6 +2365,7 @@ export function AgendaBoard({
                           onClick={() => {
                             setBookingTime(formatMinutesToHHMM(min));
                             setBookingError(null);
+                            setBookingIsConflict(false);
                             setConflictSuggestions([]);
                           }}
                         >
@@ -2146,6 +2374,24 @@ export function AgendaBoard({
                       ))}
                     </div>
                   </div>
+                ) : null}
+                {bookingIsConflict && !bookingIsSqueezeIn ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={pending}
+                    className="border-[#C084FC] bg-[#F3E8FF] text-[#6B21A8] hover:bg-[#E9D5FF]"
+                    onClick={() => {
+                      setBookingIsSqueezeIn(true);
+                      handleSubmitBooking(true);
+                    }}
+                  >
+                    <Zap
+                      className="h-3.5 w-3.5 fill-current"
+                      aria-hidden="true"
+                    />
+                    Agendar mesmo assim como Encaixe
+                  </Button>
                 ) : null}
               </div>
             </Alert>
@@ -2508,6 +2754,28 @@ export function AgendaBoard({
             </select>
           </Field>
 
+          <label className="flex items-start gap-2.5 rounded-[10px] border border-border bg-muted/35 p-3 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={bookingIsSqueezeIn}
+              onChange={(e) => setBookingIsSqueezeIn(e.target.checked)}
+              className="mt-0.5 h-4 w-4 accent-[#6B21A8]"
+            />
+            <span className="space-y-0.5">
+              <span className="flex items-center gap-1 font-semibold text-foreground">
+                <Zap
+                  className="h-3.5 w-3.5 text-[#6B21A8] fill-current"
+                  aria-hidden="true"
+                />
+                Marcar como Encaixe
+              </span>
+              <span className="block text-muted-foreground">
+                Permite encaixar neste horário mesmo havendo outro cliente ou
+                pausa (exibição lado a lado na coluna).
+              </span>
+            </span>
+          </label>
+
           <Field
             label="Observações do atendimento (opcional)"
             htmlFor={bookNotesId}
@@ -2528,9 +2796,13 @@ export function AgendaBoard({
             size="lg"
             className="w-full"
             disabled={pending}
-            onClick={handleSubmitBooking}
+            onClick={() => handleSubmitBooking()}
           >
-            {pending ? "Salvando agendamento..." : "Confirmar agendamento"}
+            {pending
+              ? "Salvando..."
+              : bookingIsSqueezeIn
+                ? "Confirmar encaixe"
+                : "Confirmar agendamento"}
           </Button>
         </div>
       </Sheet>
@@ -2581,9 +2853,27 @@ export function AgendaBoard({
             <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <Badge variant={statusBadgeVariant(activeAppointment.status)}>
-                    {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
-                  </Badge>
+                  {activeAppointment.status === "confirmed" ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#145339] px-2.5 py-0.5 text-xs font-semibold text-white">
+                      <Check className="h-3 w-3" aria-hidden="true" />
+                      Confirmado pela recepção
+                    </span>
+                  ) : (
+                    <Badge
+                      variant={statusBadgeVariant(activeAppointment.status)}
+                    >
+                      {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
+                    </Badge>
+                  )}
+                  {activeAppointment.isSqueezeIn ? (
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-2.5 py-0.5 text-xs font-semibold text-[#6B21A8]">
+                      <Zap
+                        className="h-3 w-3 fill-current"
+                        aria-hidden="true"
+                      />
+                      Encaixe
+                    </span>
+                  ) : null}
                   {activeAppointment.isFirstVisit ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-2.5 py-0.5 text-xs font-semibold text-[#92400E]">
                       <Star
@@ -2687,7 +2977,7 @@ export function AgendaBoard({
                       onClick={() => handleTransitionStatus("confirmed")}
                     >
                       <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Confirmar
+                      Confirmar presença
                     </Button>
                   ) : null}
                   <Button
@@ -2811,6 +3101,24 @@ export function AgendaBoard({
                         })}
                       </div>
                     ) : null}
+
+                    <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={reschedIsSqueezeIn}
+                        onChange={(e) =>
+                          setReschedIsSqueezeIn(e.target.checked)
+                        }
+                        className="h-4 w-4 accent-[#6B21A8]"
+                      />
+                      <span className="inline-flex items-center gap-1 font-medium">
+                        <Zap
+                          className="h-3.5 w-3.5 text-[#6B21A8] fill-current"
+                          aria-hidden="true"
+                        />
+                        Tratar como Encaixe (permite sobrepor horário/pausa)
+                      </span>
+                    </label>
 
                     <Field label="Observações" htmlFor={reschedNotesId}>
                       <Input

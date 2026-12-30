@@ -722,6 +722,9 @@ function CustomerDetailInner({
                           {item.serviceNameSnapshot}
                         </span>
                         <div className="flex flex-wrap items-center gap-1">
+                          {item.isSqueezeIn ? (
+                            <Badge variant="warning">Encaixe</Badge>
+                          ) : null}
                           {item.bookingSource === "professional" ? (
                             <Badge variant="info">
                               {BOOKING_SOURCE_LABELS[item.bookingSource]}

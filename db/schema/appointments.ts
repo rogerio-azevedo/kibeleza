@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  boolean,
   check,
   foreignKey,
   index,
@@ -72,6 +73,7 @@ export const appointments = pgTable(
       .$type<BookingSource>()
       .notNull()
       .default("reception"),
+    isSqueezeIn: boolean("is_squeeze_in").notNull().default(false),
     notes: text("notes"),
     cancellationReason: text("cancellation_reason"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),

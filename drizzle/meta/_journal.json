@@ -57,6 +57,13 @@
       "when": 1798668814124,
       "tag": "0007_origem_agendamento",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798671751426,
+      "tag": "0008_encaixe_agendamento",
+      "breakpoints": true
     }
   ]
 }
