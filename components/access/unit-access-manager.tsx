@@ -1,10 +1,8 @@
 "use client";
 
 import {
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   MailPlus,
   ShieldOff,
   UserX,
@@ -14,10 +12,15 @@ import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
   createInvitationAction,
+  regenerateLocationInviteLinkAction,
   revokeInvitationAction,
   revokeMembershipAction,
   type CreateInvitationActionState,
 } from "@/app/actions/access";
+import {
+  InviteShareButtons,
+  PendingInviteQuickShare,
+} from "@/components/invitations/invite-share-actions";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -59,6 +62,7 @@ const invitationStatusMeta: Record<
 };
 
 export function UnitAccessManager({
+  organizationName,
   organizationSlug,
   locationSlug,
   locationName,
@@ -69,6 +73,7 @@ export function UnitAccessManager({
   canManageInvitations,
   delegableRoles,
 }: {
+  organizationName: string;
   organizationSlug: string;
   locationSlug: string;
   locationName: string;
@@ -86,7 +91,9 @@ export function UnitAccessManager({
   const revokeSessionsId = useId();
 
   const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
-  const [copiedPath, setCopiedPath] = useState(false);
+  const [cachedInviteLinks, setCachedInviteLinks] = useState<
+    Record<string, string>
+  >({});
   const [feedback, setFeedback] = useState<{
     kind: "success" | "error";
     text: string;
@@ -110,17 +117,6 @@ export function UnitAccessManager({
     boundCreateInvite,
     initialInviteState,
   );
-
-  async function handleCopyInvite(path: string) {
-    try {
-      const fullUrl = `${window.location.origin}${path}`;
-      await navigator.clipboard.writeText(fullUrl);
-      setCopiedPath(true);
-      setTimeout(() => setCopiedPath(false), 2500);
-    } catch {
-      setCopiedPath(false);
-    }
-  }
 
   function confirmRevokeMember() {
     if (!memberToRevoke) return;
@@ -319,36 +315,64 @@ export function UnitAccessManager({
                 return (
                   <div
                     key={inv.id}
-                    className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    className="space-y-3 py-4 first:pt-0 last:pb-0"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-medium text-foreground break-all">
-                          {inv.email}
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium text-foreground break-all">
+                            {inv.email}
+                          </p>
+                          <Badge variant={statusInfo.variant}>
+                            <StatusIcon className="h-3 w-3" aria-hidden="true" />
+                            {statusInfo.label}
+                          </Badge>
+                          <Badge variant="outline">{inv.roleName}</Badge>
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Criado em{" "}
+                          {formatDateTimePtBr(inv.createdAt, locationTimezone)}{" "}
+                          · Válido até{" "}
+                          {formatDateTimePtBr(inv.expiresAt, locationTimezone)}
                         </p>
-                        <Badge variant={statusInfo.variant}>
-                          <StatusIcon className="h-3 w-3" aria-hidden="true" />
-                          {statusInfo.label}
-                        </Badge>
-                        <Badge variant="outline">{inv.roleName}</Badge>
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        Criado em{" "}
-                        {formatDateTimePtBr(inv.createdAt, locationTimezone)} ·
-                        Válido até{" "}
-                        {formatDateTimePtBr(inv.expiresAt, locationTimezone)}
-                      </p>
+
+                      {canManageInvitations && inv.status === "pending" ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive border-destructive-border hover:bg-destructive-surface self-start sm:self-center"
+                          onClick={() => setInviteToRevoke(inv)}
+                        >
+                          Revogar convite
+                        </Button>
+                      ) : null}
                     </div>
 
-                    {canManageInvitations && inv.status === "pending" ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-destructive border-destructive-border hover:bg-destructive-surface self-start sm:self-center"
-                        onClick={() => setInviteToRevoke(inv)}
-                      >
-                        Revogar convite
-                      </Button>
+                    {canManageInvitations &&
+                    inv.status === "pending" &&
+                    delegableRoles.includes(inv.roleCode) ? (
+                      <PendingInviteQuickShare
+                        organizationName={organizationName}
+                        locationName={locationName}
+                        roleName={inv.roleName}
+                        cachedInvitePath={cachedInviteLinks[inv.id] ?? null}
+                        onGenerateLink={async () => {
+                          const res = await regenerateLocationInviteLinkAction({
+                            organizationSlug,
+                            locationSlug,
+                            email: inv.email,
+                            roleCode: inv.roleCode,
+                          });
+                          if (res.ok) {
+                            setCachedInviteLinks((prev) => ({
+                              ...prev,
+                              [res.invitationId]: res.invitePath,
+                            }));
+                          }
+                          return res;
+                        }}
+                      />
                     ) : null}
                   </div>
                 );
@@ -375,33 +399,19 @@ export function UnitAccessManager({
 
           {inviteState.ok && inviteState.invitePath ? (
             <Alert variant="success" title="Convite emitido com sucesso">
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <p>
                   Convite gerado para{" "}
                   <strong>{inviteState.invitedEmail}</strong> como{" "}
-                  <strong>{inviteState.roleName}</strong>. Copie o link abaixo e
-                  envie por canal seguro — ele só é exibido uma vez.
+                  <strong>{inviteState.roleName}</strong>. Envie pelo WhatsApp
+                  ou copie o link abaixo — ele só é exibido uma vez.
                 </p>
-                <div className="rounded-md border border-border bg-card p-2 text-xs font-mono break-all text-foreground">
-                  {inviteState.invitePath}
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleCopyInvite(inviteState.invitePath!)}
-                >
-                  {copiedPath ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Link copiado
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      Copiar link do convite
-                    </>
-                  )}
-                </Button>
+                <InviteShareButtons
+                  invitePath={inviteState.invitePath}
+                  organizationName={organizationName}
+                  locationName={locationName}
+                  roleName={inviteState.roleName ?? "Operador"}
+                />
               </div>
             </Alert>
           ) : null}

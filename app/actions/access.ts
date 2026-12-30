@@ -65,6 +65,54 @@ export async function createInvitationAction(
   }
 }
 
+export async function regenerateLocationInviteLinkAction(params: {
+  organizationSlug: string;
+  locationSlug: string;
+  email: string;
+  roleCode: string;
+  expiresInHours?: number;
+}): Promise<
+  | { ok: true; invitationId: string; invitePath: string; expiresAt: string }
+  | { ok: false; error: string }
+> {
+  try {
+    const hdrs = await headers();
+    const actor = await requireAuthenticatedActor(hdrs);
+
+    const created = await createLocationInvitation({
+      actor,
+      organizationSlug: params.organizationSlug,
+      locationSlug: params.locationSlug,
+      input: {
+        email: params.email,
+        roleCode: params.roleCode,
+        expiresInHours: params.expiresInHours ?? 72,
+      },
+      ipAddress: extractClientIp(hdrs),
+      userAgent: hdrs.get("user-agent"),
+    });
+
+    revalidatePath(
+      `/app/o/${params.organizationSlug}/u/${params.locationSlug}/acessos`,
+    );
+
+    return {
+      ok: true,
+      invitationId: created.invitation.id,
+      invitePath: created.invitePath,
+      expiresAt: created.invitation.expiresAt,
+    };
+  } catch (error) {
+    if (isDomainError(error)) {
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: false,
+      error: "Não foi possível gerar um novo link de convite agora.",
+    };
+  }
+}
+
 export async function revokeInvitationAction(params: {
   organizationSlug: string;
   locationSlug: string;

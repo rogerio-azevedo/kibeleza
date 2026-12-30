@@ -60,6 +60,7 @@ export type PlatformSalonSummaryDTO = {
   latestOwnerInvitation: {
     email: string;
     status: "pending" | "accepted" | "revoked" | "expired";
+    initialLocationId: string | null;
     expiresAt: string;
   } | null;
 };
@@ -210,6 +211,7 @@ export async function listPlatformSalons(
         organizationId: invitations.organizationId,
         email: invitations.email,
         status: invitations.status,
+        initialLocationId: invitations.initialLocationId,
         expiresAt: invitations.expiresAt,
         createdAt: invitations.createdAt,
       })
@@ -248,6 +250,7 @@ export async function listPlatformSalons(
     {
       email: string;
       status: "pending" | "accepted" | "revoked" | "expired";
+      initialLocationId: string | null;
       expiresAt: string;
     }
   >();
@@ -256,6 +259,7 @@ export async function listPlatformSalons(
       latestInviteByOrg.set(inv.organizationId, {
         email: inv.email,
         status: resolveEffectiveInvitationStatus(inv.status, inv.expiresAt),
+        initialLocationId: inv.initialLocationId,
         expiresAt: inv.expiresAt.toISOString(),
       });
     }

@@ -72,6 +72,7 @@ async function UnitAccessContent({
 
   return (
     <UnitAccessManager
+      organizationName={scope.organizationName}
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       locationName={scope.locationName}

@@ -3,10 +3,8 @@
 import {
   Activity,
   ArrowLeft,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   MailPlus,
   MapPin,
   PauseCircle,
@@ -18,11 +16,16 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
+  regenerateOwnerInviteLinkAction,
   reissueOwnerInvitationAction,
   revokeOwnerInvitationAction,
   updateSalonStatusAction,
   type ReissueOwnerInviteActionState,
 } from "@/app/actions/platform";
+import {
+  InviteShareButtons,
+  PendingInviteQuickShare,
+} from "@/components/invitations/invite-share-actions";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -84,7 +87,9 @@ export function SalonDetailManager({
   const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
   const [inviteToRevoke, setInviteToRevoke] =
     useState<PlatformOwnerInvitationDTO | null>(null);
-  const [copiedPath, setCopiedPath] = useState(false);
+  const [cachedInviteLinks, setCachedInviteLinks] = useState<
+    Record<string, string>
+  >({});
   const [feedback, setFeedback] = useState<{
     kind: "success" | "error";
     text: string;
@@ -142,16 +147,6 @@ export function SalonDetailManager({
     });
   }
 
-  async function handleCopyInvite(path: string) {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}${path}`);
-      setCopiedPath(true);
-      setTimeout(() => setCopiedPath(false), 2500);
-    } catch {
-      setCopiedPath(false);
-    }
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -168,10 +163,7 @@ export function SalonDetailManager({
             <Button
               variant="primary"
               size="sm"
-              onClick={() => {
-                setCopiedPath(false);
-                setInviteSheetOpen(true);
-              }}
+              onClick={() => setInviteSheetOpen(true)}
             >
               <MailPlus className="h-4 w-4" aria-hidden="true" />
               Emitir / reenviar convite de proprietário
@@ -355,38 +347,65 @@ export function SalonDetailManager({
                 return (
                   <div
                     key={inv.id}
-                    className="flex flex-col gap-3 py-3.5 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
+                    className="space-y-3 py-3.5 first:pt-0 last:pb-0"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <p className="text-sm font-medium text-foreground break-all">
-                          {inv.email}
-                        </p>
-                        <Badge variant={meta.variant}>
-                          <Icon className="h-3 w-3" aria-hidden="true" />
-                          {meta.label}
-                        </Badge>
-                        {inv.initialLocationName ? (
-                          <Badge variant="outline">
-                            Unidade inicial: {inv.initialLocationName}
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-medium text-foreground break-all">
+                            {inv.email}
+                          </p>
+                          <Badge variant={meta.variant}>
+                            <Icon className="h-3 w-3" aria-hidden="true" />
+                            {meta.label}
                           </Badge>
-                        ) : null}
+                          {inv.initialLocationName ? (
+                            <Badge variant="outline">
+                              Unidade inicial: {inv.initialLocationName}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="text-xs text-muted-foreground">
+                          Emitido em {formatDateTimePtBr(inv.createdAt)} ·
+                          Válido até {formatDateTimePtBr(inv.expiresAt)}
+                        </p>
                       </div>
-                      <p className="text-xs text-muted-foreground">
-                        Emitido em {formatDateTimePtBr(inv.createdAt)} · Válido
-                        até {formatDateTimePtBr(inv.expiresAt)}
-                      </p>
+
+                      {inv.status === "pending" ? (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          className="text-destructive border-destructive-border hover:bg-destructive-surface self-start sm:self-center"
+                          onClick={() => setInviteToRevoke(inv)}
+                        >
+                          Revogar convite
+                        </Button>
+                      ) : null}
                     </div>
 
-                    {inv.status === "pending" ? (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        className="text-destructive border-destructive-border hover:bg-destructive-surface self-start sm:self-center"
-                        onClick={() => setInviteToRevoke(inv)}
-                      >
-                        Revogar convite
-                      </Button>
+                    {inv.status === "pending" && !isSuspended ? (
+                      <PendingInviteQuickShare
+                        organizationName={salon.name}
+                        locationName={
+                          inv.initialLocationName ?? salon.units[0]?.name
+                        }
+                        roleName="Proprietário"
+                        cachedInvitePath={cachedInviteLinks[inv.id] ?? null}
+                        onGenerateLink={async () => {
+                          const res = await regenerateOwnerInviteLinkAction({
+                            organizationId: salon.id,
+                            email: inv.email,
+                            initialLocationId: inv.initialLocationId,
+                          });
+                          if (res.ok) {
+                            setCachedInviteLinks((prev) => ({
+                              ...prev,
+                              [res.invitationId]: res.invitePath,
+                            }));
+                          }
+                          return res;
+                        }}
+                      />
                     ) : null}
                   </div>
                 );
@@ -449,32 +468,18 @@ export function SalonDetailManager({
 
           {reissueState.ok && reissueState.invitePath ? (
             <Alert variant="success" title="Novo convite emitido">
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <p>
                   Link único gerado para{" "}
                   <strong>{reissueState.invitedEmail}</strong>. Convites
                   pendentes anteriores para o mesmo e-mail foram revogados.
                 </p>
-                <div className="rounded-md border border-border bg-card p-2 text-xs font-mono break-all text-foreground">
-                  {reissueState.invitePath}
-                </div>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => handleCopyInvite(reissueState.invitePath!)}
-                >
-                  {copiedPath ? (
-                    <>
-                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                      Link copiado
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                      Copiar link
-                    </>
-                  )}
-                </Button>
+                <InviteShareButtons
+                  invitePath={reissueState.invitePath}
+                  organizationName={salon.name}
+                  locationName={salon.units[0]?.name}
+                  roleName="Proprietário"
+                />
               </div>
             </Alert>
           ) : null}

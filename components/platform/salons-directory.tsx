@@ -3,10 +3,8 @@
 import {
   ArrowRight,
   Building2,
-  Check,
   CheckCircle2,
   Clock,
-  Copy,
   MapPin,
   PauseCircle,
   Plus,
@@ -19,8 +17,13 @@ import { useRouter } from "next/navigation";
 import { useActionState, useId, useMemo, useState } from "react";
 import {
   provisionSalonAction,
+  regenerateOwnerInviteLinkAction,
   type ProvisionSalonActionState,
 } from "@/app/actions/platform";
+import {
+  InviteShareButtons,
+  PendingInviteQuickShare,
+} from "@/components/invitations/invite-share-actions";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -93,7 +96,6 @@ export function SalonsDirectory({
   const [searchTerm, setSearchTerm] = useState("");
   const [statusFilter, setStatusFilter] = useState<"all" | "active" | "suspended">("all");
   const [sheetOpen, setSheetOpen] = useState(false);
-  const [copiedPath, setCopiedPath] = useState(false);
 
   const [orgSlugTouched, setOrgSlugTouched] = useState(false);
   const [orgSlugValue, setOrgSlugValue] = useState("");
@@ -120,16 +122,6 @@ export function SalonsDirectory({
     });
   }, [salons, searchTerm, statusFilter]);
 
-  async function handleCopyInvite(path: string) {
-    try {
-      await navigator.clipboard.writeText(`${window.location.origin}${path}`);
-      setCopiedPath(true);
-      setTimeout(() => setCopiedPath(false), 2500);
-    } catch {
-      setCopiedPath(false);
-    }
-  }
-
   return (
     <div className="space-y-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -144,13 +136,7 @@ export function SalonsDirectory({
           </p>
         </div>
 
-        <Button
-          variant="primary"
-          onClick={() => {
-            setCopiedPath(false);
-            setSheetOpen(true);
-          }}
-        >
+        <Button variant="primary" onClick={() => setSheetOpen(true)}>
           <Plus className="h-4 w-4" aria-hidden="true" />
           Novo salão
         </Button>
@@ -322,20 +308,50 @@ export function SalonsDirectory({
                   ) : null}
 
                   {salon.latestOwnerInvitation ? (
-                    <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
-                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>
-                        Último convite de proprietário:{" "}
-                        <strong className="font-medium text-foreground">
-                          {salon.latestOwnerInvitation.email}
-                        </strong>{" "}
-                        (validade até{" "}
-                        {formatDateTimePtBr(
-                          salon.latestOwnerInvitation.expiresAt,
-                        )}
-                        )
-                      </span>
-                    </p>
+                    <div className="space-y-2.5">
+                      <p className="text-xs text-muted-foreground flex flex-wrap items-center gap-1.5">
+                        <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          Último convite de proprietário:{" "}
+                          <strong className="font-medium text-foreground">
+                            {salon.latestOwnerInvitation.email}
+                          </strong>{" "}
+                          (validade até{" "}
+                          {formatDateTimePtBr(
+                            salon.latestOwnerInvitation.expiresAt,
+                          )}
+                          )
+                        </span>
+                      </p>
+
+                      {salon.status === "active" &&
+                      salon.latestOwnerInvitation.status === "pending" ? (
+                        <PendingInviteQuickShare
+                          organizationName={salon.name}
+                          locationName={
+                            salon.units.find(
+                              (u) =>
+                                u.id ===
+                                salon.latestOwnerInvitation?.initialLocationId,
+                            )?.name ?? salon.units[0]?.name
+                          }
+                          roleName="Proprietário"
+                          cachedInvitePath={
+                            state.ok && state.organizationId === salon.id
+                              ? state.invitePath
+                              : null
+                          }
+                          onGenerateLink={() =>
+                            regenerateOwnerInviteLinkAction({
+                              organizationId: salon.id,
+                              email: salon.latestOwnerInvitation!.email,
+                              initialLocationId:
+                                salon.latestOwnerInvitation!.initialLocationId,
+                            })
+                          }
+                        />
+                      ) : null}
+                    </div>
                   ) : null}
                 </CardContent>
               </Card>
@@ -366,7 +382,7 @@ export function SalonsDirectory({
 
           {state.ok && state.invitePath ? (
             <Alert variant="success" title="Salão provisionado com sucesso">
-              <div className="space-y-2.5">
+              <div className="space-y-3">
                 <p>
                   <strong>{state.organizationName}</strong> (unidade{" "}
                   <strong>{state.initialLocationName}</strong>) criado com
@@ -374,32 +390,18 @@ export function SalonsDirectory({
                   <strong>{state.ownerEmail}</strong>.
                 </p>
                 <p className="text-xs text-muted-foreground">
-                  Nenhum e-mail real foi enviado nesta etapa. Copie o link único
-                  abaixo e entregue pelo canal seguro da sua escolha — ele é
-                  exibido apenas uma vez.
+                  Nenhum e-mail real foi enviado nesta etapa. Envie pelo
+                  WhatsApp ou copie o link único abaixo — ele é exibido apenas
+                  uma vez.
                 </p>
-                <div className="rounded-md border border-border bg-card p-2 text-xs font-mono break-all text-foreground">
-                  {state.invitePath}
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => handleCopyInvite(state.invitePath!)}
-                  >
-                    {copiedPath ? (
-                      <>
-                        <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                        Link copiado
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="h-3.5 w-3.5" aria-hidden="true" />
-                        Copiar link do convite
-                      </>
-                    )}
-                  </Button>
-                  {state.organizationId ? (
+                <InviteShareButtons
+                  invitePath={state.invitePath}
+                  organizationName={state.organizationName ?? ""}
+                  locationName={state.initialLocationName}
+                  roleName="Proprietário"
+                />
+                {state.organizationId ? (
+                  <div className="pt-1">
                     <Link
                       href={`/admin/saloes/${state.organizationId}`}
                       className={buttonVariants({
@@ -409,8 +411,8 @@ export function SalonsDirectory({
                     >
                       Abrir ficha do salão
                     </Link>
-                  ) : null}
-                </div>
+                  </div>
+                ) : null}
               </div>
             </Alert>
           ) : null}

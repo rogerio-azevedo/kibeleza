@@ -162,6 +162,54 @@ export async function reissueOwnerInvitationAction(
   }
 }
 
+export async function regenerateOwnerInviteLinkAction(params: {
+  organizationId: string;
+  email: string;
+  initialLocationId?: string | null;
+  expiresInHours?: number;
+}): Promise<
+  | { ok: true; invitationId: string; invitePath: string; expiresAt: string }
+  | { ok: false; error: string }
+> {
+  try {
+    const hdrs = await headers();
+    const actor = await requireAuthenticatedActor(hdrs);
+
+    const result = await reissueOwnerInvitation(
+      actor,
+      params.organizationId,
+      {
+        email: params.email,
+        initialLocationId: params.initialLocationId ?? undefined,
+        expiresInHours: params.expiresInHours ?? 72,
+      },
+      {
+        ipAddress: extractClientIp(hdrs),
+        userAgent: hdrs.get("user-agent"),
+      },
+    );
+
+    revalidatePath("/admin");
+    revalidatePath(`/admin/saloes/${params.organizationId}`);
+    revalidatePath("/admin/auditoria");
+
+    return {
+      ok: true,
+      invitationId: result.invitation.id,
+      invitePath: result.invitePath,
+      expiresAt: result.invitation.expiresAt,
+    };
+  } catch (error) {
+    if (isDomainError(error)) {
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: false,
+      error: "Não foi possível gerar um novo link de convite agora.",
+    };
+  }
+}
+
 export async function revokeOwnerInvitationAction(params: {
   organizationId: string;
   invitationId: string;
