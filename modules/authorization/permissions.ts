@@ -325,6 +325,32 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
       ],
     },
     {
+      id: "agenda",
+      label: "Agenda e agendamentos",
+      description:
+        "Consulta e operação diária de agendamentos da unidade (sem caixa ou remuneração).",
+      permissions: [
+        {
+          code: "schedule:view",
+          label: "Visualizar agenda da unidade",
+          description:
+            "Permite visualizar colunas de profissionais, horários livres e agendamentos da unidade.",
+        },
+        {
+          code: "schedule:manage",
+          label: "Agendar, remarcar e cancelar atendimentos",
+          description:
+            "Permite operar a agenda de recepção e atualizar status dos atendimentos.",
+        },
+        {
+          code: "schedule:view_own",
+          label: "Visualizar somente a própria agenda",
+          description:
+            "Restringe a visualização aos agendamentos vinculados ao próprio perfil profissional.",
+        },
+      ],
+    },
+    {
       id: "acessos_leitura",
       label: "Consulta de acessos e auditoria",
       description:

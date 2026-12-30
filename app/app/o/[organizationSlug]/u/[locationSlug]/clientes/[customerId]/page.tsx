@@ -9,6 +9,7 @@ import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isDomainError } from "@/lib/errors";
+import { listCustomerAppointments } from "@/modules/appointments/service";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CustomerDetailDTO } from "@/modules/customers/schemas";
@@ -97,12 +98,20 @@ async function CustomerDetailPageContent({
     );
   }
 
+  const appointmentHistory = await listCustomerAppointments({
+    actor,
+    organizationSlug,
+    locationSlug,
+    customerProfileId: customer.id,
+  });
+
   return (
     <CustomerDetailManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       canManage={scope.permissions.includes("clients:manage")}
       customer={customer}
+      appointmentHistory={appointmentHistory}
     />
   );
 }

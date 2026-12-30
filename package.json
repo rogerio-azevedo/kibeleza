@@ -12,6 +12,7 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx db/migrate.ts",
     "bootstrap:local": "tsx scripts/bootstrap-local.ts",
+    "seed:demo": "tsx scripts/seed-demo.ts",
     "bootstrap:superadmin": "tsx scripts/bootstrap-superadmin.ts"
   },
   "dependencies": {

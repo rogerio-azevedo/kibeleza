@@ -1,6 +1,7 @@
 import {
   ArrowRight,
   Building2,
+  CalendarDays,
   CheckCircle2,
   Clock,
   ContactRound,
@@ -59,9 +60,9 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "services:view": "Consultar serviços, preços e disponibilidade",
   "services:manage": "Gerenciar catálogo de serviços e grades de horários",
   "compensation:view": "Remuneração e comissões (restrito)",
-  "schedule:view": "Agenda da unidade (etapa futura)",
-  "schedule:manage": "Operação de agenda (etapa futura)",
-  "schedule:view_own": "Própria agenda operacional (etapa futura)",
+  "schedule:view": "Consultar agenda operacional da unidade",
+  "schedule:manage": "Agendar, remarcar e cancelar atendimentos",
+  "schedule:view_own": "Consultar a própria agenda profissional",
   "profile:view_own": "Próprio perfil operacional",
 };
 
@@ -92,6 +93,9 @@ async function UnitHomeContent({
   }
 
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
+  const canSeeSchedule =
+    scope.permissions.includes("schedule:view") ||
+    scope.permissions.includes("schedule:view_own");
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -144,6 +148,35 @@ async function UnitHomeContent({
         </h2>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {canSeeSchedule ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <CalendarDays className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Agenda</CardTitle>
+                <CardDescription>
+                  {scope.permissions.includes("schedule:view")
+                    ? "Visualize horários livres, pausas, bloqueios e agende, remarque ou cancele atendimentos."
+                    : "Acompanhe exclusivamente seus próprios atendimentos agendados nesta unidade."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/agenda`}
+                  className={buttonVariants({
+                    variant: "primary",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir agenda</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
           {canSeeCustomers ? (
             <Card className="flex flex-col justify-between">
               <CardHeader>
@@ -160,7 +193,7 @@ async function UnitHomeContent({
                 <Link
                   href={`${unitBase}/clientes`}
                   className={buttonVariants({
-                    variant: "primary",
+                    variant: canSeeSchedule ? "outline" : "primary",
                     size: "sm",
                     className: "w-full justify-between",
                   })}
@@ -366,10 +399,10 @@ async function UnitHomeContent({
         </CardContent>
       </Card>
 
-      <Alert variant="info" title="Base de clientes ativa na recepção">
-        O cadastro de clientes já está disponível para perfis autorizados. Os
-        módulos de equipe e profissionais, serviços e agenda serão habilitados
-        nas próximas etapas sobre esta mesma base isolada por salão.
+      <Alert variant="info" title="Checkpoint operacional ativo (Agenda, Serviços, Equipe e Clientes)">
+        O fluxo completo de recepção já está operacional nesta unidade. Caixa,
+        comandas financeiras, comissões e envio externo de mensagens pertencem
+        às próximas fases e não são disparados nesta etapa.
       </Alert>
     </div>
   );

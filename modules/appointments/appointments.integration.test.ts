@@ -1,0 +1,1009 @@
+import crypto from "node:crypto";
+import { hashPassword } from "better-auth/crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  GET as getAgendaRoute,
+  POST as createAppointmentRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/route";
+import { PATCH as rescheduleAppointmentRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/route";
+import { POST as transitionAppointmentStatusRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/status/route";
+import { PUT as setLocationHoursRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/availability/location-hours/route";
+import { POST as createExceptionRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/availability/professionals/[professionalId]/exceptions/route";
+import { PUT as setProfScheduleRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/availability/professionals/[professionalId]/schedule/route";
+import { POST as createCustomerRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/customers/route";
+import { POST as upsertProfLinkRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/professional-links/route";
+import { POST as createServiceRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/route";
+import { PATCH as updateServiceRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/[serviceId]/route";
+import { POST as createTeamRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/team/route";
+import { closeDb, getDb } from "@/db";
+import {
+  account as accountTable,
+  appointments,
+  locations,
+  memberships,
+  organizations,
+  persons,
+  roleAssignments,
+  user as userTable,
+} from "@/db/schema";
+import { listCustomerAppointments } from "@/modules/appointments/service";
+import { signInWithEmailPassword } from "@/modules/auth/service";
+import {
+  extractCookieHeaderFromSetCookie,
+  resetAndMigrateTestDatabase,
+  truncateOperationalTables,
+} from "@/tests/helpers/test-db";
+
+function jsonReq(
+  url: string,
+  method: "GET" | "POST" | "PUT" | "PATCH",
+  cookie?: string,
+  body?: unknown,
+) {
+  const headers = new Headers();
+  if (cookie) headers.set("cookie", cookie);
+  if (body !== undefined) headers.set("content-type", "application/json");
+  return new Request(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapshot e Isolamento", () => {
+  let orgA: { id: string; slug: string };
+  let orgB: { id: string; slug: string };
+  let locA1: { id: string; slug: string };
+  let locA2: { id: string; slug: string };
+  let locB1: { id: string; slug: string };
+  let ownerCookie: string;
+  let ownerUserId: string;
+  let recepCookie: string;
+  let profUserCookie: string;
+  let profUserId: string;
+  let ownerBCookie: string;
+  let prof1Id: string;
+  let prof2Id: string;
+  let serviceEscovaId: string;
+  let serviceManicureId: string;
+  let customer1Id: string;
+  let customer2Id: string;
+
+  // 2026-07-15 é quarta-feira (weekday = 3)
+  const TEST_DATE = "2026-07-15";
+
+  beforeAll(async () => {
+    await resetAndMigrateTestDatabase();
+  });
+
+  beforeEach(async () => {
+    await truncateOperationalTables();
+    const db = getDb();
+    const password = "FixturePassword#2026";
+    const passwordHash = await hashPassword(password);
+    const now = new Date();
+
+    const [a] = await db
+      .insert(organizations)
+      .values({ name: "Escovato Teste", slug: "escovato-teste", status: "active" })
+      .returning();
+    const [b] = await db
+      .insert(organizations)
+      .values({ name: "Outro Salão", slug: "outro-salao", status: "active" })
+      .returning();
+    orgA = { id: a!.id, slug: a!.slug };
+    orgB = { id: b!.id, slug: b!.slug };
+
+    const [la1] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgA.id,
+        name: "Unidade Centro",
+        slug: "centro",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    const [la2] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgA.id,
+        name: "Unidade Jardins",
+        slug: "jardins",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    const [lb1] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgB.id,
+        name: "Unidade Norte",
+        slug: "norte",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    locA1 = { id: la1!.id, slug: la1!.slug };
+    locA2 = { id: la2!.id, slug: la2!.slug };
+    locB1 = { id: lb1!.id, slug: lb1!.slug };
+
+    const makeUser = async (name: string, email: string) => {
+      const id = crypto.randomUUID();
+      await db.insert(userTable).values({
+        id,
+        name,
+        email,
+        emailVerified: true,
+        accountStatus: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(accountTable).values({
+        id: crypto.randomUUID(),
+        accountId: id,
+        providerId: "credential",
+        userId: id,
+        password: passwordHash,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const signed = await signInWithEmailPassword(
+        { email, password },
+        new Headers({ "x-forwarded-for": "127.0.0.1" }),
+      );
+      return {
+        id,
+        cookie: extractCookieHeaderFromSetCookie(signed.responseHeaders),
+      };
+    };
+
+    const grant = async (
+      userId: string,
+      organizationId: string,
+      locationId: string | null,
+      roleCode: "proprietario" | "recepcionista" | "profissional",
+    ) => {
+      const [m] = await db
+        .insert(memberships)
+        .values({
+          userId,
+          organizationId,
+          locationId,
+          scopeType: locationId ? "location" : "organization",
+          status: "active",
+        })
+        .returning();
+      await db.insert(roleAssignments).values({
+        organizationId,
+        locationId,
+        membershipId: m!.id,
+        roleCode,
+        status: "active",
+      });
+    };
+
+    const owner = await makeUser("Clara Owner", "owner@escovato.test");
+    ownerCookie = owner.cookie;
+    ownerUserId = owner.id;
+    await grant(owner.id, orgA.id, null, "proprietario");
+    await grant(owner.id, orgA.id, locA1.id, "proprietario");
+    await grant(owner.id, orgA.id, locA2.id, "proprietario");
+
+    const recep = await makeUser("Beatriz Recep", "recep@escovato.test");
+    recepCookie = recep.cookie;
+    await grant(recep.id, orgA.id, locA1.id, "recepcionista");
+
+    const profU = await makeUser("Patrícia Prof", "patricia@escovato.test");
+    profUserCookie = profU.cookie;
+    profUserId = profU.id;
+    await grant(profU.id, orgA.id, locA1.id, "profissional");
+
+    const ownerB = await makeUser("Carlos B", "owner@outro.test");
+    ownerBCookie = ownerB.cookie;
+    await grant(ownerB.id, orgB.id, null, "proprietario");
+    await grant(ownerB.id, orgB.id, locB1.id, "proprietario");
+
+    // 2 profissionais (prof1 com userId vinculado e presente em Centro+Jardins; prof2 sem login)
+    const p1 = await (
+      await createTeamRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/team",
+          "POST",
+          ownerCookie,
+          {
+            fullName: "Patrícia Alves",
+            phone: "(65) 99000-0001",
+            locationIds: [locA1.id, locA2.id],
+            isProfessional: true,
+            displayName: "Patrícia",
+            colorToken: "terracotta",
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    prof1Id = p1.professional.id;
+    // Vincula explicitamente a conta de login à pessoa de Patrícia para testar schedule:view_own
+    await db
+      .update(persons)
+      .set({ userId: profUserId })
+      .where(eq(persons.id, p1.personId));
+
+    const p2 = await (
+      await createTeamRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/team",
+          "POST",
+          ownerCookie,
+          {
+            fullName: "Fernanda Lima",
+            phone: "(65) 99000-0002",
+            locationIds: [locA1.id],
+            isProfessional: true,
+            displayName: "Fernanda",
+            colorToken: "sage",
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    prof2Id = p2.professional.id;
+
+    // 2 serviços (Escova 60 min R$ 110,00; Manicure 45 min R$ 45,00)
+    const s1 = await (
+      await createServiceRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/services",
+          "POST",
+          ownerCookie,
+          {
+            name: "Escova modelada",
+            durationMinutes: 60,
+            priceCents: 11000,
+            bookable: true,
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    serviceEscovaId = s1.id;
+
+    const s2 = await (
+      await createServiceRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/services",
+          "POST",
+          ownerCookie,
+          {
+            name: "Manicure",
+            durationMinutes: 45,
+            priceCents: 4500,
+            bookable: true,
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    serviceManicureId = s2.id;
+
+    // Habilita serviços (prof1: Escova em Centro e Jardins; prof2: Manicure em Centro)
+    await upsertProfLinkRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/services/professional-links",
+        "POST",
+        ownerCookie,
+        {
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          enabled: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    await upsertProfLinkRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/jardins/services/professional-links",
+        "POST",
+        ownerCookie,
+        {
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          enabled: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    await upsertProfLinkRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/services/professional-links",
+        "POST",
+        ownerCookie,
+        {
+          professionalProfileId: prof2Id,
+          serviceId: serviceManicureId,
+          enabled: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+
+    // Horários: Centro 08:00–20:00, Jardins 08:00–20:00 na quarta (3)
+    await setLocationHoursRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/location-hours",
+        "PUT",
+        ownerCookie,
+        { intervals: [{ weekday: 3, startMinute: "08:00", endMinute: "20:00" }] },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    await setLocationHoursRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/jardins/availability/location-hours",
+        "PUT",
+        ownerCookie,
+        { intervals: [{ weekday: 3, startMinute: "08:00", endMinute: "20:00" }] },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+
+    // Expediente prof1 em Centro (08–12 e 13–19) e prof2 em Centro (08–12 e 13–18)
+    await setProfScheduleRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/professionals/${prof1Id}/schedule`,
+        "PUT",
+        ownerCookie,
+        {
+          intervals: [
+            { weekday: 3, startMinute: "08:00", endMinute: "12:00" },
+            { weekday: 3, startMinute: "13:00", endMinute: "19:00" },
+          ],
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          professionalId: prof1Id,
+        }),
+      },
+    );
+    await setProfScheduleRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/professionals/${prof2Id}/schedule`,
+        "PUT",
+        ownerCookie,
+        {
+          intervals: [
+            { weekday: 3, startMinute: "08:00", endMinute: "12:00" },
+            { weekday: 3, startMinute: "13:00", endMinute: "18:00" },
+          ],
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          professionalId: prof2Id,
+        }),
+      },
+    );
+
+    // 2 clientes
+    const c1 = await (
+      await createCustomerRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/customers",
+          "POST",
+          recepCookie,
+          { fullName: "Mariana Cliente", phone: "(65) 99000-0101" },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    customer1Id = c1.customer.id;
+
+    const c2 = await (
+      await createCustomerRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/customers",
+          "POST",
+          recepCookie,
+          { fullName: "Carla Cliente", phone: "(65) 99000-0102" },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+    customer2Id = c2.customer.id;
+  });
+
+  afterAll(async () => {
+    await closeDb();
+  });
+
+  it("executa ciclo completo (agendar, snapshot imutável, agendamentos consecutivos, remarcar, status, cancelar e liberar vaga)", async () => {
+    // 1) Recepcionista agenda Escova (09:00–10:00) com idempotencyKey
+    const idemKey = "booking-req-001";
+    const createRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:00",
+          notes: "Cliente gosta de volume nas pontas.",
+          idempotencyKey: idemKey,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(createRes.status).toBe(201);
+    const { appointment: appt } = await createRes.json();
+    expect(appt.serviceNameSnapshot).toBe("Escova modelada");
+    expect(appt.durationMinutesSnapshot).toBe(60);
+    expect(appt.priceCentsSnapshot).toBe(11000);
+    expect(appt.status).toBe("scheduled");
+
+    // 2) Clique repetido com mesma idempotencyKey retorna o mesmo agendamento sem duplicar
+    const dupClick = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:00",
+          idempotencyKey: idemKey,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(dupClick.status).toBe(200);
+    const dupBody = await dupClick.json();
+    expect(dupBody.deduplicated).toBe(true);
+    expect(dupBody.appointment.id).toBe(appt.id);
+
+    // 3) Permite agendamento consecutivo para a MESMA cliente (Manicure 10:00–10:45 com Fernanda)
+    const consecutiveRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof2Id,
+          serviceId: serviceManicureId,
+          date: TEST_DATE,
+          startTime: "10:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(consecutiveRes.status).toBe(201);
+
+    // 4) Editar preço/duração do serviço no catálogo NÃO altera snapshot do agendamento existente!
+    await updateServiceRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/services/${serviceEscovaId}`,
+        "PATCH",
+        ownerCookie,
+        {
+          expectedVersion: 1,
+          name: "Escova modelada Premium",
+          durationMinutes: 75,
+          priceCents: 15000,
+          bookable: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          serviceId: serviceEscovaId,
+        }),
+      },
+    );
+
+    const history = await listCustomerAppointments({
+      actor: {
+        userId: ownerUserId,
+        name: "Clara",
+        email: "owner@escovato.test",
+        accountStatus: "active",
+        sessionId: "s",
+        sessionExpiresAt: new Date(Date.now() + 3600_000),
+      },
+      organizationSlug: orgA.slug,
+      locationSlug: locA1.slug,
+      customerProfileId: customer1Id,
+    });
+    const histEscova = history.find((h) => h.id === appt.id);
+    expect(histEscova?.serviceNameSnapshot).toBe("Escova modelada");
+    expect(histEscova?.durationMinutesSnapshot).toBe(60);
+    expect(histEscova?.priceCentsSnapshot).toBe(11000);
+
+    // 5) Remarcação atômica (09:00 -> 14:00) e proteção de versão defasada
+    const reschedOk = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${appt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 1,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "14:00",
+          notes: "Remarcado para a tarde.",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: appt.id,
+        }),
+      },
+    );
+    expect(reschedOk.status).toBe(200);
+    const remarcado = await reschedOk.json();
+    expect(remarcado.version).toBe(2);
+    expect(remarcado.startMinute).toBe(14 * 60);
+
+    // Versão antiga (1) gera 409 CONFLICT
+    const staleResched = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${appt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 1,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "15:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: appt.id,
+        }),
+      },
+    );
+    expect(staleResched.status).toBe(409);
+
+    // 6) Cancelamento preserva registro no banco e libera o horário 14:00 para outro cliente
+    const cancelRes = await transitionAppointmentStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${appt.id}/status`,
+        "POST",
+        recepCookie,
+        {
+          expectedVersion: 2,
+          status: "cancelled",
+          cancellationReason: "Imprevisto da cliente",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: appt.id,
+        }),
+      },
+    );
+    expect(cancelRes.status).toBe(200);
+    const cancelled = await cancelRes.json();
+    expect(cancelled.status).toBe("cancelled");
+    expect(cancelled.cancellationReason).toBe("Imprevisto da cliente");
+
+    // Registro ainda existe no banco (não deletado!)
+    const dbRows = await getDb()
+      .select()
+      .from(appointments)
+      .where(eq(appointments.id, appt.id));
+    expect(dbRows).toHaveLength(1);
+
+    // Horário 14:00 agora está livre para customer2!
+    const rebookFreedSlot = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "14:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(rebookFreedSlot.status).toBe(201);
+  });
+
+  it("garante concorrência transacional (apenas 1 vence em reservas simultâneas), bloqueia pausas/bloqueios e dupla reserva entre unidades", async () => {
+    // 1) Dois usuários agendando o MESMO horário (10:00) simultaneamente -> exatamente 1 vence (201), 1 recebe 409!
+    const [r1, r2] = await Promise.all([
+      createAppointmentRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+          "POST",
+          recepCookie,
+          {
+            customerProfileId: customer1Id,
+            professionalProfileId: prof1Id,
+            serviceId: serviceEscovaId,
+            date: TEST_DATE,
+            startTime: "10:00",
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      ),
+      createAppointmentRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+          "POST",
+          ownerCookie,
+          {
+            customerProfileId: customer2Id,
+            professionalProfileId: prof1Id,
+            serviceId: serviceEscovaId,
+            date: TEST_DATE,
+            startTime: "10:00",
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      ),
+    ]);
+
+    const statuses = [r1.status, r2.status].sort();
+    expect(statuses).toEqual([201, 409]);
+
+    const conflictBody = r1.status === 409 ? await r1.json() : await r2.json();
+    expect(conflictBody.error?.code).toBe("CONFLICT");
+    expect(
+      Array.isArray(conflictBody.error?.details?.suggestedStartMinutes),
+    ).toBe(true);
+
+    // 2) Encaixe sobreposto (10:30 com 10:00–11:00 ocupado) e pausa de almoço (11:30 com 60 min) -> 409!
+    const squeezeIn = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "10:30",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(squeezeIn.status).toBe(409);
+
+    const lunchCrossing = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "11:30",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(lunchCrossing.status).toBe(409);
+
+    // 3) Bloqueio pontual (15:00–16:00) impede reserva às 15:00
+    await createExceptionRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/availability/professionals/${prof1Id}/exceptions`,
+        "POST",
+        ownerCookie,
+        {
+          exceptionDate: TEST_DATE,
+          kind: "block",
+          startTime: "15:00",
+          endTime: "16:00",
+          reason: "Reunião",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          professionalId: prof1Id,
+        }),
+      },
+    );
+    const inBlock = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "15:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(inBlock.status).toBe(409);
+
+    // 4) Plantão autorizado na Unidade Jardins (10:00–12:00) ainda NÃO permite dupla reserva às 10:00 pois prof1 já tem reserva em Centro!
+    await createExceptionRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/jardins/availability/professionals/${prof1Id}/exceptions`,
+        "POST",
+        ownerCookie,
+        {
+          exceptionDate: TEST_DATE,
+          kind: "extension",
+          startTime: "10:00",
+          endTime: "12:00",
+          reason: "Plantão Jardins",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+          professionalId: prof1Id,
+        }),
+      },
+    );
+    const crossUnitDoubleBook = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/jardins/appointments",
+        "POST",
+        ownerCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "10:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(crossUnitDoubleBook.status).toBe(409);
+  });
+
+  it("restringe profissional à própria agenda (schedule:view_own) e isola agendamentos entre tenants", async () => {
+    // Cria 1 reserva para prof1 (Patrícia) e 1 para prof2 (Fernanda)
+    const a1 = await (
+      await createAppointmentRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+          "POST",
+          recepCookie,
+          {
+            customerProfileId: customer1Id,
+            professionalProfileId: prof1Id,
+            serviceId: serviceEscovaId,
+            date: TEST_DATE,
+            startTime: "08:00",
+          },
+        ),
+        {
+          params: Promise.resolve({
+            organizationSlug: orgA.slug,
+            locationSlug: locA1.slug,
+          }),
+        },
+      )
+    ).json();
+
+    await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof2Id,
+          serviceId: serviceManicureId,
+          date: TEST_DATE,
+          startTime: "08:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+
+    // Profissional (Patrícia) vê SOMENTE a própria coluna e o próprio agendamento, sem telefone do cliente!
+    const profBoardRes = await getAgendaRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments?date=${TEST_DATE}`,
+        "GET",
+        profUserCookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(profBoardRes.status).toBe(200);
+    const profBoard = await profBoardRes.json();
+    expect(profBoard.isOwnScheduleOnly).toBe(true);
+    expect(profBoard.canManage).toBe(false);
+    expect(profBoard.professionals).toHaveLength(1);
+    expect(profBoard.professionals[0].professionalProfileId).toBe(prof1Id);
+    expect(profBoard.appointments).toHaveLength(1);
+    expect(profBoard.appointments[0].id).toBe(a1.appointment.id);
+    expect(profBoard.appointments[0].customerPhoneDisplay).toBeNull();
+
+    // Profissional NÃO pode agendar (403)
+    const profBookDenied = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        profUserCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "13:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(profBookDenied.status).toBe(403);
+
+    // Outro tenant (Org B) NÃO pode cancelar nem remarcar agendamento da Org A (404)
+    const crossTenantCancel = await transitionAppointmentStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/outro-salao/locations/norte/appointments/${a1.appointment.id}/status`,
+        "POST",
+        ownerBCookie,
+        { expectedVersion: 1, status: "cancelled" },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgB.slug,
+          locationSlug: locB1.slug,
+          appointmentId: a1.appointment.id,
+        }),
+      },
+    );
+    expect(crossTenantCancel.status).toBe(404);
+  });
+});

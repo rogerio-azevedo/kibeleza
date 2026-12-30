@@ -1,0 +1,975 @@
+import crypto from "node:crypto";
+import { hashPassword } from "better-auth/crypto";
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { Pool } from "pg";
+import * as schema from "../db/schema";
+import { normalizeSearchText } from "../lib/br-format";
+import { assertIsolatedLocalDatabase } from "../lib/db-url";
+import {
+  addDaysToIsoDate,
+  getTodayIsoInTimeZone,
+  zonedDateMinuteToUtc,
+} from "../lib/time-slots";
+
+/**
+ * Seed fictício e idempotente EXCLUSIVO para ambiente local/dev (Escovato Demo + Ateliê Brisa Demo).
+ * - Bloqueado por assertIsolatedLocalDatabase: NUNCA executa em banco remoto/produção.
+ * - Dados 100% sintéticos (domínios .test, telefones fictícios (65) 99000-01XX).
+ * - Não imprime senhas nem URLs de banco no log.
+ */
+async function main() {
+  const databaseUrl = process.env.DATABASE_URL ?? "";
+  assertIsolatedLocalDatabase(databaseUrl, "seed:demo");
+
+  const demoPassword = process.env.DEMO_SEED_PASSWORD ?? "";
+  if (demoPassword.length < 8) {
+    throw new Error(
+      "Defina DEMO_SEED_PASSWORD (mínimo 8 caracteres) no ambiente para executar o seed demo local.",
+    );
+  }
+
+  const pool = new Pool({ connectionString: databaseUrl, max: 2, ssl: false });
+  const db = drizzle(pool, { schema });
+
+  try {
+    const existing = await db
+      .select({ id: schema.organizations.id })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.slug, "escovato-demo"))
+      .limit(1);
+
+    if (existing.length > 0) {
+      console.log(
+        "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Nenhuma alteração duplicada.",
+      );
+      return;
+    }
+
+    const tz = "America/Cuiaba";
+    const todayIso = getTodayIsoInTimeZone(tz);
+    const yesterdayIso = addDaysToIsoDate(todayIso, -1);
+    const tomorrowIso = addDaysToIsoDate(todayIso, 1);
+
+    const passwordHash = await hashPassword(demoPassword);
+    const now = new Date();
+
+    await db.transaction(async (tx) => {
+      const createAccount = async (name: string, email: string) => {
+        const id = crypto.randomUUID();
+        await tx.insert(schema.user).values({
+          id,
+          name,
+          email: email.trim().toLowerCase(),
+          emailVerified: true,
+          accountStatus: "active",
+          createdAt: now,
+          updatedAt: now,
+        });
+        await tx.insert(schema.account).values({
+          id: crypto.randomUUID(),
+          accountId: id,
+          providerId: "credential",
+          userId: id,
+          password: passwordHash,
+          createdAt: now,
+          updatedAt: now,
+        });
+        return id;
+      };
+
+      const grantScope = async (params: {
+        userId: string;
+        organizationId: string;
+        locationId: string | null;
+        roleCode: "proprietario" | "gestor" | "recepcionista" | "profissional";
+        grantedByUserId: string;
+      }) => {
+        const [m] = await tx
+          .insert(schema.memberships)
+          .values({
+            userId: params.userId,
+            organizationId: params.organizationId,
+            locationId: params.locationId,
+            scopeType: params.locationId ? "location" : "organization",
+            status: "active",
+          })
+          .returning();
+
+        await tx.insert(schema.roleAssignments).values({
+          organizationId: params.organizationId,
+          locationId: params.locationId,
+          membershipId: m!.id,
+          roleCode: params.roleCode,
+          status: "active",
+          grantedByUserId: params.grantedByUserId,
+        });
+        return m!.id;
+      };
+
+      // ============================================================
+      // 1) SALÃO PRINCIPAL DEMO: Escovato Demo (2 unidades)
+      // ============================================================
+      const [orgDemo] = await tx
+        .insert(schema.organizations)
+        .values({
+          name: "Escovato Demo",
+          slug: "escovato-demo",
+          status: "active",
+        })
+        .returning();
+
+      const [locMatriz] = await tx
+        .insert(schema.locations)
+        .values({
+          organizationId: orgDemo!.id,
+          name: "Unidade Matriz",
+          slug: "matriz",
+          timezone: tz,
+          status: "active",
+        })
+        .returning();
+
+      const [locGoiabeiras] = await tx
+        .insert(schema.locations)
+        .values({
+          organizationId: orgDemo!.id,
+          name: "Unidade Goiabeiras",
+          slug: "goiabeiras",
+          timezone: tz,
+          status: "active",
+        })
+        .returning();
+
+      const ownerId = await createAccount(
+        "Clara Vasconcelos",
+        "proprietaria@escovato-demo.test",
+      );
+      await grantScope({
+        userId: ownerId,
+        organizationId: orgDemo!.id,
+        locationId: null,
+        roleCode: "proprietario",
+        grantedByUserId: ownerId,
+      });
+      await grantScope({
+        userId: ownerId,
+        organizationId: orgDemo!.id,
+        locationId: locMatriz!.id,
+        roleCode: "proprietario",
+        grantedByUserId: ownerId,
+      });
+      await grantScope({
+        userId: ownerId,
+        organizationId: orgDemo!.id,
+        locationId: locGoiabeiras!.id,
+        roleCode: "proprietario",
+        grantedByUserId: ownerId,
+      });
+
+      const recepUserId = await createAccount(
+        "Beatriz Almeida",
+        "recepcao@escovato-demo.test",
+      );
+      await grantScope({
+        userId: recepUserId,
+        organizationId: orgDemo!.id,
+        locationId: locMatriz!.id,
+        roleCode: "recepcionista",
+        grantedByUserId: ownerId,
+      });
+
+      const gestorUserId = await createAccount(
+        "Rafael Monteiro",
+        "gestor@escovato-demo.test",
+      );
+      await grantScope({
+        userId: gestorUserId,
+        organizationId: orgDemo!.id,
+        locationId: locMatriz!.id,
+        roleCode: "gestor",
+        grantedByUserId: ownerId,
+      });
+
+      const profUserId = await createAccount(
+        "Luciana Prado",
+        "profissional@escovato-demo.test",
+      );
+      await grantScope({
+        userId: profUserId,
+        organizationId: orgDemo!.id,
+        locationId: locMatriz!.id,
+        roleCode: "profissional",
+        grantedByUserId: ownerId,
+      });
+
+      // Perfil personalizável de exemplo para demonstração da 02B
+      const [customProfile] = await tx
+        .insert(schema.tenantAccessProfiles)
+        .values({
+          organizationId: orgDemo!.id,
+          slug: "apoio-recepcao-consulta",
+          name: "Apoio de Recepção (Consulta)",
+          description:
+            "Permite consultar agenda, serviços e fichas de clientes sem alterar cadastros.",
+          scopeLevel: "location",
+          status: "active",
+          version: 1,
+          createdByUserId: ownerId,
+          updatedByUserId: ownerId,
+        })
+        .returning();
+
+      await tx.insert(schema.tenantAccessProfilePermissions).values(
+        [
+          "operations:view",
+          "profile:view_own",
+          "clients:view",
+          "services:view",
+          "schedule:view",
+        ].map((code) => ({
+          organizationId: orgDemo!.id,
+          profileId: customProfile!.id,
+          permissionCode: code,
+        })),
+      );
+
+      // Horário comercial das unidades (Seg–Sáb 08:00–20:00, Dom 09:00–15:00)
+      const unitHourRows: Array<{
+        organizationId: string;
+        locationId: string;
+        weekday: number;
+        startMinute: number;
+        endMinute: number;
+      }> = [];
+      for (const locId of [locMatriz!.id, locGoiabeiras!.id]) {
+        for (const weekday of [1, 2, 3, 4, 5, 6]) {
+          unitHourRows.push({
+            organizationId: orgDemo!.id,
+            locationId: locId,
+            weekday,
+            startMinute: 8 * 60,
+            endMinute: 20 * 60,
+          });
+        }
+        unitHourRows.push({
+          organizationId: orgDemo!.id,
+          locationId: locId,
+          weekday: 0,
+          startMinute: 9 * 60,
+          endMinute: 15 * 60,
+        });
+      }
+      await tx.insert(schema.locationOperatingHours).values(unitHourRows);
+
+      // Equipe: 5 profissionais (4 sem login, 1 com login) + 1 recepcionista sem perfil profissional
+      const profSpecs = [
+        {
+          key: "patricia",
+          fullName: "Patrícia Mendes",
+          displayName: "Patrícia",
+          phoneRaw: "(65) 99000-0201",
+          phoneE164: "+5565990000201",
+          jobTitle: "Cabeleireira Sênior",
+          specialty: "Escova, Corte e Finalização",
+          colorToken: "terracotta" as const,
+          userId: null as string | null,
+          locationIds: [locMatriz!.id, locGoiabeiras!.id],
+          shifts: [
+            { startMinute: 8 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 19 * 60 },
+          ],
+        },
+        {
+          key: "renata",
+          fullName: "Renata Azevedo",
+          displayName: "Renata",
+          phoneRaw: "(65) 99000-0202",
+          phoneE164: "+5565990000202",
+          jobTitle: "Colorista",
+          specialty: "Coloração, Retoque e Tratamentos",
+          colorToken: "plum" as const,
+          userId: null as string | null,
+          locationIds: [locMatriz!.id],
+          shifts: [
+            { startMinute: 9 * 60, endMinute: 12 * 60 + 30 },
+            { startMinute: 13 * 60 + 30, endMinute: 19 * 60 },
+          ],
+        },
+        {
+          key: "camila",
+          fullName: "Camila Borges",
+          displayName: "Camila",
+          phoneRaw: "(65) 99000-0203",
+          phoneE164: "+5565990000203",
+          jobTitle: "Cabeleireira",
+          specialty: "Escova Lisa, Modelada e Hidratação",
+          colorToken: "amber" as const,
+          userId: null as string | null,
+          locationIds: [locMatriz!.id],
+          shifts: [
+            { startMinute: 8 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 18 * 60 },
+          ],
+        },
+        {
+          key: "fernanda",
+          fullName: "Fernanda Lima",
+          displayName: "Fernanda",
+          phoneRaw: "(65) 99000-0204",
+          phoneE164: "+5565990000204",
+          jobTitle: "Manicure e Pedicure",
+          specialty: "Mãos, Pés e Esmaltação",
+          colorToken: "sage" as const,
+          userId: null as string | null,
+          locationIds: [locMatriz!.id],
+          shifts: [
+            { startMinute: 8 * 60 + 30, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 18 * 60 + 30 },
+          ],
+        },
+        {
+          key: "luciana",
+          fullName: "Luciana Prado",
+          displayName: "Luciana",
+          phoneRaw: "(65) 99000-0205",
+          phoneE164: "+5565990000205",
+          jobTitle: "Esteticista / Depiladora",
+          specialty: "Depilação e Design de Sobrancelhas",
+          colorToken: "slate" as const,
+          userId: profUserId,
+          locationIds: [locMatriz!.id],
+          shifts: [
+            { startMinute: 8 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 19 * 60 },
+          ],
+        },
+      ];
+
+      const profIdByKey = new Map<string, string>();
+      for (const spec of profSpecs) {
+        const [person] = await tx
+          .insert(schema.persons)
+          .values({
+            organizationId: orgDemo!.id,
+            userId: spec.userId,
+            fullName: spec.fullName,
+            fullNameNormalized: normalizeSearchText(spec.fullName),
+            phoneRaw: spec.phoneRaw,
+            phoneE164: spec.phoneE164,
+            status: "active",
+            version: 1,
+          })
+          .returning();
+
+        const [staff] = await tx
+          .insert(schema.staffMembers)
+          .values({
+            organizationId: orgDemo!.id,
+            personId: person!.id,
+            jobTitle: spec.jobTitle,
+            status: "active",
+            version: 1,
+            createdByUserId: ownerId,
+            updatedByUserId: ownerId,
+          })
+          .returning();
+
+        await tx.insert(schema.staffLocationLinks).values(
+          spec.locationIds.map((locId) => ({
+            organizationId: orgDemo!.id,
+            staffMemberId: staff!.id,
+            locationId: locId,
+            status: "active" as const,
+          })),
+        );
+
+        const [prof] = await tx
+          .insert(schema.professionalProfiles)
+          .values({
+            organizationId: orgDemo!.id,
+            personId: person!.id,
+            staffMemberId: staff!.id,
+            displayName: spec.displayName,
+            specialty: spec.specialty,
+            colorToken: spec.colorToken,
+            acceptsBookings: true,
+            status: "active",
+            version: 1,
+            createdByUserId: ownerId,
+            updatedByUserId: ownerId,
+          })
+          .returning();
+
+        profIdByKey.set(spec.key, prof!.id);
+
+        // Expediente semanal na Matriz (Seg–Sáb + plantão domingo manhã)
+        const weeklyRows: Array<{
+          organizationId: string;
+          locationId: string;
+          professionalProfileId: string;
+          weekday: number;
+          startMinute: number;
+          endMinute: number;
+        }> = [];
+        for (const weekday of [1, 2, 3, 4, 5, 6]) {
+          for (const sh of spec.shifts) {
+            weeklyRows.push({
+              organizationId: orgDemo!.id,
+              locationId: locMatriz!.id,
+              professionalProfileId: prof!.id,
+              weekday,
+              startMinute: sh.startMinute,
+              endMinute: sh.endMinute,
+            });
+          }
+        }
+        weeklyRows.push({
+          organizationId: orgDemo!.id,
+          locationId: locMatriz!.id,
+          professionalProfileId: prof!.id,
+          weekday: 0,
+          startMinute: 9 * 60,
+          endMinute: 14 * 60,
+        });
+        await tx.insert(schema.professionalWeeklySchedules).values(weeklyRows);
+      }
+
+      // Recepcionista na equipe SEM perfil profissional (não entra na agenda)
+      const [recepPerson] = await tx
+        .insert(schema.persons)
+        .values({
+          organizationId: orgDemo!.id,
+          userId: recepUserId,
+          fullName: "Beatriz Almeida",
+          fullNameNormalized: normalizeSearchText("Beatriz Almeida"),
+          phoneRaw: "(65) 99000-0299",
+          phoneE164: "+5565990000299",
+          email: "recepcao@escovato-demo.test",
+          status: "active",
+          version: 1,
+        })
+        .returning();
+      const [recepStaff] = await tx
+        .insert(schema.staffMembers)
+        .values({
+          organizationId: orgDemo!.id,
+          personId: recepPerson!.id,
+          jobTitle: "Recepcionista",
+          status: "active",
+          version: 1,
+          createdByUserId: ownerId,
+          updatedByUserId: ownerId,
+        })
+        .returning();
+      await tx.insert(schema.staffLocationLinks).values({
+        organizationId: orgDemo!.id,
+        staffMemberId: recepStaff!.id,
+        locationId: locMatriz!.id,
+        status: "active",
+      });
+
+      // Bloqueios pontuais em datas relativas
+      await tx.insert(schema.professionalScheduleExceptions).values([
+        {
+          organizationId: orgDemo!.id,
+          locationId: locMatriz!.id,
+          professionalProfileId: profIdByKey.get("renata")!,
+          exceptionDate: todayIso,
+          kind: "block",
+          startMinute: 15 * 60,
+          endMinute: 16 * 60,
+          reason: "Reunião de produtos e estoque",
+          createdByUserId: ownerId,
+        },
+        {
+          organizationId: orgDemo!.id,
+          locationId: locMatriz!.id,
+          professionalProfileId: profIdByKey.get("fernanda")!,
+          exceptionDate: tomorrowIso,
+          kind: "block",
+          startMinute: 10 * 60,
+          endMinute: 11 * 60,
+          reason: "Manutenção de autoclave",
+          createdByUserId: ownerId,
+        },
+      ]);
+
+      // Categorias e 10 serviços fictícios com durações e preços de demonstração
+      const categoryDefs = [
+        { key: "cabelo", name: "Cabelo", sortOrder: 1 },
+        { key: "coloracao", name: "Coloração e Tratamentos", sortOrder: 2 },
+        { key: "maos_pes", name: "Mãos e Pés", sortOrder: 3 },
+        { key: "depilacao", name: "Depilação e Sobrancelhas", sortOrder: 4 },
+      ];
+      const catIdByKey = new Map<string, string>();
+      for (const c of categoryDefs) {
+        const [inserted] = await tx
+          .insert(schema.serviceCategories)
+          .values({
+            organizationId: orgDemo!.id,
+            name: c.name,
+            nameNormalized: normalizeSearchText(c.name),
+            sortOrder: c.sortOrder,
+            status: "active",
+          })
+          .returning();
+        catIdByKey.set(c.key, inserted!.id);
+      }
+
+      const serviceDefs = [
+        {
+          key: "escova_lisa",
+          name: "Escova lisa",
+          cat: "cabelo",
+          durationMinutes: 45,
+          priceCents: 8500,
+          profs: [
+            { key: "patricia", customDuration: 40, customPrice: null },
+            { key: "camila", customDuration: null, customPrice: null },
+          ],
+        },
+        {
+          key: "escova_modelada",
+          name: "Escova modelada",
+          cat: "cabelo",
+          durationMinutes: 60,
+          priceCents: 11000,
+          profs: [
+            { key: "patricia", customDuration: null, customPrice: null },
+            { key: "camila", customDuration: null, customPrice: null },
+          ],
+        },
+        {
+          key: "corte_feminino",
+          name: "Corte feminino",
+          cat: "cabelo",
+          durationMinutes: 60,
+          priceCents: 13000,
+          profs: [
+            { key: "patricia", customDuration: null, customPrice: null },
+            { key: "renata", customDuration: null, customPrice: null },
+          ],
+        },
+        {
+          key: "retoque_raiz",
+          name: "Retoque de raiz",
+          cat: "coloracao",
+          durationMinutes: 90,
+          priceCents: 19000,
+          profs: [
+            { key: "renata", customDuration: null, customPrice: null },
+            { key: "camila", customDuration: 105, customPrice: null },
+          ],
+        },
+        {
+          key: "hidratacao",
+          name: "Hidratação profunda",
+          cat: "coloracao",
+          durationMinutes: 45,
+          priceCents: 9500,
+          profs: [
+            { key: "patricia", customDuration: null, customPrice: null },
+            { key: "renata", customDuration: null, customPrice: null },
+            { key: "camila", customDuration: null, customPrice: null },
+          ],
+        },
+        {
+          key: "manicure",
+          name: "Manicure",
+          cat: "maos_pes",
+          durationMinutes: 45,
+          priceCents: 4500,
+          profs: [{ key: "fernanda", customDuration: null, customPrice: null }],
+        },
+        {
+          key: "pedicure",
+          name: "Pedicure",
+          cat: "maos_pes",
+          durationMinutes: 50,
+          priceCents: 5500,
+          profs: [{ key: "fernanda", customDuration: null, customPrice: null }],
+        },
+        {
+          key: "pe_e_mao",
+          name: "Pé e mão",
+          cat: "maos_pes",
+          durationMinutes: 90,
+          priceCents: 9000,
+          profs: [{ key: "fernanda", customDuration: null, customPrice: null }],
+        },
+        {
+          key: "depilacao_meia_perna",
+          name: "Depilação meia perna",
+          cat: "depilacao",
+          durationMinutes: 30,
+          priceCents: 5500,
+          profs: [{ key: "luciana", customDuration: null, customPrice: null }],
+        },
+        {
+          key: "design_sobrancelhas",
+          name: "Design de sobrancelhas",
+          cat: "depilacao",
+          durationMinutes: 30,
+          priceCents: 5000,
+          profs: [{ key: "luciana", customDuration: null, customPrice: null }],
+        },
+      ];
+
+      const serviceByKey = new Map<
+        string,
+        { id: string; name: string; duration: number; price: number }
+      >();
+
+      for (const s of serviceDefs) {
+        const [inserted] = await tx
+          .insert(schema.services)
+          .values({
+            organizationId: orgDemo!.id,
+            categoryId: catIdByKey.get(s.cat) ?? null,
+            name: s.name,
+            nameNormalized: normalizeSearchText(s.name),
+            durationMinutes: s.durationMinutes,
+            priceCents: s.priceCents,
+            bookable: true,
+            status: "active",
+            version: 1,
+            createdByUserId: ownerId,
+            updatedByUserId: ownerId,
+          })
+          .returning();
+
+        serviceByKey.set(s.key, {
+          id: inserted!.id,
+          name: s.name,
+          duration: s.durationMinutes,
+          price: s.priceCents,
+        });
+
+        await tx.insert(schema.professionalServices).values(
+          s.profs.map((p) => ({
+            organizationId: orgDemo!.id,
+            locationId: locMatriz!.id,
+            professionalProfileId: profIdByKey.get(p.key)!,
+            serviceId: inserted!.id,
+            customDurationMinutes: p.customDuration,
+            customPriceCents: p.customPrice,
+            status: "active" as const,
+          })),
+        );
+      }
+
+      // 20 clientes fictícios do Escovato Demo (.test + telefones fictícios exclusivos)
+      const demoCustomerNames = [
+        "Amanda Ribeiro",
+        "Bianca Nogueira",
+        "Carolina Teixeira",
+        "Daniela Farias",
+        "Eduarda Bastos",
+        "Fabiana Rezende",
+        "Gabriela Peixoto",
+        "Helena Queiroz",
+        "Isabela Cunha",
+        "Juliana Silveira",
+        "Karina Duarte",
+        "Larissa Motta",
+        "Mariana Ferraz",
+        "Natália Siqueira",
+        "Olívia Tavares",
+        "Paula Nóbrega",
+        "Raquel Valente",
+        "Sabrina Lemos",
+        "Tatiana Moreira",
+        "Vanessa Barreto",
+      ];
+
+      const customerIds: string[] = [];
+      for (let i = 0; i < demoCustomerNames.length; i++) {
+        const fullName = demoCustomerNames[i]!;
+        const suffix = String(101 + i).padStart(4, "0");
+        const phoneRaw = `(65) 99000-${suffix}`;
+        const phoneE164 = `+556599000${suffix}`;
+        const emailSlug = normalizeSearchText(fullName).replace(/\s+/g, ".");
+        const origins = ["instagram", "indicacao", "whatsapp", "google", "retorno"] as const;
+
+        const [person] = await tx
+          .insert(schema.persons)
+          .values({
+            organizationId: orgDemo!.id,
+            userId: null,
+            fullName,
+            fullNameNormalized: normalizeSearchText(fullName),
+            phoneRaw,
+            phoneE164,
+            email: i % 2 === 0 ? `${emailSlug}@escovato-demo.test` : null,
+            status: "active",
+            version: 1,
+          })
+          .returning();
+
+        const [profile] = await tx
+          .insert(schema.customerProfiles)
+          .values({
+            organizationId: orgDemo!.id,
+            personId: person!.id,
+            originLocationId: locMatriz!.id,
+            acquisitionOrigin: origins[i % origins.length]!,
+            notes:
+              i === 0
+                ? "Prefere escova lisa com protetor térmico leve."
+                : i === 2
+                  ? "Costuma agendar no período da manhã."
+                  : null,
+            status: "active",
+            version: 1,
+            createdByUserId: recepUserId,
+            updatedByUserId: recepUserId,
+          })
+          .returning();
+
+        customerIds.push(profile!.id);
+
+        if (i < 6) {
+          await tx.insert(schema.customerCommunicationConsents).values({
+            organizationId: orgDemo!.id,
+            customerProfileId: profile!.id,
+            channel: "whatsapp",
+            purpose: "transactional",
+            status: "granted",
+            collectionSource: "recepcao_balcao",
+            recordedByUserId: recepUserId,
+          });
+        }
+      }
+
+      // Reservas de demonstração em datas relativas (ontem, hoje e amanhã)
+      const demoBookings: Array<{
+        customerIdx: number;
+        profKey: string;
+        svcKey: string;
+        dateIso: string;
+        startMinute: number;
+        durationOverride?: number;
+        status: "scheduled" | "confirmed" | "completed";
+        notes?: string;
+      }> = [
+        // Ontem (concluídas — preenchem histórico das clientes)
+        {
+          customerIdx: 0,
+          profKey: "patricia",
+          svcKey: "escova_lisa",
+          dateIso: yesterdayIso,
+          startMinute: 9 * 60,
+          durationOverride: 40,
+          status: "completed",
+        },
+        {
+          customerIdx: 1,
+          profKey: "fernanda",
+          svcKey: "pe_e_mao",
+          dateIso: yesterdayIso,
+          startMinute: 14 * 60,
+          status: "completed",
+        },
+        // Hoje (espalhadas deixando vários horários livres para testes do Rogério!)
+        {
+          customerIdx: 0,
+          profKey: "patricia",
+          svcKey: "escova_lisa",
+          dateIso: todayIso,
+          startMinute: 9 * 60,
+          durationOverride: 40,
+          status: "confirmed",
+          notes: "Cliente confirmou presença pela manhã.",
+        },
+        {
+          customerIdx: 2,
+          profKey: "patricia",
+          svcKey: "corte_feminino",
+          dateIso: todayIso,
+          startMinute: 13 * 60 + 30,
+          status: "scheduled",
+        },
+        {
+          customerIdx: 3,
+          profKey: "renata",
+          svcKey: "retoque_raiz",
+          dateIso: todayIso,
+          startMinute: 9 * 60 + 30,
+          status: "confirmed",
+          notes: "Trazer referência da última coloração.",
+        },
+        {
+          customerIdx: 4,
+          profKey: "camila",
+          svcKey: "escova_modelada",
+          dateIso: todayIso,
+          startMinute: 10 * 60,
+          status: "scheduled",
+        },
+        {
+          customerIdx: 5,
+          profKey: "fernanda",
+          svcKey: "manicure",
+          dateIso: todayIso,
+          startMinute: 9 * 60,
+          status: "confirmed",
+        },
+        {
+          customerIdx: 6,
+          profKey: "fernanda",
+          svcKey: "pe_e_mao",
+          dateIso: todayIso,
+          startMinute: 14 * 60,
+          status: "scheduled",
+        },
+        {
+          customerIdx: 7,
+          profKey: "luciana",
+          svcKey: "design_sobrancelhas",
+          dateIso: todayIso,
+          startMinute: 10 * 60 + 30,
+          status: "confirmed",
+        },
+        // Amanhã
+        {
+          customerIdx: 8,
+          profKey: "patricia",
+          svcKey: "escova_modelada",
+          dateIso: tomorrowIso,
+          startMinute: 10 * 60,
+          status: "scheduled",
+        },
+        {
+          customerIdx: 9,
+          profKey: "luciana",
+          svcKey: "depilacao_meia_perna",
+          dateIso: tomorrowIso,
+          startMinute: 14 * 60,
+          status: "scheduled",
+        },
+      ];
+
+      for (const b of demoBookings) {
+        const svc = serviceByKey.get(b.svcKey)!;
+        const duration = b.durationOverride ?? svc.duration;
+        const startsAt = zonedDateMinuteToUtc(b.dateIso, b.startMinute, tz);
+        const endsAt = new Date(startsAt.getTime() + duration * 60 * 1000);
+        await tx.insert(schema.appointments).values({
+          organizationId: orgDemo!.id,
+          locationId: locMatriz!.id,
+          customerProfileId: customerIds[b.customerIdx]!,
+          professionalProfileId: profIdByKey.get(b.profKey)!,
+          serviceId: svc.id,
+          startsAt,
+          endsAt,
+          timezone: tz,
+          serviceNameSnapshot: svc.name,
+          durationMinutesSnapshot: duration,
+          priceCentsSnapshot: svc.price,
+          status: b.status,
+          notes: b.notes ?? null,
+          version: 1,
+          createdByUserId: recepUserId,
+          updatedByUserId: recepUserId,
+        });
+      }
+
+      // ============================================================
+      // 2) SEGUNDO SALÃO FICTÍCIO ISOLADO: Ateliê Brisa Demo
+      // ============================================================
+      const [orgBrisa] = await tx
+        .insert(schema.organizations)
+        .values({
+          name: "Ateliê Brisa Demo",
+          slug: "atelie-brisa-demo",
+          status: "active",
+        })
+        .returning();
+
+      const [locBrisaCentro] = await tx
+        .insert(schema.locations)
+        .values({
+          organizationId: orgBrisa!.id,
+          name: "Unidade Centro",
+          slug: "centro",
+          timezone: tz,
+          status: "active",
+        })
+        .returning();
+
+      const brisaRecepId = await createAccount(
+        "Simone Cardoso",
+        "recepcao@brisa-demo.test",
+      );
+      await grantScope({
+        userId: brisaRecepId,
+        organizationId: orgBrisa!.id,
+        locationId: locBrisaCentro!.id,
+        roleCode: "recepcionista",
+        grantedByUserId: brisaRecepId,
+      });
+
+      const brisaClients = [
+        "Vitória Alencar",
+        "Lorena Macedo",
+        "Priscila Dantas",
+      ];
+      for (let i = 0; i < brisaClients.length; i++) {
+        const name = brisaClients[i]!;
+        const suffix = String(801 + i).padStart(4, "0");
+        const [p] = await tx
+          .insert(schema.persons)
+          .values({
+            organizationId: orgBrisa!.id,
+            fullName: name,
+            fullNameNormalized: normalizeSearchText(name),
+            phoneRaw: `(65) 99000-${suffix}`,
+            phoneE164: `+556599000${suffix}`,
+            status: "active",
+            version: 1,
+          })
+          .returning();
+        await tx.insert(schema.customerProfiles).values({
+          organizationId: orgBrisa!.id,
+          personId: p!.id,
+          originLocationId: locBrisaCentro!.id,
+          status: "active",
+          version: 1,
+          createdByUserId: brisaRecepId,
+          updatedByUserId: brisaRecepId,
+        });
+      }
+
+      await tx.insert(schema.auditEvents).values({
+        organizationId: orgDemo!.id,
+        locationId: locMatriz!.id,
+        actorUserId: ownerId,
+        action: "bootstrap.completed",
+        targetType: "organization",
+        targetId: orgDemo!.id,
+        outcome: "succeeded",
+        metadata: {
+          mode: "escovato_demo_local_seed",
+          customersCount: demoCustomerNames.length,
+          professionalsCount: profSpecs.length,
+          servicesCount: serviceDefs.length,
+        },
+      });
+    });
+
+    console.log(
+      "Seed Escovato Demo aplicado com sucesso em banco local isolado (20 clientes, 5 profissionais, 10 serviços, bloqueios, reservas e segundo tenant Ateliê Brisa Demo).",
+    );
+  } finally {
+    await pool.end();
+  }
+}
+
+main().catch((error) => {
+  console.error(
+    "Falha no seed Escovato Demo:",
+    error instanceof Error ? error.message : error,
+  );
+  process.exitCode = 1;
+});

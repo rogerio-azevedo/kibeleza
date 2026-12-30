@@ -43,6 +43,13 @@
       "when": 1798666750734,
       "tag": "0005_servicos_e_disponibilidade",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1798667119432,
+      "tag": "0006_agendamentos_operacionais",
+      "breakpoints": true
     }
   ]
 }

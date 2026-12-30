@@ -5,4 +5,5 @@ export * from "./platform";
 export * from "./people";
 export * from "./team";
 export * from "./services";
+export * from "./appointments";
 export * from "./audit";

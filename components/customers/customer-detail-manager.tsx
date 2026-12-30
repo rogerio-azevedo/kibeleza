@@ -43,6 +43,14 @@ import type {
 } from "@/db/schema/people";
 import { formatDatePtBr, formatDateTimePtBr } from "@/lib/format";
 import {
+  formatMinutesToHHMM,
+  formatPriceCentsPtBr,
+} from "@/lib/time-slots";
+import {
+  APPOINTMENT_STATUS_LABELS,
+  type CustomerAppointmentHistoryItemDTO,
+} from "@/modules/appointments/schemas";
+import {
   CONSENT_CHANNEL_LABELS,
   CONSENT_COLLECTION_SOURCES,
   CONSENT_COLLECTION_SOURCE_LABELS,
@@ -137,12 +145,14 @@ function CustomerDetailInner({
   locationSlug,
   canManage,
   customer,
+  appointmentHistory,
   onReloadFresh,
 }: {
   organizationSlug: string;
   locationSlug: string;
   canManage: boolean;
   customer: CustomerDetailDTO;
+  appointmentHistory: CustomerAppointmentHistoryItemDTO[];
   onReloadFresh: (fresh: CustomerDetailDTO) => void;
 }) {
   const router = useRouter();
@@ -679,7 +689,7 @@ function CustomerDetailInner({
             </CardContent>
           </Card>
 
-          {/* Espaço honesto para atendimentos futuros */}
+          {/* Histórico real de agendamentos e atendimentos */}
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -687,14 +697,58 @@ function CustomerDetailInner({
                   className="h-4 w-4 text-primary"
                   aria-hidden="true"
                 />
-                Histórico de atendimentos
+                Histórico de atendimentos ({appointmentHistory.length})
               </CardTitle>
               <CardDescription>
-                Os agendamentos e atendimentos deste cliente serão exibidos
-                automaticamente nesta ficha quando o módulo de Agenda estiver
-                ativo.
+                Agendamentos deste cliente no salão, com snapshot de serviço,
+                duração e preço preservados.
               </CardDescription>
             </CardHeader>
+            <CardContent>
+              {appointmentHistory.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Nenhum agendamento registrado para este cliente até o momento.
+                </p>
+              ) : (
+                <ul className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
+                  {appointmentHistory.map((item) => (
+                    <li
+                      key={item.id}
+                      className="rounded-[8px] border border-border bg-muted/35 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <span className="font-semibold text-foreground">
+                          {item.serviceNameSnapshot}
+                        </span>
+                        <Badge
+                          variant={
+                            item.status === "completed" ||
+                            item.status === "confirmed"
+                              ? "success"
+                              : item.status === "cancelled" ||
+                                  item.status === "no_show"
+                                ? "destructive"
+                                : "info"
+                          }
+                        >
+                          {APPOINTMENT_STATUS_LABELS[item.status]}
+                        </Badge>
+                      </div>
+                      <p className="text-muted-foreground">
+                        {item.dateIso.split("-").reverse().join("/")} ·{" "}
+                        {formatMinutesToHHMM(item.startMinute)}–
+                        {formatMinutesToHHMM(item.endMinute)} (
+                        {item.durationMinutesSnapshot} min)
+                      </p>
+                      <p className="text-muted-foreground">
+                        {item.professionalDisplayName} · {item.locationName} ·{" "}
+                        {formatPriceCentsPtBr(item.priceCentsSnapshot)}
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
           </Card>
         </div>
       </div>
@@ -730,11 +784,13 @@ export function CustomerDetailManager({
   locationSlug,
   canManage,
   customer,
+  appointmentHistory = [],
 }: {
   organizationSlug: string;
   locationSlug: string;
   canManage: boolean;
   customer: CustomerDetailDTO;
+  appointmentHistory?: CustomerAppointmentHistoryItemDTO[];
 }) {
   const [reloadState, setReloadState] = useState<{
     nonce: number;
@@ -753,6 +809,7 @@ export function CustomerDetailManager({
       locationSlug={locationSlug}
       canManage={canManage}
       customer={baseCustomer}
+      appointmentHistory={appointmentHistory}
       onReloadFresh={(fresh) =>
         setReloadState((prev) => ({
           nonce: prev.nonce + 1,

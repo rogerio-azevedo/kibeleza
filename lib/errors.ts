@@ -12,12 +12,19 @@ export type DomainErrorCode =
 export class DomainError extends Error {
   readonly code: DomainErrorCode;
   readonly status: number;
+  readonly details?: Record<string, unknown>;
 
-  constructor(code: DomainErrorCode, message: string, status?: number) {
+  constructor(
+    code: DomainErrorCode,
+    message: string,
+    status?: number,
+    details?: Record<string, unknown>,
+  ) {
     super(message);
     this.name = "DomainError";
     this.code = code;
     this.status = status ?? defaultStatusForCode(code);
+    this.details = details;
   }
 }
 

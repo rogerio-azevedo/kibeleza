@@ -1,0 +1,1901 @@
+"use client";
+
+import {
+  AlertTriangle,
+  ArrowRight,
+  Ban,
+  CalendarClock,
+  CalendarDays,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Plus,
+  Search,
+  UserPlus,
+  XCircle,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useCallback, useEffect, useId, useMemo, useState, useTransition } from "react";
+import {
+  createAppointmentAction,
+  rescheduleAppointmentAction,
+  transitionAppointmentStatusAction,
+} from "@/app/actions/appointments";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
+import { EmptyState } from "@/components/ui/empty-state";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Sheet } from "@/components/ui/sheet";
+import type { AppointmentStatus } from "@/db/schema/appointments";
+import { cn } from "@/lib/cn";
+import {
+  addDaysToIsoDate,
+  computeCandidateStartMinutes,
+  formatMinutesToHHMM,
+  formatPriceCentsPtBr,
+  isRangeCoveredByIntervals,
+  subtractIntervals,
+  WEEKDAY_LABELS,
+} from "@/lib/time-slots";
+import {
+  ALLOWED_STATUS_TRANSITIONS,
+  APPOINTMENT_STATUS_LABELS,
+  type AgendaProfessionalColumnDTO,
+  type AppointmentDTO,
+  type DayAgendaBoardDTO,
+  type SuggestedSlotsDTO,
+} from "@/modules/appointments/schemas";
+import type {
+  CustomerSummaryDTO,
+  DuplicateCustomerMatchDTO,
+} from "@/modules/customers/schemas";
+import { PROFESSIONAL_COLOR_SWATCH_CLASSES } from "@/modules/team/schemas";
+
+const SLOT_STEP = 15;
+const SLOT_HEIGHT_PX = 26;
+const PX_PER_MINUTE = SLOT_HEIGHT_PX / SLOT_STEP;
+
+const selectClassName =
+  "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function statusBadgeVariant(
+  status: AppointmentStatus,
+): "info" | "success" | "destructive" | "warning" | "outline" {
+  switch (status) {
+    case "scheduled":
+      return "info";
+    case "confirmed":
+    case "completed":
+      return "success";
+    case "cancelled":
+    case "no_show":
+      return "destructive";
+  }
+}
+
+function formatIsoDateBr(dateIso: string): string {
+  const [y, m, d] = dateIso.split("-");
+  return `${d}/${m}/${y}`;
+}
+
+function makeIdempotencyKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `appt-${crypto.randomUUID()}`;
+  }
+  return `appt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export function AgendaBoard({
+  organizationSlug,
+  locationSlug,
+  todayIso,
+  board,
+}: {
+  organizationSlug: string;
+  locationSlug: string;
+  todayIso: string;
+  board: DayAgendaBoardDTO;
+}) {
+  const router = useRouter();
+  const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
+  const datePickerId = useId();
+  const custSearchId = useId();
+  const quickNameId = useId();
+  const quickPhoneId = useId();
+  const svcFilterId = useId();
+  const svcSelectId = useId();
+  const profSelectId = useId();
+  const bookDateId = useId();
+  const bookTimeId = useId();
+  const bookNotesId = useId();
+  const reschedProfId = useId();
+  const reschedDateId = useId();
+  const reschedTimeId = useId();
+  const reschedNotesId = useId();
+  const cancelReasonId = useId();
+
+  const [selectedProfFilter, setSelectedProfFilter] = useState<string>("all");
+  const [showCancelled, setShowCancelled] = useState(false);
+  const [mobileProfId, setMobileProfId] = useState<string>(
+    board.professionals[0]?.professionalProfileId ?? "",
+  );
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [pending, startTransition] = useTransition();
+
+  // Sheet de novo agendamento
+  const [bookingOpen, setBookingOpen] = useState(false);
+  const [bookingIdempotencyKey, setBookingIdempotencyKey] = useState<string>(
+    () => makeIdempotencyKey(),
+  );
+  const [bookingError, setBookingError] = useState<string | null>(null);
+  const [conflictSuggestions, setConflictSuggestions] = useState<number[]>([]);
+
+  // Seleção/cadastro rápido de cliente dentro do agendamento
+  const [customerQuery, setCustomerQuery] = useState("");
+  const [customerResults, setCustomerResults] = useState<CustomerSummaryDTO[]>(
+    [],
+  );
+  const [searchingCustomers, setSearchingCustomers] = useState(false);
+  const [selectedCustomer, setSelectedCustomer] = useState<{
+    id: string;
+    fullName: string;
+    phoneDisplay: string;
+  } | null>(null);
+  const [quickCreateOpen, setQuickCreateOpen] = useState(false);
+  const [quickName, setQuickName] = useState("");
+  const [quickPhone, setQuickPhone] = useState("");
+  const [quickCreateLoading, setQuickCreateLoading] = useState(false);
+  const [quickCreateError, setQuickCreateError] = useState<string | null>(null);
+  const [quickDupMatches, setQuickDupMatches] = useState<
+    DuplicateCustomerMatchDTO[]
+  >([]);
+
+  // Serviço, profissional, data e horário do novo agendamento
+  const [serviceQuery, setServiceQuery] = useState("");
+  const [selectedServiceId, setSelectedServiceId] = useState(
+    board.bookableServices[0]?.id ?? "",
+  );
+  const [selectedBookingProfId, setSelectedBookingProfId] = useState(
+    board.bookableServices[0]?.enabledProfessionals[0]?.professionalProfileId ??
+      board.professionals[0]?.professionalProfileId ??
+      "",
+  );
+  const [bookingDate, setBookingDate] = useState(board.dateIso);
+  const [bookingTime, setBookingTime] = useState("09:00");
+  const [bookingNotes, setBookingNotes] = useState("");
+  const [slotsResultState, setSlotsResultState] = useState<{
+    key: string;
+    data: SuggestedSlotsDTO | null;
+  }>({ key: "", data: null });
+
+  // Sheet de detalhe / remarcação / cancelamento
+  const [activeAppointment, setActiveAppointment] =
+    useState<AppointmentDTO | null>(null);
+  const [rescheduleMode, setRescheduleMode] = useState(false);
+  const [reschedProfIdVal, setReschedProfIdVal] = useState("");
+  const [reschedDateVal, setReschedDateVal] = useState(board.dateIso);
+  const [reschedTimeVal, setReschedTimeVal] = useState("09:00");
+  const [reschedNotesVal, setReschedNotesVal] = useState("");
+  const [reschedSlots, setReschedSlots] = useState<SuggestedSlotsDTO | null>(
+    null,
+  );
+  const [cancelMode, setCancelMode] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const [detailConflictSuggestions, setDetailConflictSuggestions] = useState<
+    number[]
+  >([]);
+
+  const visibleProfessionals = useMemo(() => {
+    if (selectedProfFilter === "all") return board.professionals;
+    return board.professionals.filter(
+      (p) => p.professionalProfileId === selectedProfFilter,
+    );
+  }, [board.professionals, selectedProfFilter]);
+
+  const visibleAppointments = useMemo(() => {
+    return board.appointments.filter((a) => {
+      if (!showCancelled && a.status === "cancelled") return false;
+      if (
+        selectedProfFilter !== "all" &&
+        a.professionalProfileId !== selectedProfFilter
+      ) {
+        return false;
+      }
+      return true;
+    });
+  }, [board.appointments, selectedProfFilter, showCancelled]);
+
+  const timeTicks = useMemo(() => {
+    const ticks: number[] = [];
+    for (
+      let m = board.gridStartMinute;
+      m < board.gridEndMinute;
+      m += SLOT_STEP
+    ) {
+      ticks.push(m);
+    }
+    return ticks;
+  }, [board.gridStartMinute, board.gridEndMinute]);
+
+  const filteredServices = useMemo(() => {
+    const q = serviceQuery.trim().toLowerCase();
+    if (!q) return board.bookableServices;
+    return board.bookableServices.filter(
+      (s) =>
+        s.name.toLowerCase().includes(q) ||
+        (s.categoryName?.toLowerCase().includes(q) ?? false),
+    );
+  }, [board.bookableServices, serviceQuery]);
+
+  const currentService = useMemo(
+    () => board.bookableServices.find((s) => s.id === selectedServiceId) ?? null,
+    [board.bookableServices, selectedServiceId],
+  );
+
+  const selectedServiceProfMeta = useMemo(() => {
+    if (!currentService) return null;
+    return (
+      currentService.enabledProfessionals.find(
+        (p) => p.professionalProfileId === selectedBookingProfId,
+      ) ?? null
+    );
+  }, [currentService, selectedBookingProfId]);
+
+  function navigateToDate(nextDateIso: string) {
+    router.push(`${unitBase}/agenda?data=${encodeURIComponent(nextDateIso)}`);
+  }
+
+  const fetchSlots = useCallback(
+    async (params: {
+      date: string;
+      professionalProfileId: string;
+      serviceId: string;
+      excludeAppointmentId?: string;
+    }): Promise<SuggestedSlotsDTO | null> => {
+      if (!params.date || !params.professionalProfileId || !params.serviceId) {
+        return null;
+      }
+      const qs = new URLSearchParams({
+        date: params.date,
+        professionalProfileId: params.professionalProfileId,
+        serviceId: params.serviceId,
+        ...(params.excludeAppointmentId
+          ? { excludeAppointmentId: params.excludeAppointmentId }
+          : {}),
+      });
+      const res = await fetch(
+        `/api/organizations/${encodeURIComponent(organizationSlug)}/locations/${encodeURIComponent(locationSlug)}/appointments/slots?${qs.toString()}`,
+        { cache: "no-store" },
+      );
+      if (!res.ok) return null;
+      return (await res.json()) as SuggestedSlotsDTO;
+    },
+    [organizationSlug, locationSlug],
+  );
+
+  const loadCustomers = useCallback(
+    async (searchTerm: string) => {
+      setSearchingCustomers(true);
+      try {
+        const qs = new URLSearchParams({
+          search: searchTerm.trim(),
+          status: "active",
+          pageSize: "10",
+        });
+        const res = await fetch(
+          `/api/organizations/${encodeURIComponent(organizationSlug)}/locations/${encodeURIComponent(locationSlug)}/customers?${qs.toString()}`,
+          { cache: "no-store" },
+        );
+        if (res.ok) {
+          const data = (await res.json()) as { items: CustomerSummaryDTO[] };
+          setCustomerResults(data.items);
+        }
+      } finally {
+        setSearchingCustomers(false);
+      }
+    },
+    [organizationSlug, locationSlug],
+  );
+
+  const currentSlotsKey = `${bookingDate}:${selectedBookingProfId}:${selectedServiceId}`;
+  const suggestedSlots =
+    slotsResultState.key === currentSlotsKey ? slotsResultState.data : null;
+  const loadingSlots =
+    bookingOpen &&
+    Boolean(bookingDate && selectedBookingProfId && selectedServiceId) &&
+    slotsResultState.key !== currentSlotsKey;
+
+  useEffect(() => {
+    if (!bookingOpen || !board.canManage) return;
+    const reqKey = `${bookingDate}:${selectedBookingProfId}:${selectedServiceId}`;
+    let cancelled = false;
+    fetchSlots({
+      date: bookingDate,
+      professionalProfileId: selectedBookingProfId,
+      serviceId: selectedServiceId,
+    }).then((res) => {
+      if (!cancelled) {
+        setSlotsResultState({ key: reqKey, data: res });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    bookingOpen,
+    board.canManage,
+    bookingDate,
+    selectedBookingProfId,
+    selectedServiceId,
+    fetchSlots,
+  ]);
+
+  useEffect(() => {
+    if (!rescheduleMode || !activeAppointment) return;
+    let cancelled = false;
+    fetchSlots({
+      date: reschedDateVal,
+      professionalProfileId: reschedProfIdVal,
+      serviceId: activeAppointment.serviceId,
+      excludeAppointmentId: activeAppointment.id,
+    }).then((res) => {
+      if (!cancelled) setReschedSlots(res);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    rescheduleMode,
+    activeAppointment,
+    reschedDateVal,
+    reschedProfIdVal,
+    fetchSlots,
+  ]);
+
+  function openBookingSheet(prefill?: {
+    professionalProfileId?: string;
+    startMinute?: number;
+  }) {
+    setBookingError(null);
+    setConflictSuggestions([]);
+    setQuickCreateError(null);
+    setQuickDupMatches([]);
+    setQuickCreateOpen(false);
+    setBookingIdempotencyKey(makeIdempotencyKey());
+    setBookingDate(board.dateIso);
+
+    if (prefill?.startMinute !== undefined) {
+      setBookingTime(formatMinutesToHHMM(prefill.startMinute));
+    }
+
+    if (prefill?.professionalProfileId) {
+      setSelectedBookingProfId(prefill.professionalProfileId);
+      // Escolhe o primeiro serviço habilitado para esse profissional se o atual não for
+      const matchingSvc = board.bookableServices.find((s) =>
+        s.enabledProfessionals.some(
+          (p) => p.professionalProfileId === prefill.professionalProfileId,
+        ),
+      );
+      if (matchingSvc) {
+        setSelectedServiceId(matchingSvc.id);
+      }
+    }
+
+    setBookingOpen(true);
+    void loadCustomers(customerQuery);
+  }
+
+  function handleServiceChange(nextServiceId: string) {
+    setSelectedServiceId(nextServiceId);
+    setBookingError(null);
+    setConflictSuggestions([]);
+    const svc = board.bookableServices.find((s) => s.id === nextServiceId);
+    if (
+      svc &&
+      !svc.enabledProfessionals.some(
+        (p) => p.professionalProfileId === selectedBookingProfId,
+      )
+    ) {
+      setSelectedBookingProfId(
+        svc.enabledProfessionals[0]?.professionalProfileId ?? "",
+      );
+    }
+  }
+
+  async function handleQuickCreateCustomer(confirmDuplicate: boolean) {
+    setQuickCreateLoading(true);
+    setQuickCreateError(null);
+    try {
+      const res = await fetch(
+        `/api/organizations/${encodeURIComponent(organizationSlug)}/locations/${encodeURIComponent(locationSlug)}/customers`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            fullName: quickName,
+            phone: quickPhone,
+            confirmDuplicate,
+          }),
+        },
+      );
+      const data = await res.json();
+      if (res.status === 409 && data?.duplicateMatches) {
+        setQuickDupMatches(data.duplicateMatches as DuplicateCustomerMatchDTO[]);
+        return;
+      }
+      if (!res.ok) {
+        setQuickCreateError(
+          data?.error?.message ?? "Não foi possível cadastrar o cliente.",
+        );
+        return;
+      }
+      const created = data.customer as {
+        id: string;
+        fullName: string;
+        phoneDisplay: string;
+      };
+      setSelectedCustomer({
+        id: created.id,
+        fullName: created.fullName,
+        phoneDisplay: created.phoneDisplay,
+      });
+      setQuickCreateOpen(false);
+      setQuickName("");
+      setQuickPhone("");
+      setQuickDupMatches([]);
+      setCustomerQuery("");
+    } catch {
+      setQuickCreateError("Erro de comunicação ao cadastrar o cliente.");
+    } finally {
+      setQuickCreateLoading(false);
+    }
+  }
+
+  function handleSubmitBooking() {
+    if (!selectedCustomer) {
+      setBookingError("Selecione um cliente ou cadastre rapidamente acima.");
+      return;
+    }
+    if (!selectedServiceId || !selectedBookingProfId) {
+      setBookingError("Selecione um serviço e um profissional habilitado.");
+      return;
+    }
+
+    setBookingError(null);
+    setConflictSuggestions([]);
+
+    startTransition(async () => {
+      const res = await createAppointmentAction({
+        organizationSlug,
+        locationSlug,
+        customerProfileId: selectedCustomer.id,
+        professionalProfileId: selectedBookingProfId,
+        serviceId: selectedServiceId,
+        date: bookingDate,
+        startTime: bookingTime,
+        notes: bookingNotes.trim() || null,
+        idempotencyKey: bookingIdempotencyKey,
+      });
+
+      if (!res.ok) {
+        setBookingError(res.error ?? "Não foi possível agendar.");
+        setConflictSuggestions(res.suggestedStartMinutes ?? []);
+        // Gera nova chave se falhou por validação/conflito para permitir nova tentativa com outro horário
+        setBookingIdempotencyKey(makeIdempotencyKey());
+        return;
+      }
+
+      setBookingOpen(false);
+      setBookingNotes("");
+      setSelectedCustomer(null);
+      setFeedback({
+        type: "success",
+        message: `Agendamento confirmado na agenda para ${res.appointment?.customerName} (${formatMinutesToHHMM(res.appointment?.startMinute ?? 0)}–${formatMinutesToHHMM(res.appointment?.endMinute ?? 0)}).`,
+      });
+      if (bookingDate !== board.dateIso) {
+        navigateToDate(bookingDate);
+      } else {
+        router.refresh();
+      }
+    });
+  }
+
+  function openAppointmentDetail(appt: AppointmentDTO) {
+    setActiveAppointment(appt);
+    setRescheduleMode(false);
+    setCancelMode(false);
+    setCancelReason("");
+    setDetailError(null);
+    setDetailConflictSuggestions([]);
+    setReschedProfIdVal(appt.professionalProfileId);
+    setReschedDateVal(appt.dateIso);
+    setReschedTimeVal(formatMinutesToHHMM(appt.startMinute));
+    setReschedNotesVal(appt.notes ?? "");
+  }
+
+  function handleTransitionStatus(nextStatus: AppointmentStatus) {
+    if (!activeAppointment) return;
+    setDetailError(null);
+    startTransition(async () => {
+      const res = await transitionAppointmentStatusAction({
+        organizationSlug,
+        locationSlug,
+        appointmentId: activeAppointment.id,
+        expectedVersion: activeAppointment.version,
+        status: nextStatus,
+        cancellationReason:
+          nextStatus === "cancelled" ? cancelReason.trim() || null : null,
+      });
+      if (!res.ok) {
+        setDetailError(res.error ?? "Não foi possível atualizar o status.");
+        return;
+      }
+      setActiveAppointment(res.appointment ?? null);
+      setCancelMode(false);
+      setFeedback({
+        type: "success",
+        message:
+          nextStatus === "cancelled"
+            ? "Agendamento cancelado. O horário foi liberado e o histórico preservado."
+            : `Status atualizado para ${APPOINTMENT_STATUS_LABELS[nextStatus]}.`,
+      });
+      router.refresh();
+    });
+  }
+
+  function handleSubmitReschedule() {
+    if (!activeAppointment) return;
+    setDetailError(null);
+    setDetailConflictSuggestions([]);
+    startTransition(async () => {
+      const res = await rescheduleAppointmentAction({
+        organizationSlug,
+        locationSlug,
+        appointmentId: activeAppointment.id,
+        expectedVersion: activeAppointment.version,
+        professionalProfileId: reschedProfIdVal,
+        date: reschedDateVal,
+        startTime: reschedTimeVal,
+        notes: reschedNotesVal.trim() || null,
+      });
+      if (!res.ok) {
+        setDetailError(res.error ?? "Não foi possível remarcar.");
+        setDetailConflictSuggestions(res.suggestedStartMinutes ?? []);
+        return;
+      }
+      setActiveAppointment(res.appointment ?? null);
+      setRescheduleMode(false);
+      setFeedback({
+        type: "success",
+        message: `Agendamento remarcado para ${formatIsoDateBr(reschedDateVal)} às ${reschedTimeVal}.`,
+      });
+      if (reschedDateVal !== board.dateIso) {
+        navigateToDate(reschedDateVal);
+      } else {
+        router.refresh();
+      }
+    });
+  }
+
+  const rescheduleEligibleProfs = useMemo(() => {
+    if (!activeAppointment) return [];
+    const svc = board.bookableServices.find(
+      (s) => s.id === activeAppointment.serviceId,
+    );
+    if (svc && svc.enabledProfessionals.length > 0) {
+      return svc.enabledProfessionals.map((p) => ({
+        id: p.professionalProfileId,
+        name: p.displayName,
+      }));
+    }
+    return board.professionals.map((p) => ({
+      id: p.professionalProfileId,
+      name: p.displayName,
+    }));
+  }, [activeAppointment, board.bookableServices, board.professionals]);
+
+  const activeMobileProf: AgendaProfessionalColumnDTO | null =
+    board.professionals.find((p) => p.professionalProfileId === mobileProfId) ??
+    board.professionals[0] ??
+    null;
+
+  const activeMobileFreeStarts = useMemo(() => {
+    if (!activeMobileProf) return [];
+    const profAppts = board.appointments.filter(
+      (a) =>
+        a.professionalProfileId === activeMobileProf.professionalProfileId &&
+        a.status !== "cancelled" &&
+        a.status !== "no_show",
+    );
+    const exclusions = [
+      ...activeMobileProf.blockedIntervals.map((b) => ({
+        startMinute: b.startMinute,
+        endMinute: b.endMinute,
+      })),
+      ...profAppts.map((a) => ({
+        startMinute: a.startMinute,
+        endMinute: a.endMinute,
+      })),
+    ];
+    const free = subtractIntervals(
+      activeMobileProf.workingIntervals,
+      exclusions,
+    );
+    return computeCandidateStartMinutes(free, 30, 30);
+  }, [activeMobileProf, board.appointments]);
+
+  return (
+    <div className="space-y-5">
+      {/* Cabeçalho e barra de navegação por data */}
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+        <div className="space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+              {board.isOwnScheduleOnly ? "Minha agenda" : "Agenda"}
+            </h1>
+            <Badge variant="outline">
+              <Clock className="h-3 w-3" aria-hidden="true" />
+              {board.timeZone}
+            </Badge>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {WEEKDAY_LABELS[board.weekday]}, {formatIsoDateBr(board.dateIso)} ·{" "}
+            {board.locationName}
+            {board.isOwnScheduleOnly
+              ? " · Visualização restrita aos seus próprios atendimentos."
+              : " · Clique em um horário livre para agendar."}
+          </p>
+        </div>
+
+        {board.canManage ? (
+          <Button
+            variant="primary"
+            className="w-full sm:w-auto"
+            onClick={() => openBookingSheet()}
+            disabled={board.bookableServices.length === 0}
+          >
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Novo agendamento
+          </Button>
+        ) : null}
+      </div>
+
+      {/* Controles de data e filtro de profissional */}
+      <Card>
+        <CardContent className="p-3.5 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Dia anterior"
+                onClick={() =>
+                  navigateToDate(addDaysToIsoDate(board.dateIso, -1))
+                }
+              >
+                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+                <span className="hidden sm:inline">Anterior</span>
+              </Button>
+              <Button
+                variant={board.dateIso === todayIso ? "secondary" : "outline"}
+                size="sm"
+                onClick={() => navigateToDate(todayIso)}
+              >
+                Hoje
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label="Próximo dia"
+                onClick={() =>
+                  navigateToDate(addDaysToIsoDate(board.dateIso, 1))
+                }
+              >
+                <span className="hidden sm:inline">Próximo</span>
+                <ChevronRight className="h-4 w-4" aria-hidden="true" />
+              </Button>
+
+              <label htmlFor={datePickerId} className="sr-only">
+                Escolher data
+              </label>
+              <Input
+                id={datePickerId}
+                type="date"
+                autoComplete="off"
+                value={board.dateIso}
+                onChange={(e) => {
+                  if (e.target.value) navigateToDate(e.target.value);
+                }}
+                className="w-40 min-h-9 text-sm"
+              />
+            </div>
+
+            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showCancelled}
+                onChange={(e) => setShowCancelled(e.target.checked)}
+                className="h-4 w-4 accent-primary"
+              />
+              <span>Mostrar cancelados</span>
+            </label>
+          </div>
+
+          {!board.isOwnScheduleOnly && board.professionals.length > 1 ? (
+            <div className="hidden lg:flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5">
+              <button
+                type="button"
+                onClick={() => setSelectedProfFilter("all")}
+                className={cn(
+                  "min-h-8 rounded-full border px-3 text-xs font-medium cursor-pointer",
+                  selectedProfFilter === "all"
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "border-border bg-background text-foreground hover:bg-muted",
+                )}
+              >
+                Todos ({board.professionals.length})
+              </button>
+              {board.professionals.map((p) => {
+                const swatch = PROFESSIONAL_COLOR_SWATCH_CLASSES[p.colorToken];
+                return (
+                  <button
+                    key={p.professionalProfileId}
+                    type="button"
+                    onClick={() =>
+                      setSelectedProfFilter(p.professionalProfileId)
+                    }
+                    className={cn(
+                      "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
+                      selectedProfFilter === p.professionalProfileId
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-foreground hover:bg-muted",
+                    )}
+                  >
+                    <span
+                      className={cn("h-2 w-2 rounded-full", swatch.dot)}
+                      aria-hidden="true"
+                    />
+                    <span>{p.displayName}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
+        </CardContent>
+      </Card>
+
+      {feedback ? (
+        <Alert
+          variant={feedback.type === "success" ? "success" : "destructive"}
+        >
+          {feedback.message}
+        </Alert>
+      ) : null}
+
+      {/* Estados vazios */}
+      {board.ownProfessionalMissing ? (
+        <EmptyState
+          icon={<CalendarDays className="h-5 w-5" aria-hidden="true" />}
+          title="Nenhum perfil profissional vinculado à sua conta"
+          description="Sua conta possui acesso para ver apenas a própria agenda, mas ainda não está vinculada a um perfil de profissional ativo nesta unidade."
+        />
+      ) : board.professionals.length === 0 ? (
+        <EmptyState
+          icon={<CalendarDays className="h-5 w-5" aria-hidden="true" />}
+          title="Nenhum profissional elegível nesta unidade"
+          description="Cadastre profissionais ativos em Equipe e configure seus horários e serviços para iniciar os agendamentos."
+        />
+      ) : (
+        <>
+          {/* VISUALIZAÇÃO DESKTOP: GRADE POR PROFISSIONAL (15 MIN) */}
+          <div className="hidden lg:block rounded-[10px] border border-border bg-card overflow-x-auto">
+            <div
+              className="min-w-[640px]"
+              style={{
+                display: "grid",
+                gridTemplateColumns: `4rem repeat(${visibleProfessionals.length}, minmax(11rem, 1fr))`,
+              }}
+            >
+              {/* Cabeçalho das colunas */}
+              <div className="sticky top-0 z-10 border-b border-r border-border bg-muted/60 px-2 py-3 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                Hora
+              </div>
+              {visibleProfessionals.map((col) => {
+                const swatch =
+                  PROFESSIONAL_COLOR_SWATCH_CLASSES[col.colorToken];
+                const activeCount = visibleAppointments.filter(
+                  (a) =>
+                    a.professionalProfileId === col.professionalProfileId &&
+                    a.status !== "cancelled",
+                ).length;
+                return (
+                  <div
+                    key={col.professionalProfileId}
+                    className="sticky top-0 z-10 border-b border-r last:border-r-0 border-border bg-card px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className={cn(
+                            "h-2.5 w-2.5 shrink-0 rounded-full",
+                            swatch.dot,
+                          )}
+                          aria-hidden="true"
+                        />
+                        <span className="truncate text-sm font-semibold text-foreground">
+                          {col.displayName}
+                        </span>
+                      </div>
+                      <Badge variant="outline">{activeCount}</Badge>
+                    </div>
+                    <p className="truncate text-[11px] text-muted-foreground">
+                      {col.dayOffReason
+                        ? col.dayOffReason
+                        : col.specialty ?? "Profissional"}
+                    </p>
+                  </div>
+                );
+              })}
+
+              {/* Coluna de horários */}
+              <div className="relative border-r border-border bg-muted/25">
+                {timeTicks.map((minute) => {
+                  const isHour = minute % 60 === 0;
+                  return (
+                    <div
+                      key={minute}
+                      style={{ height: `${SLOT_HEIGHT_PX}px` }}
+                      className={cn(
+                        "flex items-start justify-end pr-2 text-[11px] select-none",
+                        isHour
+                          ? "border-t border-border font-medium text-foreground"
+                          : "border-t border-border/35 text-muted-foreground/60",
+                      )}
+                    >
+                      {isHour ? (
+                        <span
+                          className={cn(
+                            "bg-card/80 px-1 rounded-xs",
+                            minute === board.gridStartMinute
+                              ? "mt-0.5"
+                              : "-mt-2",
+                          )}
+                        >
+                          {formatMinutesToHHMM(minute)}
+                        </span>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Colunas de cada profissional */}
+              {visibleProfessionals.map((col) => {
+                const swatch =
+                  PROFESSIONAL_COLOR_SWATCH_CLASSES[col.colorToken];
+                const colAppts = visibleAppointments.filter(
+                  (a) => a.professionalProfileId === col.professionalProfileId,
+                );
+                const totalHeightPx = timeTicks.length * SLOT_HEIGHT_PX;
+
+                return (
+                  <div
+                    key={col.professionalProfileId}
+                    style={{ height: `${totalHeightPx}px` }}
+                    className="relative border-r last:border-r-0 border-border bg-background/50"
+                  >
+                    {/* Fundo dos slots de 15 min */}
+                    {timeTicks.map((minute) => {
+                      const isHour = minute % 60 === 0;
+                      const inWork = isRangeCoveredByIntervals(
+                        col.workingIntervals,
+                        minute,
+                        minute + SLOT_STEP,
+                      );
+                      const inBlock = col.blockedIntervals.some(
+                        (b) =>
+                          minute < b.endMinute &&
+                          minute + SLOT_STEP > b.startMinute,
+                      );
+                      const isClickable = board.canManage && inWork && !inBlock;
+
+                      return (
+                        <div
+                          key={minute}
+                          style={{ height: `${SLOT_HEIGHT_PX}px` }}
+                          className={cn(
+                            "relative transition-colors",
+                            isHour
+                              ? "border-t border-border"
+                              : "border-t border-border/35",
+                            !inWork && "bg-muted/65",
+                            inWork && !inBlock && "bg-card",
+                            isClickable &&
+                              "hover:bg-accent/35 cursor-pointer group",
+                          )}
+                          onClick={
+                            isClickable
+                              ? () =>
+                                  openBookingSheet({
+                                    professionalProfileId:
+                                      col.professionalProfileId,
+                                    startMinute: minute,
+                                  })
+                              : undefined
+                          }
+                          role={isClickable ? "button" : undefined}
+                          tabIndex={isClickable ? 0 : undefined}
+                          aria-label={
+                            isClickable
+                              ? `Agendar com ${col.displayName} às ${formatMinutesToHHMM(minute)}`
+                              : undefined
+                          }
+                          onKeyDown={
+                            isClickable
+                              ? (e) => {
+                                  if (e.key === "Enter" || e.key === " ") {
+                                    e.preventDefault();
+                                    openBookingSheet({
+                                      professionalProfileId:
+                                        col.professionalProfileId,
+                                      startMinute: minute,
+                                    });
+                                  }
+                                }
+                              : undefined
+                          }
+                        >
+                          {isClickable ? (
+                            <span className="pointer-events-none hidden group-hover:inline-flex absolute right-1.5 top-0.5 text-[10px] font-medium text-primary">
+                              + {formatMinutesToHHMM(minute)}
+                            </span>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+
+                    {/* Camada de bloqueios pontuais */}
+                    {col.blockedIntervals.map((blk, i) => {
+                      const top =
+                        (Math.max(blk.startMinute, board.gridStartMinute) -
+                          board.gridStartMinute) *
+                        PX_PER_MINUTE;
+                      const height = Math.max(
+                        22,
+                        (Math.min(blk.endMinute, board.gridEndMinute) -
+                          Math.max(blk.startMinute, board.gridStartMinute)) *
+                          PX_PER_MINUTE,
+                      );
+                      return (
+                        <div
+                          key={`blk-${i}`}
+                          style={{ top: `${top}px`, height: `${height}px` }}
+                          className="pointer-events-none absolute inset-x-1 z-10 overflow-hidden rounded-[8px] border border-warning-border bg-warning-surface/90 px-2 py-1 text-[11px] text-warning"
+                        >
+                          <p className="font-semibold truncate">
+                            Bloqueio · {formatMinutesToHHMM(blk.startMinute)}–
+                            {formatMinutesToHHMM(blk.endMinute)}
+                          </p>
+                          {blk.reason ? (
+                            <p className="truncate text-[10px]">{blk.reason}</p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+
+                    {/* Camada de agendamentos posicionados em minutos reais */}
+                    {colAppts.map((appt) => {
+                      const clampedStart = Math.max(
+                        appt.startMinute,
+                        board.gridStartMinute,
+                      );
+                      const clampedEnd = Math.min(
+                        appt.endMinute,
+                        board.gridEndMinute,
+                      );
+                      const top =
+                        (clampedStart - board.gridStartMinute) * PX_PER_MINUTE;
+                      const height = Math.max(
+                        38,
+                        (clampedEnd - clampedStart) * PX_PER_MINUTE - 2,
+                      );
+                      const isCancelled = appt.status === "cancelled";
+
+                      return (
+                        <button
+                          key={appt.id}
+                          type="button"
+                          onClick={() => openAppointmentDetail(appt)}
+                          style={{ top: `${top}px`, height: `${height}px` }}
+                          className={cn(
+                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-border border-l-4 px-2 py-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
+                            swatch.border,
+                            isCancelled
+                              ? "bg-muted/80 opacity-65 line-through"
+                              : swatch.surface,
+                          )}
+                        >
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="text-[11px] font-semibold text-foreground">
+                                {formatMinutesToHHMM(appt.startMinute)}–
+                                {formatMinutesToHHMM(appt.endMinute)}
+                              </span>
+                              <span className="truncate rounded-full bg-card/90 px-1.5 py-0.25 text-[10px] font-medium text-foreground">
+                                {APPOINTMENT_STATUS_LABELS[appt.status]}
+                              </span>
+                            </div>
+                            <p className="truncate text-xs font-semibold text-foreground">
+                              {appt.customerName}
+                            </p>
+                            {height >= 54 ? (
+                              <p className="truncate text-[11px] text-muted-foreground">
+                                {appt.serviceNameSnapshot} ·{" "}
+                                {appt.durationMinutesSnapshot} min
+                              </p>
+                            ) : null}
+                          </div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* VISUALIZAÇÃO MOBILE (< lg): ABAS POR PROFISSIONAL + LISTA LIMPA */}
+          <div className="lg:hidden space-y-4">
+            {board.professionals.length > 1 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {board.professionals.map((p) => {
+                  const swatch = PROFESSIONAL_COLOR_SWATCH_CLASSES[p.colorToken];
+                  const selected =
+                    activeMobileProf?.professionalProfileId ===
+                    p.professionalProfileId;
+                  return (
+                    <button
+                      key={p.professionalProfileId}
+                      type="button"
+                      onClick={() => setMobileProfId(p.professionalProfileId)}
+                      className={cn(
+                        "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
+                        selected
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-foreground",
+                      )}
+                    >
+                      <span
+                        className={cn("h-2 w-2 rounded-full", swatch.dot)}
+                        aria-hidden="true"
+                      />
+                      <span>{p.displayName}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {activeMobileProf ? (
+              <Card>
+                <CardContent className="p-4 space-y-4">
+                  <div className="space-y-1">
+                    <h2 className="text-base font-semibold text-foreground">
+                      {activeMobileProf.displayName}
+                    </h2>
+                    {activeMobileProf.dayOffReason ? (
+                      <Badge variant="warning">
+                        {activeMobileProf.dayOffReason}
+                      </Badge>
+                    ) : (
+                      <p className="text-xs text-muted-foreground">
+                        Expediente:{" "}
+                        {activeMobileProf.workingIntervals
+                          .map(
+                            (w) =>
+                              `${formatMinutesToHHMM(w.startMinute)}–${formatMinutesToHHMM(w.endMinute)}`,
+                          )
+                          .join(" e ")}
+                      </p>
+                    )}
+                  </div>
+
+                  {activeMobileProf.blockedIntervals.length > 0 ? (
+                    <div className="space-y-1.5">
+                      {activeMobileProf.blockedIntervals.map((b, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-[8px] border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning"
+                        >
+                          Bloqueio: {formatMinutesToHHMM(b.startMinute)}–
+                          {formatMinutesToHHMM(b.endMinute)}
+                          {b.reason ? ` · ${b.reason}` : ""}
+                        </div>
+                      ))}
+                    </div>
+                  ) : null}
+
+                  {/* Agendamentos do dia para este profissional */}
+                  <div className="space-y-2">
+                    <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                      Atendimentos do dia
+                    </p>
+                    {visibleAppointments.filter(
+                      (a) =>
+                        a.professionalProfileId ===
+                        activeMobileProf.professionalProfileId,
+                    ).length === 0 ? (
+                      <p className="text-xs text-muted-foreground">
+                        Nenhum atendimento marcado para este profissional nesta
+                        data.
+                      </p>
+                    ) : (
+                      visibleAppointments
+                        .filter(
+                          (a) =>
+                            a.professionalProfileId ===
+                            activeMobileProf.professionalProfileId,
+                        )
+                        .map((appt) => (
+                          <button
+                            key={appt.id}
+                            type="button"
+                            onClick={() => openAppointmentDetail(appt)}
+                            className="w-full rounded-[10px] border border-border bg-muted/35 p-3 text-left space-y-1 cursor-pointer hover:bg-muted/60"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <span className="text-sm font-semibold text-foreground">
+                                {formatMinutesToHHMM(appt.startMinute)}–
+                                {formatMinutesToHHMM(appt.endMinute)}
+                              </span>
+                              <Badge variant={statusBadgeVariant(appt.status)}>
+                                {APPOINTMENT_STATUS_LABELS[appt.status]}
+                              </Badge>
+                            </div>
+                            <p className="text-sm font-medium text-foreground">
+                              {appt.customerName}
+                            </p>
+                            <p className="text-xs text-muted-foreground">
+                              {appt.serviceNameSnapshot} ·{" "}
+                              {appt.durationMinutesSnapshot} min ·{" "}
+                              {formatPriceCentsPtBr(appt.priceCentsSnapshot)}
+                            </p>
+                          </button>
+                        ))
+                    )}
+                  </div>
+
+                  {/* Atalhos de horários livres no mobile */}
+                  {board.canManage && activeMobileFreeStarts.length > 0 ? (
+                    <div className="space-y-2 border-t border-border pt-3">
+                      <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                        Horários livres para agendar
+                      </p>
+                      <div className="flex flex-wrap gap-1.5">
+                        {activeMobileFreeStarts.slice(0, 12).map((min) => (
+                          <Button
+                            key={min}
+                            variant="outline"
+                            size="sm"
+                            onClick={() =>
+                              openBookingSheet({
+                                professionalProfileId:
+                                  activeMobileProf.professionalProfileId,
+                                startMinute: min,
+                              })
+                            }
+                          >
+                            + {formatMinutesToHHMM(min)}
+                          </Button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </CardContent>
+              </Card>
+            ) : null}
+          </div>
+        </>
+      )}
+
+      {/* SHEET: NOVO AGENDAMENTO (COM BUSCA E CADASTRO RÁPIDO DE CLIENTE INLINE) */}
+      <Sheet
+        open={bookingOpen}
+        onOpenChange={setBookingOpen}
+        side="right"
+        size="md"
+        title="Novo agendamento"
+        description="Selecione cliente, serviço, profissional habilitado e um horário livre. Nenhum envio externo de mensagem ocorre nesta etapa."
+      >
+        <div className="space-y-4">
+          {bookingError ? (
+            <Alert variant="warning" title="Horário ou dados inválidos">
+              <div className="space-y-2">
+                <p>{bookingError}</p>
+                {conflictSuggestions.length > 0 ? (
+                  <div className="space-y-1">
+                    <p className="text-xs font-semibold">
+                      Horários livres sugeridos nesta data:
+                    </p>
+                    <div className="flex flex-wrap gap-1.5">
+                      {conflictSuggestions.map((min) => (
+                        <Button
+                          key={min}
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setBookingTime(formatMinutesToHHMM(min));
+                            setBookingError(null);
+                            setConflictSuggestions([]);
+                          }}
+                        >
+                          Usar {formatMinutesToHHMM(min)}
+                        </Button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            </Alert>
+          ) : null}
+
+          {/* Passo 1: Cliente (buscar ou cadastrar rápido sem sair do fluxo!) */}
+          <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-sm font-semibold text-foreground">
+                1. Cliente
+              </span>
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setQuickCreateOpen((v) => !v);
+                  setQuickCreateError(null);
+                  setQuickDupMatches([]);
+                }}
+              >
+                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                {quickCreateOpen ? "Voltar para busca" : "Cadastro rápido"}
+              </Button>
+            </div>
+
+            {selectedCustomer && !quickCreateOpen ? (
+              <div className="flex items-center justify-between gap-2 rounded-[8px] border border-success-border bg-success-surface px-3 py-2 text-xs">
+                <div className="min-w-0">
+                  <p className="font-semibold text-foreground truncate">
+                    {selectedCustomer.fullName}
+                  </p>
+                  <p className="text-muted-foreground">
+                    {selectedCustomer.phoneDisplay}
+                  </p>
+                </div>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setSelectedCustomer(null);
+                    void loadCustomers("");
+                  }}
+                >
+                  Trocar
+                </Button>
+              </div>
+            ) : quickCreateOpen ? (
+              <div className="space-y-3">
+                {quickCreateError ? (
+                  <Alert variant="destructive">{quickCreateError}</Alert>
+                ) : null}
+
+                {quickDupMatches.length > 0 ? (
+                  <Alert
+                    variant="warning"
+                    title="Possível cliente já cadastrado"
+                  >
+                    <div className="space-y-2">
+                      {quickDupMatches.map((m) => (
+                        <div
+                          key={m.id}
+                          className="flex items-center justify-between gap-2 rounded-[6px] bg-card p-2 text-xs"
+                        >
+                          <span className="truncate font-medium text-foreground">
+                            {m.fullName} ({m.phoneDisplay})
+                          </span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                              setSelectedCustomer({
+                                id: m.id,
+                                fullName: m.fullName,
+                                phoneDisplay: m.phoneDisplay,
+                              });
+                              setQuickCreateOpen(false);
+                              setQuickDupMatches([]);
+                            }}
+                          >
+                            Usar este
+                          </Button>
+                        </div>
+                      ))}
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="w-full"
+                        disabled={quickCreateLoading}
+                        onClick={() => void handleQuickCreateCustomer(true)}
+                      >
+                        Cadastrar mesmo assim
+                      </Button>
+                    </div>
+                  </Alert>
+                ) : null}
+
+                <Field label="Nome completo" htmlFor={quickNameId} required>
+                  <Input
+                    id={quickNameId}
+                    type="text"
+                    autoComplete="name"
+                    placeholder="Ex.: Juliana Peixoto"
+                    value={quickName}
+                    onChange={(e) => setQuickName(e.target.value)}
+                    disabled={quickCreateLoading}
+                  />
+                </Field>
+                <Field label="Celular / WhatsApp" htmlFor={quickPhoneId} required>
+                  <Input
+                    id={quickPhoneId}
+                    type="tel"
+                    inputMode="tel"
+                    autoComplete="tel"
+                    placeholder="(65) 99900-1234"
+                    value={quickPhone}
+                    onChange={(e) => setQuickPhone(e.target.value)}
+                    disabled={quickCreateLoading}
+                  />
+                </Field>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  className="w-full"
+                  disabled={
+                    quickCreateLoading ||
+                    !quickName.trim() ||
+                    !quickPhone.trim()
+                  }
+                  onClick={() => void handleQuickCreateCustomer(false)}
+                >
+                  {quickCreateLoading
+                    ? "Cadastrando..."
+                    : "Salvar cliente e continuar agendamento"}
+                </Button>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                <div className="flex gap-2">
+                  <div className="relative flex-1">
+                    <label htmlFor={custSearchId} className="sr-only">
+                      Buscar cliente
+                    </label>
+                    <Search
+                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <Input
+                      id={custSearchId}
+                      type="search"
+                      autoComplete="off"
+                      placeholder="Buscar por nome ou celular..."
+                      value={customerQuery}
+                      onChange={(e) => {
+                        setCustomerQuery(e.target.value);
+                        void loadCustomers(e.target.value);
+                      }}
+                      className="pl-9 min-h-10"
+                    />
+                  </div>
+                </div>
+
+                {searchingCustomers ? (
+                  <p className="text-xs text-muted-foreground">Buscando...</p>
+                ) : customerResults.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    Nenhum cliente encontrado. Use &ldquo;Cadastro rápido&rdquo;
+                    acima.
+                  </p>
+                ) : (
+                  <ul className="max-h-36 overflow-y-auto divide-y divide-border rounded-[8px] border border-border bg-card">
+                    {customerResults.map((c) => (
+                      <li key={c.id}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedCustomer({
+                              id: c.id,
+                              fullName: c.fullName,
+                              phoneDisplay: c.phoneDisplay,
+                            })
+                          }
+                          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-muted cursor-pointer"
+                        >
+                          <span className="font-medium text-foreground truncate">
+                            {c.fullName}
+                          </span>
+                          <span className="shrink-0 text-muted-foreground">
+                            {c.phoneDisplay}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Passo 2: Serviço + Profissional */}
+          <div className="space-y-3">
+            <Field label="Pesquisar serviço" htmlFor={svcFilterId}>
+              <Input
+                id={svcFilterId}
+                type="search"
+                autoComplete="off"
+                placeholder="Filtrar serviços (ex.: escova, corte, manicure)..."
+                value={serviceQuery}
+                onChange={(e) => setServiceQuery(e.target.value)}
+              />
+            </Field>
+
+            <Field label="2. Serviço" htmlFor={svcSelectId} required>
+              <select
+                id={svcSelectId}
+                value={selectedServiceId}
+                onChange={(e) => handleServiceChange(e.target.value)}
+                className={selectClassName}
+              >
+                {filteredServices.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    {s.name} · {s.durationMinutes} min ·{" "}
+                    {formatPriceCentsPtBr(s.priceCents)}
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            <Field label="3. Profissional habilitado" htmlFor={profSelectId} required>
+              <select
+                id={profSelectId}
+                value={selectedBookingProfId}
+                onChange={(e) => setSelectedBookingProfId(e.target.value)}
+                className={selectClassName}
+              >
+                {(currentService?.enabledProfessionals ?? []).map((p) => (
+                  <option
+                    key={p.professionalProfileId}
+                    value={p.professionalProfileId}
+                  >
+                    {p.displayName} ({p.effectiveDurationMinutes} min ·{" "}
+                    {formatPriceCentsPtBr(p.effectivePriceCents)})
+                  </option>
+                ))}
+              </select>
+            </Field>
+
+            {selectedServiceProfMeta ? (
+              <div className="flex flex-wrap items-center gap-2 rounded-[8px] border border-border bg-muted/40 px-3 py-2 text-xs">
+                <span>
+                  Duração válida:{" "}
+                  <strong>
+                    {selectedServiceProfMeta.effectiveDurationMinutes} min
+                  </strong>
+                </span>
+                <span>·</span>
+                <span>
+                  Preço de referência:{" "}
+                  <strong>
+                    {formatPriceCentsPtBr(
+                      selectedServiceProfMeta.effectivePriceCents,
+                    )}
+                  </strong>
+                </span>
+              </div>
+            ) : null}
+          </div>
+
+          {/* Passo 4: Data e horário */}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Field label="4. Data" htmlFor={bookDateId} required>
+              <Input
+                id={bookDateId}
+                type="date"
+                autoComplete="off"
+                value={bookingDate}
+                onChange={(e) => setBookingDate(e.target.value)}
+              />
+            </Field>
+            <Field label="Horário de início" htmlFor={bookTimeId} required>
+              <Input
+                id={bookTimeId}
+                type="time"
+                autoComplete="off"
+                value={bookingTime}
+                onChange={(e) => setBookingTime(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          {/* Sugestões de horários livres */}
+          <div className="space-y-1.5">
+            <p className="text-xs font-medium text-muted-foreground">
+              Horários livres sugeridos para este serviço:
+            </p>
+            {loadingSlots ? (
+              <p className="text-xs text-muted-foreground">
+                Calculando disponibilidade...
+              </p>
+            ) : suggestedSlots?.availableStartMinutes.length ? (
+              <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
+                {suggestedSlots.availableStartMinutes.map((min) => {
+                  const hhmm = formatMinutesToHHMM(min);
+                  const active = bookingTime === hhmm;
+                  return (
+                    <button
+                      key={min}
+                      type="button"
+                      onClick={() => setBookingTime(hhmm)}
+                      className={cn(
+                        "min-h-8 rounded-[8px] border px-2.5 text-xs font-medium cursor-pointer",
+                        active
+                          ? "border-primary bg-primary text-primary-foreground"
+                          : "border-border bg-card text-foreground hover:bg-muted",
+                      )}
+                    >
+                      {hhmm}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <p className="text-xs text-warning">
+                {suggestedSlots?.unavailableReason ??
+                  "Sem horários livres nesta data para o serviço/profissional selecionados."}
+              </p>
+            )}
+          </div>
+
+          <Field label="Observações do atendimento (opcional)" htmlFor={bookNotesId}>
+            <textarea
+              id={bookNotesId}
+              rows={2}
+              autoComplete="off"
+              placeholder="Ex.: Cliente pediu escova modelada nas pontas."
+              value={bookingNotes}
+              onChange={(e) => setBookingNotes(e.target.value)}
+              className="flex min-h-16 w-full rounded-[10px] border border-input bg-card px-3 py-2 text-base md:text-sm text-foreground"
+            />
+          </Field>
+
+          <Button
+            variant="primary"
+            size="lg"
+            className="w-full"
+            disabled={pending}
+            onClick={handleSubmitBooking}
+          >
+            {pending ? "Salvando agendamento..." : "Confirmar agendamento"}
+          </Button>
+        </div>
+      </Sheet>
+
+      {/* SHEET: DETALHES, STATUS, REMARCAÇÃO E CANCELAMENTO */}
+      <Sheet
+        open={activeAppointment !== null}
+        onOpenChange={(open) => {
+          if (!open) setActiveAppointment(null);
+        }}
+        side="right"
+        size="md"
+        title="Detalhes do agendamento"
+        description={
+          activeAppointment
+            ? `${formatIsoDateBr(activeAppointment.dateIso)} · ${formatMinutesToHHMM(activeAppointment.startMinute)}–${formatMinutesToHHMM(activeAppointment.endMinute)}`
+            : undefined
+        }
+      >
+        {activeAppointment ? (
+          <div className="space-y-4">
+            {detailError ? (
+              <Alert variant="warning">
+                <div className="space-y-2">
+                  <p>{detailError}</p>
+                  {detailConflictSuggestions.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {detailConflictSuggestions.map((min) => (
+                        <Button
+                          key={min}
+                          variant="outline"
+                          size="sm"
+                          onClick={() => {
+                            setReschedTimeVal(formatMinutesToHHMM(min));
+                            setDetailError(null);
+                            setDetailConflictSuggestions([]);
+                          }}
+                        >
+                          Usar {formatMinutesToHHMM(min)}
+                        </Button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </Alert>
+            ) : null}
+
+            <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Badge variant={statusBadgeVariant(activeAppointment.status)}>
+                  {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
+                </Badge>
+                <span className="text-[11px] text-muted-foreground">
+                  Versão {activeAppointment.version}
+                </span>
+              </div>
+
+              <div>
+                <p className="text-base font-semibold text-foreground">
+                  {activeAppointment.customerName}
+                </p>
+                {activeAppointment.customerPhoneDisplay ? (
+                  <p className="text-xs text-muted-foreground">
+                    {activeAppointment.customerPhoneDisplay}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="border-t border-border/70 pt-2 text-xs space-y-1">
+                <p className="font-medium text-foreground">
+                  {activeAppointment.serviceNameSnapshot}
+                </p>
+                <p className="text-muted-foreground">
+                  Profissional: {activeAppointment.professionalDisplayName}
+                </p>
+                <p className="text-muted-foreground">
+                  Duração registrada:{" "}
+                  <strong>
+                    {activeAppointment.durationMinutesSnapshot} min
+                  </strong>{" "}
+                  · Preço registrado:{" "}
+                  <strong>
+                    {formatPriceCentsPtBr(activeAppointment.priceCentsSnapshot)}
+                  </strong>
+                </p>
+                {activeAppointment.notes ? (
+                  <p className="text-foreground/90 pt-1">
+                    Obs.: {activeAppointment.notes}
+                  </p>
+                ) : null}
+                {activeAppointment.cancellationReason ? (
+                  <p className="text-destructive pt-1">
+                    Motivo do cancelamento:{" "}
+                    {activeAppointment.cancellationReason}
+                  </p>
+                ) : null}
+              </div>
+
+              <p className="text-[11px] text-muted-foreground border-t border-border/70 pt-2">
+                Status operacional de atendimento (sem caixa/pagamento nesta
+                etapa).
+              </p>
+
+              {!board.isOwnScheduleOnly ? (
+                <Link
+                  href={`${unitBase}/clientes/${activeAppointment.customerProfileId}`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir ficha e histórico do cliente</span>
+                  <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              ) : null}
+            </div>
+
+            {/* Ações de operação (recepção/gestão) */}
+            {board.canManage &&
+            ALLOWED_STATUS_TRANSITIONS[activeAppointment.status].length > 0 ? (
+              <div className="space-y-3">
+                <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+                  Atualizar status operacional
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {activeAppointment.status === "scheduled" ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      disabled={pending}
+                      onClick={() => handleTransitionStatus("confirmed")}
+                    >
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      Confirmar
+                    </Button>
+                  ) : null}
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    disabled={pending}
+                    onClick={() => handleTransitionStatus("completed")}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                    Concluir
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={pending}
+                    onClick={() => handleTransitionStatus("no_show")}
+                  >
+                    <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+                    Não compareceu
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap gap-2 border-t border-border pt-3">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setRescheduleMode((v) => !v);
+                      setCancelMode(false);
+                    }}
+                  >
+                    <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
+                    {rescheduleMode ? "Fechar remarcação" : "Remarcar horário"}
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="text-destructive"
+                    onClick={() => {
+                      setCancelMode((v) => !v);
+                      setRescheduleMode(false);
+                    }}
+                  >
+                    <Ban className="h-3.5 w-3.5" aria-hidden="true" />
+                    Cancelar agendamento
+                  </Button>
+                </div>
+
+                {/* Formulário de remarcação atômica */}
+                {rescheduleMode ? (
+                  <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
+                    <Field label="Profissional" htmlFor={reschedProfId}>
+                      <select
+                        id={reschedProfId}
+                        value={reschedProfIdVal}
+                        onChange={(e) => setReschedProfIdVal(e.target.value)}
+                        className={selectClassName}
+                      >
+                        {rescheduleEligibleProfs.map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.name}
+                          </option>
+                        ))}
+                      </select>
+                    </Field>
+
+                    <div className="grid gap-3 sm:grid-cols-2">
+                      <Field label="Nova data" htmlFor={reschedDateId}>
+                        <Input
+                          id={reschedDateId}
+                          type="date"
+                          autoComplete="off"
+                          value={reschedDateVal}
+                          onChange={(e) => setReschedDateVal(e.target.value)}
+                        />
+                      </Field>
+                      <Field label="Novo horário" htmlFor={reschedTimeId}>
+                        <Input
+                          id={reschedTimeId}
+                          type="time"
+                          autoComplete="off"
+                          value={reschedTimeVal}
+                          onChange={(e) => setReschedTimeVal(e.target.value)}
+                        />
+                      </Field>
+                    </div>
+
+                    {reschedSlots?.availableStartMinutes.length ? (
+                      <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                        {reschedSlots.availableStartMinutes.map((min) => {
+                          const hhmm = formatMinutesToHHMM(min);
+                          return (
+                            <button
+                              key={min}
+                              type="button"
+                              onClick={() => setReschedTimeVal(hhmm)}
+                              className={cn(
+                                "min-h-8 rounded-[8px] border px-2 text-xs cursor-pointer",
+                                reschedTimeVal === hhmm
+                                  ? "border-primary bg-primary text-primary-foreground"
+                                  : "border-border bg-card text-foreground",
+                              )}
+                            >
+                              {hhmm}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    ) : null}
+
+                    <Field label="Observações" htmlFor={reschedNotesId}>
+                      <Input
+                        id={reschedNotesId}
+                        type="text"
+                        autoComplete="off"
+                        value={reschedNotesVal}
+                        onChange={(e) => setReschedNotesVal(e.target.value)}
+                      />
+                    </Field>
+
+                    <Button
+                      variant="primary"
+                      size="md"
+                      className="w-full"
+                      disabled={pending}
+                      onClick={handleSubmitReschedule}
+                    >
+                      {pending ? "Remarcando..." : "Salvar remarcação"}
+                      <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                    </Button>
+                  </div>
+                ) : null}
+
+                {/* Confirmação de cancelamento preservando histórico */}
+                {cancelMode ? (
+                  <div className="rounded-[10px] border border-destructive-border bg-destructive-surface p-3.5 space-y-3">
+                    <Field
+                      label="Motivo do cancelamento (opcional)"
+                      htmlFor={cancelReasonId}
+                    >
+                      <Input
+                        id={cancelReasonId}
+                        type="text"
+                        autoComplete="off"
+                        placeholder="Ex.: Cliente solicitou reagendamento."
+                        value={cancelReason}
+                        onChange={(e) => setCancelReason(e.target.value)}
+                      />
+                    </Field>
+                    <Button
+                      variant="destructive"
+                      size="md"
+                      className="w-full"
+                      disabled={pending}
+                      onClick={() => handleTransitionStatus("cancelled")}
+                    >
+                      <XCircle className="h-4 w-4" aria-hidden="true" />
+                      {pending
+                        ? "Cancelando..."
+                        : "Confirmar cancelamento e liberar horário"}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </Sheet>
+    </div>
+  );
+}

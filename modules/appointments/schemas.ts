@@ -1,0 +1,214 @@
+import { z } from "zod";
+import {
+  APPOINTMENT_STATUSES,
+  type AppointmentStatus,
+} from "@/db/schema/appointments";
+import type { ProfessionalColorToken } from "@/db/schema/team";
+import {
+  isValidIsoDateString,
+  parseTimeHHMMToMinutes,
+  type MinuteInterval,
+} from "@/lib/time-slots";
+
+export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
+  scheduled: "Agendado",
+  confirmed: "Confirmado",
+  completed: "Concluído",
+  cancelled: "Cancelado",
+  no_show: "Não compareceu",
+};
+
+export const ALLOWED_STATUS_TRANSITIONS: Record<
+  AppointmentStatus,
+  readonly AppointmentStatus[]
+> = {
+  scheduled: ["confirmed", "completed", "cancelled", "no_show"],
+  confirmed: ["scheduled", "completed", "cancelled", "no_show"],
+  completed: [],
+  cancelled: [],
+  no_show: [],
+};
+
+const startTimeSchema = z
+  .string()
+  .trim()
+  .transform((val, ctx) => {
+    const mins = parseTimeHHMMToMinutes(val);
+    if (mins === null || mins >= 1440) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "Informe um horário de início válido (HH:MM).",
+      });
+      return z.NEVER;
+    }
+    return mins;
+  });
+
+const optionalNotesSchema = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((v) => {
+    if (!v) return null;
+    const t = v.trim();
+    return t.length > 0 ? t.slice(0, 500) : null;
+  });
+
+export const createAppointmentInputSchema = z.object({
+  customerProfileId: z.string().uuid("Selecione um cliente válido."),
+  professionalProfileId: z.string().uuid("Selecione um profissional válido."),
+  serviceId: z.string().uuid("Selecione um serviço válido."),
+  date: z
+    .string()
+    .trim()
+    .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
+  startTime: startTimeSchema,
+  notes: optionalNotesSchema,
+  idempotencyKey: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim().slice(0, 120) : null)),
+});
+
+export const rescheduleAppointmentInputSchema = z.object({
+  expectedVersion: z.coerce
+    .number()
+    .int()
+    .min(1, "Versão do agendamento inválida."),
+  professionalProfileId: z.string().uuid("Selecione um profissional válido."),
+  date: z
+    .string()
+    .trim()
+    .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
+  startTime: startTimeSchema,
+  notes: optionalNotesSchema,
+});
+
+export const transitionAppointmentStatusSchema = z.object({
+  expectedVersion: z.coerce
+    .number()
+    .int()
+    .min(1, "Versão do agendamento inválida."),
+  status: z.enum(APPOINTMENT_STATUSES),
+  cancellationReason: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim().slice(0, 240) : null)),
+});
+
+export const suggestSlotsQuerySchema = z.object({
+  date: z
+    .string()
+    .trim()
+    .refine(isValidIsoDateString, "Data inválida (AAAA-MM-DD)."),
+  professionalProfileId: z.string().uuid("Profissional inválido."),
+  serviceId: z.string().uuid("Serviço inválido."),
+  excludeAppointmentId: z
+    .string()
+    .optional()
+    .nullable()
+    .transform((v) => (v && v.trim() ? v.trim() : null))
+    .refine(
+      (v) => v === null || z.string().uuid().safeParse(v).success,
+      "Agendamento inválido.",
+    ),
+});
+
+export const appointmentIdParamSchema = z.string().uuid();
+
+export type AppointmentDTO = {
+  id: string;
+  locationId: string;
+  locationName: string;
+  customerProfileId: string;
+  customerName: string;
+  customerPhoneDisplay: string | null;
+  professionalProfileId: string;
+  professionalDisplayName: string;
+  professionalColorToken: ProfessionalColorToken;
+  serviceId: string;
+  serviceNameSnapshot: string;
+  durationMinutesSnapshot: number;
+  priceCentsSnapshot: number | null;
+  dateIso: string;
+  startMinute: number;
+  endMinute: number;
+  startsAtUtc: string;
+  endsAtUtc: string;
+  timezone: string;
+  status: AppointmentStatus;
+  notes: string | null;
+  cancellationReason: string | null;
+  cancelledAt: string | null;
+  version: number;
+  createdAt: string;
+};
+
+export type AgendaProfessionalColumnDTO = {
+  professionalProfileId: string;
+  displayName: string;
+  specialty: string | null;
+  colorToken: ProfessionalColorToken;
+  workingIntervals: MinuteInterval[];
+  blockedIntervals: Array<MinuteInterval & { reason: string | null }>;
+  dayOffReason: string | null;
+};
+
+export type AgendaBookableServiceDTO = {
+  id: string;
+  name: string;
+  categoryName: string | null;
+  durationMinutes: number;
+  priceCents: number | null;
+  enabledProfessionals: Array<{
+    professionalProfileId: string;
+    displayName: string;
+    effectiveDurationMinutes: number;
+    effectivePriceCents: number | null;
+  }>;
+};
+
+export type DayAgendaBoardDTO = {
+  dateIso: string;
+  weekday: number;
+  timeZone: string;
+  locationId: string;
+  locationName: string;
+  gridStartMinute: number;
+  gridEndMinute: number;
+  canManage: boolean;
+  isOwnScheduleOnly: boolean;
+  ownProfessionalMissing: boolean;
+  professionals: AgendaProfessionalColumnDTO[];
+  appointments: AppointmentDTO[];
+  bookableServices: AgendaBookableServiceDTO[];
+};
+
+export type SuggestedSlotsDTO = {
+  dateIso: string;
+  professionalProfileId: string;
+  serviceId: string;
+  serviceName: string | null;
+  effectiveDurationMinutes: number;
+  effectivePriceCents: number | null;
+  available: boolean;
+  unavailableReason: string | null;
+  availableStartMinutes: number[];
+};
+
+export type CustomerAppointmentHistoryItemDTO = {
+  id: string;
+  locationName: string;
+  professionalDisplayName: string;
+  serviceNameSnapshot: string;
+  durationMinutesSnapshot: number;
+  priceCentsSnapshot: number | null;
+  dateIso: string;
+  startMinute: number;
+  endMinute: number;
+  startsAtUtc: string;
+  status: AppointmentStatus;
+  notes: string | null;
+};

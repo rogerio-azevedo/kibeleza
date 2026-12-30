@@ -1,0 +1,1349 @@
+import "server-only";
+import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
+import { getDb, type Database } from "@/db";
+import {
+  appointments,
+  customerProfiles,
+  locations,
+  OCCUPYING_APPOINTMENT_STATUSES,
+  persons,
+  professionalProfiles,
+  professionalServices,
+  serviceCategories,
+  services,
+  staffLocationLinks,
+  staffMembers,
+} from "@/db/schema";
+import { formatPhoneForDisplay } from "@/lib/br-format";
+import { DomainError } from "@/lib/errors";
+import {
+  addDaysToIsoDate,
+  formatMinutesToHHMM,
+  getTodayIsoInTimeZone,
+  getWeekdayForIsoDate,
+  isRangeCoveredByIntervals,
+  isValidIsoDateString,
+  utcToZonedDateMinute,
+  zonedDateMinuteToUtc,
+  type MinuteInterval,
+} from "@/lib/time-slots";
+import { recordAuditEvent } from "@/modules/audit/service";
+import type { AuthenticatedActor } from "@/modules/auth/session";
+import {
+  checkLocationAccess,
+  requireLocationAccess,
+} from "@/modules/authorization/service";
+import { evaluateProfessionalDayAvailability } from "@/modules/availability/service";
+import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
+import {
+  ALLOWED_STATUS_TRANSITIONS,
+  appointmentIdParamSchema,
+  createAppointmentInputSchema,
+  rescheduleAppointmentInputSchema,
+  suggestSlotsQuerySchema,
+  transitionAppointmentStatusSchema,
+  type AgendaBookableServiceDTO,
+  type AgendaProfessionalColumnDTO,
+  type AppointmentDTO,
+  type CustomerAppointmentHistoryItemDTO,
+  type DayAgendaBoardDTO,
+  type SuggestedSlotsDTO,
+} from "./schemas";
+
+type DbOrTx = Pick<Database, "select" | "insert" | "update">;
+
+function clipUtcIntervalToLocalDate(
+  startsAt: Date,
+  endsAt: Date,
+  targetDateIso: string,
+  timeZone: string,
+): MinuteInterval | null {
+  const dayStartUtc = zonedDateMinuteToUtc(targetDateIso, 0, timeZone);
+  const dayEndUtc = zonedDateMinuteToUtc(
+    addDaysToIsoDate(targetDateIso, 1),
+    0,
+    timeZone,
+  );
+  const clippedStartMs = Math.max(startsAt.getTime(), dayStartUtc.getTime());
+  const clippedEndMs = Math.min(endsAt.getTime(), dayEndUtc.getTime());
+  if (clippedEndMs <= clippedStartMs) return null;
+
+  const startMinute = Math.floor(
+    (clippedStartMs - dayStartUtc.getTime()) / 60000,
+  );
+  const endMinute = Math.ceil((clippedEndMs - dayStartUtc.getTime()) / 60000);
+  if (endMinute <= startMinute) return null;
+  return {
+    startMinute: Math.max(0, startMinute),
+    endMinute: Math.min(1440, endMinute),
+  };
+}
+
+/**
+ * Carrega intervalos ocupados (em minutos locais da data) para um profissional
+ * considerando TODAS as unidades da organização — impedindo dupla reserva entre unidades!
+ */
+async function loadOccupyingBusyIntervalsForProfessionalOnDate(params: {
+  db: DbOrTx;
+  organizationId: string;
+  professionalProfileId: string;
+  dateIso: string;
+  timeZone: string;
+  excludeAppointmentId?: string | null;
+}): Promise<MinuteInterval[]> {
+  const dayStartUtc = zonedDateMinuteToUtc(params.dateIso, 0, params.timeZone);
+  const dayEndUtc = zonedDateMinuteToUtc(
+    addDaysToIsoDate(params.dateIso, 1),
+    0,
+    params.timeZone,
+  );
+
+  const conditions = [
+    eq(appointments.organizationId, params.organizationId),
+    eq(appointments.professionalProfileId, params.professionalProfileId),
+    inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
+    lt(appointments.startsAt, dayEndUtc),
+    gt(appointments.endsAt, dayStartUtc),
+  ];
+
+  if (params.excludeAppointmentId) {
+    conditions.push(ne(appointments.id, params.excludeAppointmentId));
+  }
+
+  const rows = await params.db
+    .select({
+      startsAt: appointments.startsAt,
+      endsAt: appointments.endsAt,
+    })
+    .from(appointments)
+    .where(and(...conditions));
+
+  const intervals: MinuteInterval[] = [];
+  for (const r of rows) {
+    const clipped = clipUtcIntervalToLocalDate(
+      r.startsAt,
+      r.endsAt,
+      params.dateIso,
+      params.timeZone,
+    );
+    if (clipped) intervals.push(clipped);
+  }
+  return intervals;
+}
+
+async function loadAppointmentDtoById(
+  db: DbOrTx,
+  organizationId: string,
+  appointmentId: string,
+  includePhone: boolean,
+): Promise<AppointmentDTO | null> {
+  const [row] = await db
+    .select({
+      id: appointments.id,
+      locationId: appointments.locationId,
+      locationName: locations.name,
+      customerProfileId: appointments.customerProfileId,
+      customerName: persons.fullName,
+      customerPhoneE164: persons.phoneE164,
+      professionalProfileId: appointments.professionalProfileId,
+      professionalDisplayName: professionalProfiles.displayName,
+      professionalColorToken: professionalProfiles.colorToken,
+      serviceId: appointments.serviceId,
+      serviceNameSnapshot: appointments.serviceNameSnapshot,
+      durationMinutesSnapshot: appointments.durationMinutesSnapshot,
+      priceCentsSnapshot: appointments.priceCentsSnapshot,
+      startsAt: appointments.startsAt,
+      endsAt: appointments.endsAt,
+      timezone: appointments.timezone,
+      status: appointments.status,
+      notes: appointments.notes,
+      cancellationReason: appointments.cancellationReason,
+      cancelledAt: appointments.cancelledAt,
+      version: appointments.version,
+      createdAt: appointments.createdAt,
+    })
+    .from(appointments)
+    .innerJoin(
+      locations,
+      and(
+        eq(locations.id, appointments.locationId),
+        eq(locations.organizationId, appointments.organizationId),
+      ),
+    )
+    .innerJoin(
+      customerProfiles,
+      and(
+        eq(customerProfiles.id, appointments.customerProfileId),
+        eq(customerProfiles.organizationId, appointments.organizationId),
+      ),
+    )
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, customerProfiles.personId),
+        eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .innerJoin(
+      professionalProfiles,
+      and(
+        eq(professionalProfiles.id, appointments.professionalProfileId),
+        eq(professionalProfiles.organizationId, appointments.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(appointments.organizationId, organizationId),
+        eq(appointments.id, appointmentId),
+      ),
+    )
+    .limit(1);
+
+  if (!row) return null;
+
+  const localStart = utcToZonedDateMinute(row.startsAt, row.timezone);
+  const localEnd = utcToZonedDateMinute(row.endsAt, row.timezone);
+  const endMinute =
+    localEnd.dateIso === localStart.dateIso
+      ? localEnd.minuteOfDay
+      : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot);
+
+  return {
+    id: row.id,
+    locationId: row.locationId,
+    locationName: row.locationName,
+    customerProfileId: row.customerProfileId,
+    customerName: row.customerName,
+    customerPhoneDisplay: includePhone
+      ? formatPhoneForDisplay(row.customerPhoneE164)
+      : null,
+    professionalProfileId: row.professionalProfileId,
+    professionalDisplayName: row.professionalDisplayName,
+    professionalColorToken: row.professionalColorToken,
+    serviceId: row.serviceId,
+    serviceNameSnapshot: row.serviceNameSnapshot,
+    durationMinutesSnapshot: row.durationMinutesSnapshot,
+    priceCentsSnapshot: row.priceCentsSnapshot,
+    dateIso: localStart.dateIso,
+    startMinute: localStart.minuteOfDay,
+    endMinute,
+    startsAtUtc: row.startsAt.toISOString(),
+    endsAtUtc: row.endsAt.toISOString(),
+    timezone: row.timezone,
+    status: row.status,
+    notes: row.notes,
+    cancellationReason: row.cancellationReason,
+    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    version: row.version,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+/**
+ * Quadro diário da Agenda da unidade.
+ * - Perfis com `schedule:view` (Proprietário, Gestor, Recepcionista) veem todos os profissionais elegíveis.
+ * - Perfis apenas com `schedule:view_own` (Profissional) veem EXCLUSIVAMENTE a própria agenda vinculada.
+ */
+export async function getDayAgendaBoard(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  date?: string | null;
+}): Promise<DayAgendaBoardDTO> {
+  const scope = await checkLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "operations:view",
+  });
+
+  if (!scope) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Você não tem permissão para acessar esta unidade.",
+    );
+  }
+
+  const canViewAll = scope.permissions.includes("schedule:view");
+  const canViewOwn = scope.permissions.includes("schedule:view_own");
+  const canManage = scope.permissions.includes("schedule:manage");
+
+  if (!canViewAll && !canViewOwn) {
+    await recordAuditEvent({
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      actorUserId: params.actor.userId,
+      action: "authz.denied",
+      targetType: "schedule",
+      outcome: "denied",
+      metadata: { reason: "missing_schedule_permission" },
+    });
+    throw new DomainError(
+      "FORBIDDEN",
+      "Seu perfil não possui permissão para visualizar a agenda desta unidade.",
+    );
+  }
+
+  const dateIso =
+    params.date && isValidIsoDateString(params.date.trim())
+      ? params.date.trim()
+      : getTodayIsoInTimeZone(scope.locationTimezone);
+
+  const db = getDb();
+  const isOwnScheduleOnly = !canViewAll && canViewOwn;
+
+  const allEligibleProfs = await listEligibleProfessionalsForLocation({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    dbClient: db,
+  });
+
+  let visibleProfs = allEligibleProfs;
+  let ownProfessionalMissing = false;
+
+  if (isOwnScheduleOnly) {
+    visibleProfs = allEligibleProfs.filter(
+      (p) => p.userId === params.actor.userId,
+    );
+    ownProfessionalMissing = visibleProfs.length === 0;
+  }
+
+  const dayStartUtc = zonedDateMinuteToUtc(dateIso, 0, scope.locationTimezone);
+  const dayEndUtc = zonedDateMinuteToUtc(
+    addDaysToIsoDate(dateIso, 1),
+    0,
+    scope.locationTimezone,
+  );
+
+  const visibleProfIds = visibleProfs.map((p) => p.professionalProfileId);
+
+  const [profAvailabilities, appointmentRows, bookableServices] =
+    await Promise.all([
+      Promise.all(
+        visibleProfs.map((prof) =>
+          evaluateProfessionalDayAvailability({
+            db,
+            organizationId: scope.organizationId,
+            locationId: scope.locationId,
+            timeZone: scope.locationTimezone,
+            professionalProfileId: prof.professionalProfileId,
+            dateIso,
+          }).then((avail) => ({ prof, avail })),
+        ),
+      ),
+      visibleProfIds.length > 0
+        ? db
+            .select({
+              id: appointments.id,
+              locationId: appointments.locationId,
+              locationName: locations.name,
+              customerProfileId: appointments.customerProfileId,
+              customerName: persons.fullName,
+              customerPhoneE164: persons.phoneE164,
+              professionalProfileId: appointments.professionalProfileId,
+              professionalDisplayName: professionalProfiles.displayName,
+              professionalColorToken: professionalProfiles.colorToken,
+              serviceId: appointments.serviceId,
+              serviceNameSnapshot: appointments.serviceNameSnapshot,
+              durationMinutesSnapshot: appointments.durationMinutesSnapshot,
+              priceCentsSnapshot: appointments.priceCentsSnapshot,
+              startsAt: appointments.startsAt,
+              endsAt: appointments.endsAt,
+              timezone: appointments.timezone,
+              status: appointments.status,
+              notes: appointments.notes,
+              cancellationReason: appointments.cancellationReason,
+              cancelledAt: appointments.cancelledAt,
+              version: appointments.version,
+              createdAt: appointments.createdAt,
+            })
+            .from(appointments)
+            .innerJoin(
+              locations,
+              and(
+                eq(locations.id, appointments.locationId),
+                eq(locations.organizationId, appointments.organizationId),
+              ),
+            )
+            .innerJoin(
+              customerProfiles,
+              and(
+                eq(customerProfiles.id, appointments.customerProfileId),
+                eq(customerProfiles.organizationId, appointments.organizationId),
+              ),
+            )
+            .innerJoin(
+              persons,
+              and(
+                eq(persons.id, customerProfiles.personId),
+                eq(persons.organizationId, customerProfiles.organizationId),
+              ),
+            )
+            .innerJoin(
+              professionalProfiles,
+              and(
+                eq(professionalProfiles.id, appointments.professionalProfileId),
+                eq(
+                  professionalProfiles.organizationId,
+                  appointments.organizationId,
+                ),
+              ),
+            )
+            .where(
+              and(
+                eq(appointments.organizationId, scope.organizationId),
+                eq(appointments.locationId, scope.locationId),
+                inArray(appointments.professionalProfileId, visibleProfIds),
+                lt(appointments.startsAt, dayEndUtc),
+                gt(appointments.endsAt, dayStartUtc),
+              ),
+            )
+            .orderBy(asc(appointments.startsAt))
+        : Promise.resolve([]),
+      canManage
+        ? loadBookableServicesForLocation(
+            db,
+            scope.organizationId,
+            scope.locationId,
+          )
+        : Promise.resolve([]),
+    ]);
+
+  const includeCustomerPhone =
+    scope.permissions.includes("clients:view") || canManage;
+
+  const formattedAppointments: AppointmentDTO[] = appointmentRows.map((row) => {
+    const localStart = utcToZonedDateMinute(row.startsAt, scope.locationTimezone);
+    const localEnd = utcToZonedDateMinute(row.endsAt, scope.locationTimezone);
+    const endMinute =
+      localEnd.dateIso === localStart.dateIso
+        ? localEnd.minuteOfDay
+        : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot);
+
+    return {
+      id: row.id,
+      locationId: row.locationId,
+      locationName: row.locationName,
+      customerProfileId: row.customerProfileId,
+      customerName: row.customerName,
+      customerPhoneDisplay: includeCustomerPhone
+        ? formatPhoneForDisplay(row.customerPhoneE164)
+        : null,
+      professionalProfileId: row.professionalProfileId,
+      professionalDisplayName: row.professionalDisplayName,
+      professionalColorToken: row.professionalColorToken,
+      serviceId: row.serviceId,
+      serviceNameSnapshot: row.serviceNameSnapshot,
+      durationMinutesSnapshot: row.durationMinutesSnapshot,
+      priceCentsSnapshot: row.priceCentsSnapshot,
+      dateIso: localStart.dateIso,
+      startMinute: localStart.minuteOfDay,
+      endMinute,
+      startsAtUtc: row.startsAt.toISOString(),
+      endsAtUtc: row.endsAt.toISOString(),
+      timezone: row.timezone,
+      status: row.status,
+      notes: row.notes,
+      cancellationReason: row.cancellationReason,
+      cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+      version: row.version,
+      createdAt: row.createdAt.toISOString(),
+    };
+  });
+
+  const columns: AgendaProfessionalColumnDTO[] = profAvailabilities.map(
+    ({ prof, avail }) => ({
+      professionalProfileId: prof.professionalProfileId,
+      displayName: prof.displayName,
+      specialty: prof.specialty,
+      colorToken: prof.colorToken,
+      workingIntervals: avail.workingIntervals,
+      blockedIntervals: avail.blockedIntervals,
+      dayOffReason:
+        avail.workingIntervals.length === 0 ? avail.unavailableReason : null,
+    }),
+  );
+
+  // Calcula faixa visual inteligente da grade (ex.: 08:00 até 19:00/20:00)
+  let minStart = 8 * 60;
+  let maxEnd = 19 * 60;
+  let hasAnyInterval = false;
+
+  for (const col of columns) {
+    for (const seg of col.workingIntervals) {
+      if (!hasAnyInterval) {
+        minStart = seg.startMinute;
+        maxEnd = seg.endMinute;
+        hasAnyInterval = true;
+      } else {
+        minStart = Math.min(minStart, seg.startMinute);
+        maxEnd = Math.max(maxEnd, seg.endMinute);
+      }
+    }
+  }
+  for (const appt of formattedAppointments) {
+    if (appt.status === "cancelled") continue;
+    minStart = Math.min(minStart, appt.startMinute);
+    maxEnd = Math.max(maxEnd, appt.endMinute);
+  }
+
+  const gridStartMinute = Math.max(0, Math.floor(minStart / 60) * 60);
+  const gridEndMinute = Math.min(1440, Math.ceil(maxEnd / 60) * 60);
+
+  return {
+    dateIso,
+    weekday: getWeekdayForIsoDate(dateIso),
+    timeZone: scope.locationTimezone,
+    locationId: scope.locationId,
+    locationName: scope.locationName,
+    gridStartMinute,
+    gridEndMinute: Math.max(gridStartMinute + 60, gridEndMinute),
+    canManage,
+    isOwnScheduleOnly,
+    ownProfessionalMissing,
+    professionals: columns,
+    appointments: formattedAppointments,
+    bookableServices,
+  };
+}
+
+async function loadBookableServicesForLocation(
+  db: DbOrTx,
+  organizationId: string,
+  locationId: string,
+): Promise<AgendaBookableServiceDTO[]> {
+  const [svcRows, linkRows] = await Promise.all([
+    db
+      .select({
+        id: services.id,
+        name: services.name,
+        categoryName: serviceCategories.name,
+        durationMinutes: services.durationMinutes,
+        priceCents: services.priceCents,
+      })
+      .from(services)
+      .leftJoin(
+        serviceCategories,
+        and(
+          eq(serviceCategories.id, services.categoryId),
+          eq(serviceCategories.organizationId, services.organizationId),
+        ),
+      )
+      .where(
+        and(
+          eq(services.organizationId, organizationId),
+          eq(services.status, "active"),
+          eq(services.bookable, true),
+        ),
+      )
+      .orderBy(asc(services.nameNormalized)),
+    db
+      .select({
+        serviceId: professionalServices.serviceId,
+        professionalProfileId: professionalProfiles.id,
+        displayName: professionalProfiles.displayName,
+        customDuration: professionalServices.customDurationMinutes,
+        customPrice: professionalServices.customPriceCents,
+      })
+      .from(professionalServices)
+      .innerJoin(
+        professionalProfiles,
+        and(
+          eq(professionalProfiles.id, professionalServices.professionalProfileId),
+          eq(
+            professionalProfiles.organizationId,
+            professionalServices.organizationId,
+          ),
+          eq(professionalProfiles.status, "active"),
+          eq(professionalProfiles.acceptsBookings, true),
+        ),
+      )
+      .innerJoin(
+        staffMembers,
+        and(
+          eq(staffMembers.id, professionalProfiles.staffMemberId),
+          eq(staffMembers.organizationId, professionalProfiles.organizationId),
+          eq(staffMembers.status, "active"),
+        ),
+      )
+      .innerJoin(
+        staffLocationLinks,
+        and(
+          eq(staffLocationLinks.staffMemberId, staffMembers.id),
+          eq(staffLocationLinks.organizationId, staffMembers.organizationId),
+          eq(staffLocationLinks.locationId, locationId),
+          eq(staffLocationLinks.status, "active"),
+        ),
+      )
+      .where(
+        and(
+          eq(professionalServices.organizationId, organizationId),
+          eq(professionalServices.locationId, locationId),
+          eq(professionalServices.status, "active"),
+        ),
+      )
+      .orderBy(asc(professionalProfiles.displayName)),
+  ]);
+
+  const byService = new Map<
+    string,
+    Array<{
+      professionalProfileId: string;
+      displayName: string;
+      customDuration: number | null;
+      customPrice: number | null;
+    }>
+  >();
+  for (const l of linkRows) {
+    const list = byService.get(l.serviceId) ?? [];
+    list.push(l);
+    byService.set(l.serviceId, list);
+  }
+
+  return svcRows
+    .map((svc) => ({
+      id: svc.id,
+      name: svc.name,
+      categoryName: svc.categoryName ?? null,
+      durationMinutes: svc.durationMinutes,
+      priceCents: svc.priceCents,
+      enabledProfessionals: (byService.get(svc.id) ?? []).map((p) => ({
+        professionalProfileId: p.professionalProfileId,
+        displayName: p.displayName,
+        effectiveDurationMinutes: p.customDuration ?? svc.durationMinutes,
+        effectivePriceCents: p.customPrice ?? svc.priceCents,
+      })),
+    }))
+    .filter((svc) => svc.enabledProfessionals.length > 0);
+}
+
+export async function suggestAppointmentSlots(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  query: unknown;
+}): Promise<SuggestedSlotsDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "schedule:view",
+  });
+
+  const parsed = suggestSlotsQuerySchema.safeParse(params.query);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Parâmetros de consulta inválidos.",
+    );
+  }
+
+  const db = getDb();
+  const busy = await loadOccupyingBusyIntervalsForProfessionalOnDate({
+    db,
+    organizationId: scope.organizationId,
+    professionalProfileId: parsed.data.professionalProfileId,
+    dateIso: parsed.data.date,
+    timeZone: scope.locationTimezone,
+    excludeAppointmentId: parsed.data.excludeAppointmentId,
+  });
+
+  const avail = await evaluateProfessionalDayAvailability({
+    db,
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    timeZone: scope.locationTimezone,
+    professionalProfileId: parsed.data.professionalProfileId,
+    dateIso: parsed.data.date,
+    serviceId: parsed.data.serviceId,
+    busyIntervalsLocal: busy,
+    stepMinutes: 15,
+  });
+
+  return {
+    dateIso: avail.dateIso,
+    professionalProfileId: avail.professionalProfileId,
+    serviceId: parsed.data.serviceId,
+    serviceName: avail.serviceName,
+    effectiveDurationMinutes: avail.effectiveDurationMinutes,
+    effectivePriceCents: avail.effectivePriceCents,
+    available: avail.available,
+    unavailableReason: avail.unavailableReason,
+    availableStartMinutes: avail.availableStartMinutes,
+  };
+}
+
+/**
+ * Cria um agendamento de forma atômica e segura contra concorrência.
+ * - Lock pessimista `FOR UPDATE` na linha do profissional serializa reservas simultâneas
+ *   (inclusive entre unidades diferentes do mesmo salão!).
+ * - Valida cliente ativo, serviço ativo/habilitado, disponibilidade real e ausência de sobreposição.
+ * - Salva snapshot imutável de nome/duração/preço em centavos e horários UTC.
+ * - Deduplica clique repetido via `idempotencyKey`.
+ */
+export async function createAppointment(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<{ appointment: AppointmentDTO; deduplicated: boolean }> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "schedule:manage",
+  });
+
+  const parsed = createAppointmentInputSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados do agendamento inválidos.",
+    );
+  }
+
+  const data = parsed.data;
+  const db = getDb();
+
+  return db.transaction(async (tx) => {
+    // 1) Idempotência contra clique duplo / retry
+    if (data.idempotencyKey) {
+      const [existingByKey] = await tx
+        .select({ id: appointments.id })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, scope.organizationId),
+            eq(appointments.idempotencyKey, data.idempotencyKey),
+          ),
+        )
+        .limit(1);
+
+      if (existingByKey) {
+        const dto = await loadAppointmentDtoById(
+          tx,
+          scope.organizationId,
+          existingByKey.id,
+          true,
+        );
+        if (dto) {
+          return { appointment: dto, deduplicated: true };
+        }
+      }
+    }
+
+    // 2) Lock pessimista no profissional para serializar reservas concorrentes em todo o salão
+    const [lockedProf] = await tx
+      .select({ id: professionalProfiles.id })
+      .from(professionalProfiles)
+      .where(
+        and(
+          eq(professionalProfiles.organizationId, scope.organizationId),
+          eq(professionalProfiles.id, data.professionalProfileId),
+        ),
+      )
+      .for("update");
+
+    if (!lockedProf) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Profissional não encontrado neste salão.",
+      );
+    }
+
+    // 3) Valida cliente ativo no mesmo salão
+    const [validCustomer] = await tx
+      .select({ id: customerProfiles.id, status: customerProfiles.status })
+      .from(customerProfiles)
+      .where(
+        and(
+          eq(customerProfiles.organizationId, scope.organizationId),
+          eq(customerProfiles.id, data.customerProfileId),
+        ),
+      )
+      .limit(1);
+
+    if (!validCustomer) {
+      throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
+    }
+    if (validCustomer.status !== "active") {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Este cliente está inativo. Reative a ficha antes de agendar.",
+      );
+    }
+
+    // 4) Carrega reservas ocupantes (em TODAS as unidades do salão!) e valida disponibilidade real
+    const busy = await loadOccupyingBusyIntervalsForProfessionalOnDate({
+      db: tx,
+      organizationId: scope.organizationId,
+      professionalProfileId: data.professionalProfileId,
+      dateIso: data.date,
+      timeZone: scope.locationTimezone,
+    });
+
+    const avail = await evaluateProfessionalDayAvailability({
+      db: tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      timeZone: scope.locationTimezone,
+      professionalProfileId: data.professionalProfileId,
+      dateIso: data.date,
+      serviceId: data.serviceId,
+      busyIntervalsLocal: busy,
+      stepMinutes: 15,
+    });
+
+    if (!avail.serviceName) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        avail.unavailableReason ??
+          "Serviço ou profissional indisponível nesta unidade.",
+      );
+    }
+
+    const startMinute = data.startTime;
+    const endMinute = startMinute + avail.effectiveDurationMinutes;
+
+    if (endMinute > 1440) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "O horário selecionado ultrapassa o fim do dia.",
+      );
+    }
+
+    // Não permite encaixe sobreposto nem violação de expediente/pausa/bloqueio
+    if (!isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)) {
+      const suggestions = avail.availableStartMinutes.slice(0, 8);
+      throw new DomainError(
+        "CONFLICT",
+        suggestions.length > 0
+          ? `Horário ${formatMinutesToHHMM(startMinute)} indisponível para ${avail.effectiveDurationMinutes} min (conflito de agenda, pausa ou fora do expediente). Escolha um dos horários livres sugeridos.`
+          : avail.unavailableReason ??
+              `Horário ${formatMinutesToHHMM(startMinute)} indisponível nesta data.`,
+        409,
+        {
+          suggestedStartMinutes: suggestions,
+          effectiveDurationMinutes: avail.effectiveDurationMinutes,
+        },
+      );
+    }
+
+    // Dupla checagem direta em UTC para reservas que eventualmente cruzem fronteira
+    const startsAtUtc = zonedDateMinuteToUtc(
+      data.date,
+      startMinute,
+      scope.locationTimezone,
+    );
+    const endsAtUtc = new Date(
+      startsAtUtc.getTime() + avail.effectiveDurationMinutes * 60 * 1000,
+    );
+
+    const [utcOverlap] = await tx
+      .select({ id: appointments.id })
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.professionalProfileId, data.professionalProfileId),
+          inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
+          lt(appointments.startsAt, endsAtUtc),
+          gt(appointments.endsAt, startsAtUtc),
+        ),
+      )
+      .limit(1);
+
+    if (utcOverlap) {
+      throw new DomainError(
+        "CONFLICT",
+        "Este horário acabou de ser ocupado por outro agendamento. Selecione outro horário livre.",
+        409,
+        {
+          suggestedStartMinutes: avail.availableStartMinutes.slice(0, 8),
+        },
+      );
+    }
+
+    // 5) Insere agendamento com snapshot imutável de serviço/duração/preço
+    const [inserted] = await tx
+      .insert(appointments)
+      .values({
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        customerProfileId: data.customerProfileId,
+        professionalProfileId: data.professionalProfileId,
+        serviceId: data.serviceId,
+        startsAt: startsAtUtc,
+        endsAt: endsAtUtc,
+        timezone: scope.locationTimezone,
+        serviceNameSnapshot: avail.serviceName,
+        durationMinutesSnapshot: avail.effectiveDurationMinutes,
+        priceCentsSnapshot: avail.effectivePriceCents,
+        status: "scheduled",
+        notes: data.notes,
+        idempotencyKey: data.idempotencyKey,
+        version: 1,
+        createdByUserId: params.actor.userId,
+        updatedByUserId: params.actor.userId,
+      })
+      .returning({ id: appointments.id });
+
+    await recordAuditEvent(
+      {
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        actorUserId: params.actor.userId,
+        action: "appointment.created",
+        targetType: "appointment",
+        targetId: inserted!.id,
+        outcome: "succeeded",
+        metadata: {
+          durationMinutes: avail.effectiveDurationMinutes,
+          dateIso: data.date,
+          startMinute,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      },
+      tx,
+    );
+
+    const dto = await loadAppointmentDtoById(
+      tx,
+      scope.organizationId,
+      inserted!.id,
+      true,
+    );
+    if (!dto) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Não foi possível carregar o agendamento recém-criado.",
+      );
+    }
+    return { appointment: dto, deduplicated: false };
+  });
+}
+
+/**
+ * Remarcação atômica de horário/profissional e edição de observação.
+ * Preserva o snapshot histórico de duração/preço/serviço e usa lock determinístico
+ * sem deadlock + concorrência otimista (`expectedVersion`).
+ */
+export async function rescheduleAppointment(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  appointmentId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<AppointmentDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "schedule:manage",
+  });
+
+  const validId = appointmentIdParamSchema.safeParse(params.appointmentId);
+  if (!validId.success) {
+    throw new DomainError("NOT_FOUND", "Agendamento não encontrado.");
+  }
+
+  const parsed = rescheduleAppointmentInputSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados de remarcação inválidos.",
+    );
+  }
+
+  const data = parsed.data;
+  const db = getDb();
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.locationId, scope.locationId),
+          eq(appointments.id, validId.data),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Agendamento não encontrado nesta unidade.",
+      );
+    }
+
+    if (existing.status === "cancelled" || existing.status === "completed") {
+      throw new DomainError(
+        "CONFLICT",
+        "Agendamentos concluídos ou cancelados não podem ser remarcados.",
+      );
+    }
+
+    // Lock determinístico em ordem lexicográfica para impedir deadlocks
+    const profIdsToLock = Array.from(
+      new Set([existing.professionalProfileId, data.professionalProfileId]),
+    ).sort();
+
+    for (const profId of profIdsToLock) {
+      const [locked] = await tx
+        .select({ id: professionalProfiles.id })
+        .from(professionalProfiles)
+        .where(
+          and(
+            eq(professionalProfiles.organizationId, scope.organizationId),
+            eq(professionalProfiles.id, profId),
+          ),
+        )
+        .for("update");
+      if (!locked) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Profissional não encontrado neste salão.",
+        );
+      }
+    }
+
+    const busy = await loadOccupyingBusyIntervalsForProfessionalOnDate({
+      db: tx,
+      organizationId: scope.organizationId,
+      professionalProfileId: data.professionalProfileId,
+      dateIso: data.date,
+      timeZone: scope.locationTimezone,
+      excludeAppointmentId: existing.id,
+    });
+
+    // Preserva duração histórica do agendamento (ou valida habilitação se trocou profissional)
+    const avail = await evaluateProfessionalDayAvailability({
+      db: tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      timeZone: scope.locationTimezone,
+      professionalProfileId: data.professionalProfileId,
+      dateIso: data.date,
+      serviceId: existing.serviceId,
+      explicitDurationMinutes: existing.durationMinutesSnapshot,
+      busyIntervalsLocal: busy,
+      stepMinutes: 15,
+    });
+
+    if (!avail.serviceName) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        avail.unavailableReason ??
+          "O profissional escolhido não está habilitado para este serviço nesta unidade.",
+      );
+    }
+
+    const startMinute = data.startTime;
+    const endMinute = startMinute + existing.durationMinutesSnapshot;
+    if (
+      endMinute > 1440 ||
+      !isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)
+    ) {
+      const suggestions = avail.availableStartMinutes.slice(0, 8);
+      throw new DomainError(
+        "CONFLICT",
+        `O novo horário (${formatMinutesToHHMM(startMinute)}) está indisponível. Escolha um horário livre sugerido.`,
+        409,
+        { suggestedStartMinutes: suggestions },
+      );
+    }
+
+    const newStartsAtUtc = zonedDateMinuteToUtc(
+      data.date,
+      startMinute,
+      scope.locationTimezone,
+    );
+    const newEndsAtUtc = new Date(
+      newStartsAtUtc.getTime() + existing.durationMinutesSnapshot * 60 * 1000,
+    );
+
+    const [updated] = await tx
+      .update(appointments)
+      .set({
+        professionalProfileId: data.professionalProfileId,
+        startsAt: newStartsAtUtc,
+        endsAt: newEndsAtUtc,
+        timezone: scope.locationTimezone,
+        notes: data.notes,
+        updatedByUserId: params.actor.userId,
+        updatedAt: new Date(),
+        version: sql`${appointments.version} + 1`,
+      })
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.locationId, scope.locationId),
+          eq(appointments.id, existing.id),
+          eq(appointments.version, data.expectedVersion),
+        ),
+      )
+      .returning({ id: appointments.id, version: appointments.version });
+
+    if (!updated) {
+      throw new DomainError(
+        "CONFLICT",
+        "Este agendamento foi alterado por outra pessoa. Recarregue a agenda antes de remarcar.",
+      );
+    }
+
+    await recordAuditEvent(
+      {
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        actorUserId: params.actor.userId,
+        action: "appointment.rescheduled",
+        targetType: "appointment",
+        targetId: existing.id,
+        outcome: "succeeded",
+        metadata: {
+          newVersion: updated.version,
+          dateIso: data.date,
+          startMinute,
+          changedProfessional:
+            existing.professionalProfileId !== data.professionalProfileId,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      },
+      tx,
+    );
+
+    const dto = await loadAppointmentDtoById(
+      tx,
+      scope.organizationId,
+      existing.id,
+      true,
+    );
+    if (!dto) {
+      throw new DomainError("NOT_FOUND", "Agendamento não encontrado.");
+    }
+    return dto;
+  });
+}
+
+export async function transitionAppointmentStatus(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  appointmentId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<AppointmentDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "schedule:manage",
+  });
+
+  const validId = appointmentIdParamSchema.safeParse(params.appointmentId);
+  if (!validId.success) {
+    throw new DomainError("NOT_FOUND", "Agendamento não encontrado.");
+  }
+
+  const parsed = transitionAppointmentStatusSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Transição de status inválida.",
+    );
+  }
+
+  const { status: nextStatus, expectedVersion, cancellationReason } =
+    parsed.data;
+  const db = getDb();
+
+  return db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select()
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.locationId, scope.locationId),
+          eq(appointments.id, validId.data),
+        ),
+      )
+      .limit(1);
+
+    if (!existing) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Agendamento não encontrado nesta unidade.",
+      );
+    }
+
+    if (
+      existing.status !== nextStatus &&
+      !ALLOWED_STATUS_TRANSITIONS[existing.status].includes(nextStatus)
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Esta transição de status não é permitida para o estado atual do agendamento.",
+      );
+    }
+
+    const now = new Date();
+    const isCancelling = nextStatus === "cancelled";
+
+    const [updated] = await tx
+      .update(appointments)
+      .set({
+        status: nextStatus,
+        cancellationReason: isCancelling
+          ? cancellationReason
+          : existing.cancellationReason,
+        cancelledAt: isCancelling ? now : existing.cancelledAt,
+        cancelledByUserId: isCancelling
+          ? params.actor.userId
+          : existing.cancelledByUserId,
+        updatedByUserId: params.actor.userId,
+        updatedAt: now,
+        version: sql`${appointments.version} + 1`,
+      })
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.locationId, scope.locationId),
+          eq(appointments.id, existing.id),
+          eq(appointments.version, expectedVersion),
+        ),
+      )
+      .returning({ id: appointments.id, version: appointments.version });
+
+    if (!updated) {
+      throw new DomainError(
+        "CONFLICT",
+        "Este agendamento foi atualizado por outra pessoa. Recarregue antes de alterar o status.",
+      );
+    }
+
+    await recordAuditEvent(
+      {
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        actorUserId: params.actor.userId,
+        action: isCancelling
+          ? "appointment.cancelled"
+          : "appointment.status_changed",
+        targetType: "appointment",
+        targetId: existing.id,
+        outcome: "succeeded",
+        metadata: {
+          previousStatus: existing.status,
+          newStatus: nextStatus,
+          newVersion: updated.version,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      },
+      tx,
+    );
+
+    const dto = await loadAppointmentDtoById(
+      tx,
+      scope.organizationId,
+      existing.id,
+      true,
+    );
+    if (!dto) {
+      throw new DomainError("NOT_FOUND", "Agendamento não encontrado.");
+    }
+    return dto;
+  });
+}
+
+/**
+ * Histórico real de atendimentos para a ficha do cliente (todas as unidades do mesmo salão).
+ */
+export async function listCustomerAppointments(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  customerProfileId: string;
+}): Promise<CustomerAppointmentHistoryItemDTO[]> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "clients:view",
+  });
+
+  const validCustomerId = appointmentIdParamSchema.safeParse(
+    params.customerProfileId,
+  );
+  if (!validCustomerId.success) return [];
+
+  const rows = await getDb()
+    .select({
+      id: appointments.id,
+      locationName: locations.name,
+      professionalDisplayName: professionalProfiles.displayName,
+      serviceNameSnapshot: appointments.serviceNameSnapshot,
+      durationMinutesSnapshot: appointments.durationMinutesSnapshot,
+      priceCentsSnapshot: appointments.priceCentsSnapshot,
+      startsAt: appointments.startsAt,
+      endsAt: appointments.endsAt,
+      timezone: appointments.timezone,
+      status: appointments.status,
+      notes: appointments.notes,
+    })
+    .from(appointments)
+    .innerJoin(
+      locations,
+      and(
+        eq(locations.id, appointments.locationId),
+        eq(locations.organizationId, appointments.organizationId),
+      ),
+    )
+    .innerJoin(
+      professionalProfiles,
+      and(
+        eq(professionalProfiles.id, appointments.professionalProfileId),
+        eq(professionalProfiles.organizationId, appointments.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(appointments.organizationId, scope.organizationId),
+        eq(appointments.customerProfileId, validCustomerId.data),
+      ),
+    )
+    .orderBy(desc(appointments.startsAt))
+    .limit(30);
+
+  return rows.map((row) => {
+    const localStart = utcToZonedDateMinute(row.startsAt, row.timezone);
+    const localEnd = utcToZonedDateMinute(row.endsAt, row.timezone);
+    return {
+      id: row.id,
+      locationName: row.locationName,
+      professionalDisplayName: row.professionalDisplayName,
+      serviceNameSnapshot: row.serviceNameSnapshot,
+      durationMinutesSnapshot: row.durationMinutesSnapshot,
+      priceCentsSnapshot: row.priceCentsSnapshot,
+      dateIso: localStart.dateIso,
+      startMinute: localStart.minuteOfDay,
+      endMinute:
+        localEnd.dateIso === localStart.dateIso
+          ? localEnd.minuteOfDay
+          : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot),
+      startsAtUtc: row.startsAt.toISOString(),
+      status: row.status,
+      notes: row.notes,
+    };
+  });
+}
