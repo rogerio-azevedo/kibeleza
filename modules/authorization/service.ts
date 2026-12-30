@@ -3,10 +3,13 @@ import { and, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   locations,
+  membershipAccessProfiles,
   memberships,
   organizations,
   roleAssignments,
   rolePermissions,
+  tenantAccessProfilePermissions,
+  tenantAccessProfiles,
 } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
 import { recordAuditEvent } from "@/modules/audit/service";
@@ -28,6 +31,12 @@ export type AuthorizedOrganizationScope = {
   permissions: PermissionCode[];
 };
 
+export type AuthorizedCustomProfile = {
+  id: string;
+  name: string;
+  profileStatus: "active" | "inactive";
+};
+
 export type AuthorizedLocationScope = {
   organizationId: string;
   organizationSlug: string;
@@ -38,6 +47,7 @@ export type AuthorizedLocationScope = {
   locationTimezone: string;
   membershipId: string;
   roles: RoleCode[];
+  customProfiles: AuthorizedCustomProfile[];
   permissions: PermissionCode[];
   canViewOrganization: boolean;
 };
@@ -45,30 +55,77 @@ export type AuthorizedLocationScope = {
 async function loadPermissionsForMembership(
   membershipId: string,
   allowedScopeSet: ReadonlySet<PermissionCode>,
-): Promise<{ roles: RoleCode[]; permissions: PermissionCode[] }> {
+  includeCustomProfiles: boolean,
+): Promise<{
+  roles: RoleCode[];
+  customProfiles: AuthorizedCustomProfile[];
+  permissions: PermissionCode[];
+}> {
   const db = getDb();
 
-  const rows = await db
-    .select({
-      roleCode: roleAssignments.roleCode,
-      permissionCode: rolePermissions.permissionCode,
-    })
-    .from(roleAssignments)
-    .leftJoin(
-      rolePermissions,
-      eq(rolePermissions.roleCode, roleAssignments.roleCode),
-    )
-    .where(
-      and(
-        eq(roleAssignments.membershipId, membershipId),
-        eq(roleAssignments.status, "active"),
+  const [roleRows, customRows] = await Promise.all([
+    db
+      .select({
+        roleCode: roleAssignments.roleCode,
+        permissionCode: rolePermissions.permissionCode,
+      })
+      .from(roleAssignments)
+      .leftJoin(
+        rolePermissions,
+        eq(rolePermissions.roleCode, roleAssignments.roleCode),
+      )
+      .where(
+        and(
+          eq(roleAssignments.membershipId, membershipId),
+          eq(roleAssignments.status, "active"),
+        ),
       ),
-    );
+    includeCustomProfiles
+      ? db
+          .select({
+            profileId: tenantAccessProfiles.id,
+            profileName: tenantAccessProfiles.name,
+            profileStatus: tenantAccessProfiles.status,
+            permissionCode: tenantAccessProfilePermissions.permissionCode,
+          })
+          .from(membershipAccessProfiles)
+          .innerJoin(
+            tenantAccessProfiles,
+            and(
+              eq(tenantAccessProfiles.id, membershipAccessProfiles.profileId),
+              eq(
+                tenantAccessProfiles.organizationId,
+                membershipAccessProfiles.organizationId,
+              ),
+            ),
+          )
+          .leftJoin(
+            tenantAccessProfilePermissions,
+            and(
+              eq(
+                tenantAccessProfilePermissions.profileId,
+                tenantAccessProfiles.id,
+              ),
+              eq(
+                tenantAccessProfilePermissions.organizationId,
+                tenantAccessProfiles.organizationId,
+              ),
+            ),
+          )
+          .where(
+            and(
+              eq(membershipAccessProfiles.membershipId, membershipId),
+              eq(membershipAccessProfiles.status, "active"),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
 
   const roleSet = new Set<RoleCode>();
   const permSet = new Set<PermissionCode>();
+  const customMap = new Map<string, AuthorizedCustomProfile>();
 
-  for (const row of rows) {
+  for (const row of roleRows) {
     if (isRoleCode(row.roleCode)) {
       roleSet.add(row.roleCode);
     }
@@ -81,8 +138,26 @@ async function loadPermissionsForMembership(
     }
   }
 
+  for (const row of customRows) {
+    if (!customMap.has(row.profileId)) {
+      customMap.set(row.profileId, {
+        id: row.profileId,
+        name: row.profileName,
+        profileStatus: row.profileStatus,
+      });
+    }
+    if (
+      row.permissionCode &&
+      isPermissionCode(row.permissionCode) &&
+      allowedScopeSet.has(row.permissionCode)
+    ) {
+      permSet.add(row.permissionCode);
+    }
+  }
+
   return {
     roles: Array.from(roleSet),
+    customProfiles: Array.from(customMap.values()),
     permissions: Array.from(permSet),
   };
 }
@@ -146,6 +221,7 @@ export async function checkOrganizationAccess(params: {
   const { roles, permissions } = await loadPermissionsForMembership(
     row.membershipId,
     ORGANIZATION_SCOPE_PERMISSIONS,
+    false,
   );
 
   if (
@@ -269,13 +345,15 @@ export async function checkLocationAccess(params: {
     return null;
   }
 
-  const { roles, permissions } = await loadPermissionsForMembership(
-    row.membershipId,
-    LOCATION_SCOPE_PERMISSIONS,
-  );
+  const { roles, customProfiles, permissions } =
+    await loadPermissionsForMembership(
+      row.membershipId,
+      LOCATION_SCOPE_PERMISSIONS,
+      true,
+    );
 
   if (
-    roles.length === 0 ||
+    (roles.length === 0 && customProfiles.length === 0) ||
     (params.requiredPermission &&
       !permissions.includes(params.requiredPermission))
   ) {
@@ -314,6 +392,7 @@ export async function checkLocationAccess(params: {
     locationTimezone: row.locationTimezone,
     membershipId: row.membershipId,
     roles,
+    customProfiles,
     permissions,
     canViewOrganization: orgScope !== null,
   };

@@ -7,6 +7,7 @@ import {
   KeyRound,
   MapPin,
   ShieldCheck,
+  UserCog,
   Users,
 } from "lucide-react";
 import type { Metadata } from "next";
@@ -52,8 +53,8 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "audit:view": "Consultar eventos de auditoria",
   "clients:view": "Consultar base de clientes do salão",
   "clients:manage": "Cadastrar, editar e inativar clientes",
-  "team:view": "Equipe e profissionais (próxima etapa)",
-  "team:manage": "Gestão de equipe e profissionais (próxima etapa)",
+  "team:view": "Consultar equipe e profissionais",
+  "team:manage": "Cadastrar, editar e vincular equipe e profissionais",
   "compensation:view": "Remuneração e comissões (restrito)",
   "schedule:view": "Agenda da unidade (etapa futura)",
   "schedule:manage": "Operação de agenda (etapa futura)",
@@ -89,6 +90,7 @@ async function UnitHomeContent({
 
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
   const canSeeCustomers = scope.permissions.includes("clients:view");
+  const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeAccess =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -160,6 +162,36 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Abrir clientes</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeeTeam ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <UserCog className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">
+                  Equipe e profissionais
+                </CardTitle>
+                <CardDescription>
+                  Gerencie colaboradores, profissionais que atendem na agenda
+                  (mesmo sem login) e vínculos por unidade.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/equipe`}
+                  className={buttonVariants({
+                    variant: canSeeCustomers ? "outline" : "primary",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir equipe</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>

@@ -46,9 +46,12 @@ async function UnitShellGuard({
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
 
   const canSeeCustomers = scope.permissions.includes("clients:view");
+  const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeAccessMenu =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
+  const canManageProfiles =
+    scope.canViewOrganization && scope.roles.includes("proprietario");
 
   const navItems: ShellNavItem[] = [
     {
@@ -64,6 +67,17 @@ async function UnitShellGuard({
             label: "Clientes",
             group: "operacao" as const,
             icon: "customers" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
+    ...(canSeeTeam
+      ? [
+          {
+            href: `${unitBase}/equipe`,
+            label: "Equipe",
+            group: "operacao" as const,
+            icon: "team" as const,
             matchPrefix: true,
           },
         ]
@@ -85,6 +99,16 @@ async function UnitShellGuard({
             label: "Visão da organização",
             group: "organizacao" as const,
             icon: "building" as const,
+          },
+        ]
+      : []),
+    ...(canManageProfiles
+      ? [
+          {
+            href: `/app/o/${scope.organizationSlug}/perfis-acesso`,
+            label: "Perfis de acesso",
+            group: "organizacao" as const,
+            icon: "profiles" as const,
           },
         ]
       : []),

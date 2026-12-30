@@ -3,10 +3,13 @@ import { and, asc, eq, isNull } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   locations,
+  membershipAccessProfiles,
   memberships,
   organizations,
   roleAssignments,
   rolePermissions,
+  tenantAccessProfilePermissions,
+  tenantAccessProfiles,
 } from "@/db/schema";
 import {
   isPermissionCode,
@@ -70,60 +73,130 @@ export async function listAuthorizedContextsForUser(
 ): Promise<AuthorizedContextsDTO> {
   const db = getDb();
 
-  const locationRows = await db
-    .select({
-      organizationId: organizations.id,
-      organizationSlug: organizations.slug,
-      organizationName: organizations.name,
-      locationId: locations.id,
-      locationSlug: locations.slug,
-      locationName: locations.name,
-      locationTimezone: locations.timezone,
-      membershipId: memberships.id,
-      roleCode: roleAssignments.roleCode,
-      permissionCode: rolePermissions.permissionCode,
-    })
-    .from(memberships)
-    .innerJoin(
-      organizations,
-      and(
-        eq(organizations.id, memberships.organizationId),
-        eq(organizations.status, "active"),
-      ),
-    )
-    .innerJoin(
-      locations,
-      and(
-        eq(locations.id, memberships.locationId),
-        eq(locations.organizationId, organizations.id),
-        eq(locations.status, "active"),
-      ),
-    )
-    .innerJoin(
-      roleAssignments,
-      and(
-        eq(roleAssignments.membershipId, memberships.id),
-        eq(roleAssignments.status, "active"),
-      ),
-    )
-    .leftJoin(
-      rolePermissions,
-      eq(rolePermissions.roleCode, roleAssignments.roleCode),
-    )
-    .where(
-      and(
-        eq(memberships.userId, userId),
-        eq(memberships.scopeType, "location"),
-        eq(memberships.status, "active"),
-      ),
-    )
-    .orderBy(asc(organizations.name), asc(locations.name));
+  const [locationRows, customLocationRows] = await Promise.all([
+    db
+      .select({
+        organizationId: organizations.id,
+        organizationSlug: organizations.slug,
+        organizationName: organizations.name,
+        locationId: locations.id,
+        locationSlug: locations.slug,
+        locationName: locations.name,
+        locationTimezone: locations.timezone,
+        membershipId: memberships.id,
+        roleCode: roleAssignments.roleCode,
+        permissionCode: rolePermissions.permissionCode,
+      })
+      .from(memberships)
+      .innerJoin(
+        organizations,
+        and(
+          eq(organizations.id, memberships.organizationId),
+          eq(organizations.status, "active"),
+        ),
+      )
+      .innerJoin(
+        locations,
+        and(
+          eq(locations.id, memberships.locationId),
+          eq(locations.organizationId, organizations.id),
+          eq(locations.status, "active"),
+        ),
+      )
+      .innerJoin(
+        roleAssignments,
+        and(
+          eq(roleAssignments.membershipId, memberships.id),
+          eq(roleAssignments.status, "active"),
+        ),
+      )
+      .leftJoin(
+        rolePermissions,
+        eq(rolePermissions.roleCode, roleAssignments.roleCode),
+      )
+      .where(
+        and(
+          eq(memberships.userId, userId),
+          eq(memberships.scopeType, "location"),
+          eq(memberships.status, "active"),
+        ),
+      )
+      .orderBy(asc(organizations.name), asc(locations.name)),
+    db
+      .select({
+        organizationId: organizations.id,
+        organizationSlug: organizations.slug,
+        organizationName: organizations.name,
+        locationId: locations.id,
+        locationSlug: locations.slug,
+        locationName: locations.name,
+        locationTimezone: locations.timezone,
+        membershipId: memberships.id,
+        profileId: tenantAccessProfiles.id,
+        permissionCode: tenantAccessProfilePermissions.permissionCode,
+      })
+      .from(memberships)
+      .innerJoin(
+        organizations,
+        and(
+          eq(organizations.id, memberships.organizationId),
+          eq(organizations.status, "active"),
+        ),
+      )
+      .innerJoin(
+        locations,
+        and(
+          eq(locations.id, memberships.locationId),
+          eq(locations.organizationId, organizations.id),
+          eq(locations.status, "active"),
+        ),
+      )
+      .innerJoin(
+        membershipAccessProfiles,
+        and(
+          eq(membershipAccessProfiles.membershipId, memberships.id),
+          eq(membershipAccessProfiles.status, "active"),
+        ),
+      )
+      .innerJoin(
+        tenantAccessProfiles,
+        and(
+          eq(tenantAccessProfiles.id, membershipAccessProfiles.profileId),
+          eq(
+            tenantAccessProfiles.organizationId,
+            membershipAccessProfiles.organizationId,
+          ),
+        ),
+      )
+      .leftJoin(
+        tenantAccessProfilePermissions,
+        and(
+          eq(
+            tenantAccessProfilePermissions.profileId,
+            tenantAccessProfiles.id,
+          ),
+          eq(
+            tenantAccessProfilePermissions.organizationId,
+            tenantAccessProfiles.organizationId,
+          ),
+        ),
+      )
+      .where(
+        and(
+          eq(memberships.userId, userId),
+          eq(memberships.scopeType, "location"),
+          eq(memberships.status, "active"),
+        ),
+      )
+      .orderBy(asc(organizations.name), asc(locations.name)),
+  ]);
 
   const locationMap = new Map<
     string,
     {
       base: Omit<AuthorizedLocationContext, "roles" | "permissions">;
       roles: Set<RoleCode>;
+      hasCustomProfile: boolean;
       permissions: Set<PermissionCode>;
     }
   >();
@@ -144,6 +217,7 @@ export async function listAuthorizedContextsForUser(
           href: `/app/o/${row.organizationSlug}/u/${row.locationSlug}`,
         },
         roles: new Set<RoleCode>(),
+        hasCustomProfile: false,
         permissions: new Set<PermissionCode>(),
       };
       locationMap.set(row.membershipId, entry);
@@ -161,10 +235,41 @@ export async function listAuthorizedContextsForUser(
     }
   }
 
+  for (const row of customLocationRows) {
+    let entry = locationMap.get(row.membershipId);
+    if (!entry) {
+      entry = {
+        base: {
+          organizationId: row.organizationId,
+          organizationSlug: row.organizationSlug,
+          organizationName: row.organizationName,
+          locationId: row.locationId,
+          locationSlug: row.locationSlug,
+          locationName: row.locationName,
+          locationTimezone: row.locationTimezone,
+          membershipId: row.membershipId,
+          href: `/app/o/${row.organizationSlug}/u/${row.locationSlug}`,
+        },
+        roles: new Set<RoleCode>(),
+        hasCustomProfile: false,
+        permissions: new Set<PermissionCode>(),
+      };
+      locationMap.set(row.membershipId, entry);
+    }
+    entry.hasCustomProfile = true;
+    if (
+      row.permissionCode &&
+      isPermissionCode(row.permissionCode) &&
+      LOCATION_SCOPE_PERMISSIONS.has(row.permissionCode)
+    ) {
+      entry.permissions.add(row.permissionCode);
+    }
+  }
+
   const authorizedLocations: AuthorizedLocationContext[] = [];
   for (const entry of locationMap.values()) {
     if (
-      entry.roles.size > 0 &&
+      (entry.roles.size > 0 || entry.hasCustomProfile) &&
       entry.permissions.has("operations:view")
     ) {
       authorizedLocations.push({

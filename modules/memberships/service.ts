@@ -3,9 +3,11 @@ import { and, asc, eq } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   locations,
+  membershipAccessProfiles,
   memberships,
   roleAssignments,
   session as sessionTable,
+  tenantAccessProfiles,
   user as userTable,
 } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
@@ -27,6 +29,13 @@ import {
 } from "@/modules/authorization/service";
 import { revokeMembershipInputSchema } from "./schemas";
 
+export type LocationMembershipCustomProfileDTO = {
+  assignmentId: string;
+  profileId: string;
+  profileName: string;
+  profileStatus: "active" | "inactive";
+};
+
 export type LocationMembershipDTO = {
   membershipId: string;
   userId: string;
@@ -35,6 +44,7 @@ export type LocationMembershipDTO = {
   accountStatus: "active" | "suspended" | "revoked";
   membershipStatus: "active" | "pending" | "revoked";
   roles: Array<{ code: RoleCode; name: string }>;
+  customProfiles: LocationMembershipCustomProfileDTO[];
   canRevoke: boolean;
   createdAt: string;
   revokedAt: string | null;
@@ -74,33 +84,76 @@ export async function listLocationMemberships(params: {
   });
 
   const db = getDb();
-  const rows = await db
-    .select({
-      membershipId: memberships.id,
-      membershipStatus: memberships.status,
-      createdAt: memberships.createdAt,
-      revokedAt: memberships.revokedAt,
-      userId: userTable.id,
-      userName: userTable.name,
-      userEmail: userTable.email,
-      accountStatus: userTable.accountStatus,
-      roleCode: roleAssignments.roleCode,
-      assignmentStatus: roleAssignments.status,
-    })
-    .from(memberships)
-    .innerJoin(userTable, eq(userTable.id, memberships.userId))
-    .leftJoin(
-      roleAssignments,
-      eq(roleAssignments.membershipId, memberships.id),
-    )
-    .where(
-      and(
-        eq(memberships.organizationId, scope.organizationId),
-        eq(memberships.locationId, scope.locationId),
-        eq(memberships.scopeType, "location"),
+  const [rows, customProfileRows] = await Promise.all([
+    db
+      .select({
+        membershipId: memberships.id,
+        membershipStatus: memberships.status,
+        createdAt: memberships.createdAt,
+        revokedAt: memberships.revokedAt,
+        userId: userTable.id,
+        userName: userTable.name,
+        userEmail: userTable.email,
+        accountStatus: userTable.accountStatus,
+        roleCode: roleAssignments.roleCode,
+        assignmentStatus: roleAssignments.status,
+      })
+      .from(memberships)
+      .innerJoin(userTable, eq(userTable.id, memberships.userId))
+      .leftJoin(
+        roleAssignments,
+        eq(roleAssignments.membershipId, memberships.id),
+      )
+      .where(
+        and(
+          eq(memberships.organizationId, scope.organizationId),
+          eq(memberships.locationId, scope.locationId),
+          eq(memberships.scopeType, "location"),
+        ),
+      )
+      .orderBy(asc(userTable.name)),
+    db
+      .select({
+        assignmentId: membershipAccessProfiles.id,
+        membershipId: membershipAccessProfiles.membershipId,
+        profileId: tenantAccessProfiles.id,
+        profileName: tenantAccessProfiles.name,
+        profileStatus: tenantAccessProfiles.status,
+      })
+      .from(membershipAccessProfiles)
+      .innerJoin(
+        tenantAccessProfiles,
+        and(
+          eq(tenantAccessProfiles.id, membershipAccessProfiles.profileId),
+          eq(
+            tenantAccessProfiles.organizationId,
+            membershipAccessProfiles.organizationId,
+          ),
+        ),
+      )
+      .where(
+        and(
+          eq(membershipAccessProfiles.organizationId, scope.organizationId),
+          eq(membershipAccessProfiles.locationId, scope.locationId),
+          eq(membershipAccessProfiles.status, "active"),
+        ),
       ),
-    )
-    .orderBy(asc(userTable.name));
+  ]);
+
+  const customByMembership = new Map<
+    string,
+    LocationMembershipCustomProfileDTO[]
+  >();
+  for (const cp of customProfileRows) {
+    const list = customByMembership.get(cp.membershipId) ?? [];
+    list.push({
+      assignmentId: cp.assignmentId,
+      profileId: cp.profileId,
+      profileName: cp.profileName,
+      profileStatus: cp.profileStatus,
+    });
+    customByMembership.set(cp.membershipId, list);
+  }
 
   const grouped = new Map<
     string,
@@ -162,6 +215,7 @@ export async function listLocationMemberships(params: {
       accountStatus: item.accountStatus,
       membershipStatus: item.membershipStatus,
       roles: roleCodes.map((code) => ({ code, name: ROLE_LABELS[code] })),
+      customProfiles: customByMembership.get(item.membershipId) ?? [],
       canRevoke,
       createdAt: item.createdAt.toISOString(),
       revokedAt: item.revokedAt?.toISOString() ?? null,
@@ -281,6 +335,33 @@ export async function revokeLocationMembership(params: {
       );
     }
 
+    if (targetRoles.includes("proprietario")) {
+      const activeOwners = await tx
+        .select({ membershipId: memberships.id })
+        .from(memberships)
+        .innerJoin(
+          roleAssignments,
+          and(
+            eq(roleAssignments.membershipId, memberships.id),
+            eq(roleAssignments.roleCode, "proprietario"),
+            eq(roleAssignments.status, "active"),
+          ),
+        )
+        .where(
+          and(
+            eq(memberships.organizationId, scope.organizationId),
+            eq(memberships.locationId, scope.locationId),
+            eq(memberships.status, "active"),
+          ),
+        );
+      if (activeOwners.length <= 1) {
+        throw new DomainError(
+          "CONFLICT",
+          "Não é possível revogar o último proprietário ativo desta unidade.",
+        );
+      }
+    }
+
     const now = new Date();
     await tx
       .update(memberships)
@@ -301,6 +382,20 @@ export async function revokeLocationMembership(params: {
         and(
           eq(roleAssignments.membershipId, target.id),
           eq(roleAssignments.status, "active"),
+        ),
+      );
+
+    await tx
+      .update(membershipAccessProfiles)
+      .set({
+        status: "revoked",
+        revokedAt: now,
+        revokedByUserId: params.actor.userId,
+      })
+      .where(
+        and(
+          eq(membershipAccessProfiles.membershipId, target.id),
+          eq(membershipAccessProfiles.status, "active"),
         ),
       );
 

@@ -29,6 +29,13 @@
       "when": 1798660319184,
       "tag": "0003_cadastros_pessoas_clientes",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1798666172925,
+      "tag": "0004_equipe_profissionais_perfis_acesso",
+      "breakpoints": true
     }
   ]
 }

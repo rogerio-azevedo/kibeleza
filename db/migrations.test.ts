@@ -41,16 +41,22 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "customer_profiles",
         "invitations",
         "locations",
+        "membership_access_profiles",
         "memberships",
         "organizations",
         "permissions",
         "persons",
         "platform_admins",
+        "professional_profiles",
         "rate_limit",
         "role_assignments",
         "role_permissions",
         "roles",
         "session",
+        "staff_location_links",
+        "staff_members",
+        "tenant_access_profile_permissions",
+        "tenant_access_profiles",
         "user",
         "verification",
       ]);
@@ -134,12 +140,27 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         [orgB.rows[0]!.id],
       );
 
+      // Valida FK composta da Fatia 02B: staff_members e perfis de acesso não cruzam tenants
+      await expect(
+        pool.query(
+          `INSERT INTO staff_members (organization_id, person_id, job_title) VALUES ($1, $2, 'Teste');`,
+          [orgB.rows[0]!.id, personA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/staff_members_org_person_fk/);
+
       // Remove dados de teste para validar rollback limpo
       await pool.query(
-        "DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        "DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0003 -> 0002 -> 0001 -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0004 -> 0003 -> 0002 -> 0001 -> 0000)
+      const down0004 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0004_equipe_profissionais_perfis_acesso_down.sql",
+        ),
+        "utf8",
+      );
       const down0003 = await readFile(
         path.resolve(
           process.cwd(),
@@ -169,6 +190,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0004);
       await pool.query(down0003);
       await pool.query(down0002);
       await pool.query(down0001);

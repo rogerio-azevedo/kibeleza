@@ -229,6 +229,113 @@ export function canDelegateLocationRole(params: {
   return targetPerms.every((perm) => issuerPermSet.has(perm));
 }
 
+export const RESERVED_ROLE_SLUGS: ReadonlySet<string> = new Set([
+  ...ROLE_CODES,
+  "superadmin",
+  "admin",
+  "administrador",
+  "plataforma",
+]);
+
+export type PermissionCatalogGroup = {
+  id: string;
+  label: string;
+  description: string;
+  permissions: Array<{
+    code: PermissionCode;
+    label: string;
+    description: string;
+  }>;
+};
+
+/**
+ * Permissões operacionais atualmente implementadas e delegáveis em perfis
+ * personalizáveis de unidade.
+ * - Exclui explicitamente administração organizacional (`org:*`, `locations:*`),
+ *   delegação de acessos (`memberships:manage`, `invitations:manage`),
+ *   remuneração (`compensation:view`) e módulos ainda não habilitados.
+ */
+export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[] =
+  [
+    {
+      id: "clientes",
+      label: "Clientes",
+      description: "Consulta e manutenção da base de clientes do salão.",
+      permissions: [
+        {
+          code: "clients:view",
+          label: "Visualizar clientes",
+          description: "Permite buscar e abrir fichas de clientes do salão.",
+        },
+        {
+          code: "clients:manage",
+          label: "Cadastrar e editar clientes",
+          description:
+            "Permite cadastrar, editar, inativar/reativar e registrar consentimentos.",
+        },
+      ],
+    },
+    {
+      id: "equipe",
+      label: "Equipe e profissionais",
+      description:
+        "Consulta e gestão cadastral de colaboradores e profissionais (sem remuneração).",
+      permissions: [
+        {
+          code: "team:view",
+          label: "Visualizar equipe e profissionais",
+          description:
+            "Permite consultar a equipe vinculada e profissionais habilitados.",
+        },
+        {
+          code: "team:manage",
+          label: "Gerenciar equipe e profissionais",
+          description:
+            "Permite cadastrar, editar, vincular unidades e inativar colaboradores/profissionais.",
+        },
+      ],
+    },
+    {
+      id: "acessos_leitura",
+      label: "Consulta de acessos e auditoria",
+      description:
+        "Permissões somente leitura; nunca concede criação ou revogação de contas/convites.",
+      permissions: [
+        {
+          code: "memberships:view",
+          label: "Visualizar vínculos da unidade",
+          description:
+            "Permite ver quem possui acesso ativo na unidade (somente leitura).",
+        },
+        {
+          code: "invitations:view",
+          label: "Visualizar convites da unidade",
+          description:
+            "Permite consultar convites emitidos (sem emitir ou revogar).",
+        },
+        {
+          code: "audit:view",
+          label: "Visualizar auditoria operacional",
+          description:
+            "Permite consultar eventos recentes registrados no salão.",
+        },
+      ],
+    },
+  ];
+
+export const ALLOWED_CUSTOM_PROFILE_PERMISSIONS: ReadonlySet<PermissionCode> =
+  new Set<PermissionCode>([
+    "operations:view",
+    "profile:view_own",
+    ...CUSTOM_PROFILE_PERMISSION_GROUPS.flatMap((group) =>
+      group.permissions.map((perm) => perm.code),
+    ),
+  ]);
+
+export function isReservedRoleSlug(slug: string): boolean {
+  return RESERVED_ROLE_SLUGS.has(slug.trim().toLowerCase());
+}
+
 export function canRevokeTargetRoles(params: {
   actorRoles: readonly RoleCode[];
   actorPermissions: readonly PermissionCode[];

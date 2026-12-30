@@ -4,10 +4,14 @@ import {
   CheckCircle2,
   Clock,
   MailPlus,
+  Plus,
+  ShieldCheck,
   ShieldOff,
   UserX,
+  X,
   XCircle,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
@@ -17,6 +21,10 @@ import {
   revokeMembershipAction,
   type CreateInvitationActionState,
 } from "@/app/actions/access";
+import {
+  assignAccessProfileAction,
+  revokeAccessProfileAction,
+} from "@/app/actions/access-profiles";
 import {
   InviteShareButtons,
   PendingInviteQuickShare,
@@ -62,6 +70,7 @@ const invitationStatusMeta: Record<
 };
 
 export function UnitAccessManager({
+  actorUserId,
   organizationName,
   organizationSlug,
   locationSlug,
@@ -69,10 +78,13 @@ export function UnitAccessManager({
   locationTimezone,
   memberships,
   invitations,
+  activeCustomProfiles = [],
+  canManageAccessProfiles = false,
   canManageMemberships,
   canManageInvitations,
   delegableRoles,
 }: {
+  actorUserId: string;
   organizationName: string;
   organizationSlug: string;
   locationSlug: string;
@@ -80,6 +92,8 @@ export function UnitAccessManager({
   locationTimezone: string;
   memberships: LocationMembershipDTO[];
   invitations: InvitationDTO[];
+  activeCustomProfiles?: Array<{ id: string; name: string }>;
+  canManageAccessProfiles?: boolean;
   canManageMemberships: boolean;
   canManageInvitations: boolean;
   delegableRoles: RoleCode[];
@@ -106,7 +120,59 @@ export function UnitAccessManager({
   const [inviteToRevoke, setInviteToRevoke] = useState<InvitationDTO | null>(
     null,
   );
+  const [selectedProfileByMember, setSelectedProfileByMember] = useState<
+    Record<string, string>
+  >({});
   const [isMutating, startTransition] = useTransition();
+
+  function handleAssignProfile(membershipId: string) {
+    const profileId = selectedProfileByMember[membershipId];
+    if (!profileId) return;
+    startTransition(async () => {
+      const res = await assignAccessProfileAction({
+        organizationSlug,
+        locationSlug,
+        membershipId,
+        profileId,
+      });
+      if (res.ok) {
+        setSelectedProfileByMember((prev) => ({ ...prev, [membershipId]: "" }));
+        setFeedback({
+          kind: "success",
+          text: "Perfil de acesso atribuído ao vínculo na unidade.",
+        });
+        router.refresh();
+      } else {
+        setFeedback({
+          kind: "error",
+          text: res.error ?? "Não foi possível atribuir o perfil.",
+        });
+      }
+    });
+  }
+
+  function handleRevokeProfile(membershipId: string, profileId: string) {
+    startTransition(async () => {
+      const res = await revokeAccessProfileAction({
+        organizationSlug,
+        locationSlug,
+        membershipId,
+        profileId,
+      });
+      if (res.ok) {
+        setFeedback({
+          kind: "success",
+          text: "Perfil de acesso revogado com efeito imediato.",
+        });
+        router.refresh();
+      } else {
+        setFeedback({
+          kind: "error",
+          text: res.error ?? "Não foi possível revogar o perfil.",
+        });
+      }
+    });
+  }
 
   const boundCreateInvite = createInvitationAction.bind(
     null,
@@ -180,18 +246,30 @@ export function UnitAccessManager({
           </p>
         </div>
 
-        {canManageInvitations && delegableRoles.length > 0 ? (
-          <Button
-            variant="primary"
-            onClick={() => {
-              setFeedback(null);
-              setInviteSheetOpen(true);
-            }}
-          >
-            <MailPlus className="h-4 w-4" aria-hidden="true" />
-            Novo convite
-          </Button>
-        ) : null}
+        <div className="flex flex-wrap items-center gap-2">
+          {canManageAccessProfiles ? (
+            <Link
+              href={`/app/o/${organizationSlug}/perfis-acesso`}
+              className="inline-flex min-h-11 items-center gap-2 rounded-[10px] border border-border bg-card px-3.5 text-sm font-medium text-foreground hover:bg-muted"
+            >
+              <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+              Perfis do salão
+            </Link>
+          ) : null}
+
+          {canManageInvitations && delegableRoles.length > 0 ? (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setFeedback(null);
+                setInviteSheetOpen(true);
+              }}
+            >
+              <MailPlus className="h-4 w-4" aria-hidden="true" />
+              Novo convite
+            </Button>
+          ) : null}
+        </div>
       </div>
 
       {feedback ? (
@@ -246,6 +324,42 @@ export function UnitAccessManager({
                           {r.name}
                         </Badge>
                       ))}
+                      {member.customProfiles.map((cp) => (
+                        <Badge
+                          key={cp.assignmentId}
+                          variant={
+                            cp.profileStatus === "active"
+                              ? "secondary"
+                              : "warning"
+                          }
+                          className="gap-1"
+                        >
+                          <ShieldCheck className="h-3 w-3" aria-hidden="true" />
+                          <span>
+                            {cp.profileName}
+                            {cp.profileStatus === "inactive"
+                              ? " (desativado)"
+                              : ""}
+                          </span>
+                          {canManageAccessProfiles &&
+                          member.membershipStatus === "active" ? (
+                            <button
+                              type="button"
+                              aria-label={`Remover perfil ${cp.profileName} de ${member.userName}`}
+                              disabled={isMutating}
+                              onClick={() =>
+                                handleRevokeProfile(
+                                  member.membershipId,
+                                  cp.profileId,
+                                )
+                              }
+                              className="ml-0.5 rounded-full p-0.5 hover:bg-foreground/10 cursor-pointer"
+                            >
+                              <X className="h-3 w-3" aria-hidden="true" />
+                            </button>
+                          ) : null}
+                        </Badge>
+                      ))}
                     </div>
                     <p className="text-xs text-muted-foreground break-all">
                       {member.userEmail}
@@ -257,6 +371,56 @@ export function UnitAccessManager({
                         ? ` · Revogado em ${formatDateTimePtBr(member.revokedAt, locationTimezone)}`
                         : ""}
                     </p>
+                    {canManageAccessProfiles &&
+                    member.membershipStatus === "active" &&
+                    member.userId !== actorUserId &&
+                    !member.roles.some((r) => r.code === "proprietario") &&
+                    activeCustomProfiles.length > 0 ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        <select
+                          aria-label={`Atribuir perfil personalizado para ${member.userName}`}
+                          value={
+                            selectedProfileByMember[member.membershipId] ?? ""
+                          }
+                          onChange={(e) =>
+                            setSelectedProfileByMember((prev) => ({
+                              ...prev,
+                              [member.membershipId]: e.target.value,
+                            }))
+                          }
+                          disabled={isMutating}
+                          className="min-h-9 rounded-[8px] border border-input bg-card px-2.5 py-1 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <option value="">Adicionar perfil personalizado...</option>
+                          {activeCustomProfiles
+                            .filter(
+                              (p) =>
+                                !member.customProfiles.some(
+                                  (cp) => cp.profileId === p.id,
+                                ),
+                            )
+                            .map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                        </select>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={
+                            isMutating ||
+                            !selectedProfileByMember[member.membershipId]
+                          }
+                          onClick={() =>
+                            handleAssignProfile(member.membershipId)
+                          }
+                        >
+                          <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                          Atribuir
+                        </Button>
+                      </div>
+                    ) : null}
                   </div>
 
                   {canManageMemberships && member.canRevoke ? (

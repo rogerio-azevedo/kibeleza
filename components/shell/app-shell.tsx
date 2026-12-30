@@ -3,6 +3,7 @@
 import {
   ArrowLeftRight,
   Building2,
+  CalendarDays,
   ChevronDown,
   ContactRound,
   Home,
@@ -11,7 +12,10 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Scissors,
   Shield,
+  ShieldCheck,
+  UserCog,
   Users,
 } from "lucide-react";
 import Link from "next/link";
@@ -43,7 +47,17 @@ export type ShellNavItem = {
   href: string;
   label: string;
   group: "operacao" | "organizacao" | "conta";
-  icon: "home" | "customers" | "users" | "building" | "shield" | "contexts";
+  icon:
+    | "home"
+    | "schedule"
+    | "customers"
+    | "team"
+    | "services"
+    | "users"
+    | "profiles"
+    | "building"
+    | "shield"
+    | "contexts";
   matchPrefix?: boolean;
 };
 
@@ -58,8 +72,12 @@ export type AppShellActiveContext = {
 
 const iconMap = {
   home: Home,
+  schedule: CalendarDays,
   customers: ContactRound,
+  team: UserCog,
+  services: Scissors,
   users: Users,
+  profiles: ShieldCheck,
   building: Building2,
   shield: Shield,
   contexts: ArrowLeftRight,

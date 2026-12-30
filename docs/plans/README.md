@@ -19,8 +19,10 @@ Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../
 | 1 | [Fundação: autenticação e contexto](01-fundacao-autenticacao-contextos.md) | 0 (pode começar em paralelo no domínio) | sessão, fluxo de convite, organização/unidade, vínculos e autorização |
 | 1B | [Administração da plataforma e provisionamento](01b-superadmin-provisionamento-saloes.md) | 1 | superadmin cria salões e convida proprietários, gestão delegada por tenant |
 | 2 | [Cadastros de pessoas](02-cadastros-pessoas.md) | 1 | equipe, profissionais, clientes e vínculo contextual |
-| 3 | [Serviços e disponibilidade](03-servicos-disponibilidade.md) | 2 | serviço, habilitação por profissional, agenda de trabalho e exceções |
-| 4 | [Migração assistida](04-migracao-legado.md) | 2 e 3 estáveis | importação controlada, preview e auditoria |
+| 2B | [Equipe, profissionais e perfis de acesso](02b-equipe-perfis-acesso.md) | 2A | cadastro operacional e perfis personalizáveis por salão |
+| 3 | [Serviços e disponibilidade](03-servicos-disponibilidade.md) | 2B | serviço, habilitação por profissional, agenda de trabalho e exceções |
+| 3B | [Agendamento e primeiro checkpoint operacional](03b-agendamento-checkpoint-operacional.md) | 2B e 3 | agenda funcional, seed fictício e recepcionista de teste em desenvolvimento |
+| 4 | [Migração assistida](04-migracao-legado.md) | 2, 3 e 3B estáveis | importação controlada, preview e auditoria |
 
 Cada plano deve ser implementado em fatias revisáveis, testes unitários e de integração, PostgreSQL descartável, lint, typecheck, build e teste real desktop/mobile. Marcar concluído só após homologação da entrada real. Nada de publicar, migrar banco real, exportar planilhas pessoais ou criar contas reais sem autorização específica. Um aceite de plano não é aceite de produção.
 

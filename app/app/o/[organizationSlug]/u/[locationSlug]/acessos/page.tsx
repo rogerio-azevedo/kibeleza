@@ -4,6 +4,7 @@ import { Suspense } from "react";
 import { UnitAccessManager } from "@/components/access/unit-access-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
+import { listActiveCustomProfilesForOwner } from "@/modules/access-profiles/service";
 import { getServerSession } from "@/modules/auth/session";
 import { getDelegableLocationRoles } from "@/modules/authorization/permissions";
 import { checkLocationAccess } from "@/modules/authorization/service";
@@ -56,12 +57,20 @@ async function UnitAccessContent({
     );
   }
 
-  const [memberships, invitations] = await Promise.all([
+  const canManageAccessProfiles =
+    scope.canViewOrganization && scope.roles.includes("proprietario");
+
+  const [memberships, invitations, activeCustomProfiles] = await Promise.all([
     canViewMemberships
       ? listLocationMemberships({ actor, organizationSlug, locationSlug })
       : Promise.resolve([]),
     canViewInvitations
       ? listLocationInvitations({ actor, organizationSlug, locationSlug })
+      : Promise.resolve([]),
+    canManageAccessProfiles
+      ? listActiveCustomProfilesForOwner({
+          organizationId: scope.organizationId,
+        })
       : Promise.resolve([]),
   ]);
 
@@ -72,6 +81,7 @@ async function UnitAccessContent({
 
   return (
     <UnitAccessManager
+      actorUserId={actor.userId}
       organizationName={scope.organizationName}
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
@@ -79,6 +89,11 @@ async function UnitAccessContent({
       locationTimezone={scope.locationTimezone}
       memberships={memberships}
       invitations={invitations}
+      activeCustomProfiles={activeCustomProfiles.map((p) => ({
+        id: p.id,
+        name: p.name,
+      }))}
+      canManageAccessProfiles={canManageAccessProfiles}
       canManageMemberships={scope.permissions.includes("memberships:manage")}
       canManageInvitations={scope.permissions.includes("invitations:manage")}
       delegableRoles={delegableRoles}

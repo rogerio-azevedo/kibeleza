@@ -1,0 +1,727 @@
+import crypto from "node:crypto";
+import { hashPassword } from "better-auth/crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  GET as listAccessProfilesRoute,
+  POST as createAccessProfileRoute,
+} from "@/app/api/organizations/[organizationSlug]/access-profiles/route";
+import { POST as setAccessProfileStatusRoute } from "@/app/api/organizations/[organizationSlug]/access-profiles/[profileId]/status/route";
+import {
+  GET as listCustomersRoute,
+  POST as createCustomerRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/customers/route";
+import {
+  DELETE as revokeProfileFromMembershipRoute,
+  POST as assignProfileToMembershipRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/memberships/[membershipId]/profiles/route";
+import { POST as revokeMembershipRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/memberships/[membershipId]/revoke/route";
+import {
+  GET as listTeamRoute,
+  POST as createTeamRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/team/route";
+import {
+  GET as getTeamDetailRoute,
+  PATCH as updateTeamRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/team/[staffId]/route";
+import { POST as setTeamStatusRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/team/[staffId]/status/route";
+import { closeDb, getDb } from "@/db";
+import {
+  account as accountTable,
+  locations,
+  membershipAccessProfiles,
+  memberships,
+  organizations,
+  persons,
+  platformAdmins,
+  roleAssignments,
+  user as userTable,
+} from "@/db/schema";
+import { signInWithEmailPassword } from "@/modules/auth/service";
+import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
+import {
+  extractCookieHeaderFromSetCookie,
+  resetAndMigrateTestDatabase,
+  truncateOperationalTables,
+} from "@/tests/helpers/test-db";
+
+function jsonReq(
+  url: string,
+  method: "GET" | "POST" | "PATCH" | "DELETE",
+  cookie?: string,
+  body?: unknown,
+) {
+  const headers = new Headers();
+  if (cookie) headers.set("cookie", cookie);
+  if (body !== undefined) headers.set("content-type", "application/json");
+  return new Request(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+describe("Fatia 02B — Equipe, Profissionais sem login e Perfis de Acesso Personalizáveis", () => {
+  let orgA: { id: string; slug: string };
+  let orgB: { id: string; slug: string };
+  let locA1: { id: string; slug: string };
+  let locA2: { id: string; slug: string };
+  let locB1: { id: string; slug: string };
+  let ownerACookie: string;
+  let ownerALocA1MembershipId: string;
+  let gestorA1Cookie: string;
+  let profA2Cookie: string;
+  let profA2MembershipId: string;
+  let ownerBCookie: string;
+  let superadminCookie: string;
+
+  beforeAll(async () => {
+    await resetAndMigrateTestDatabase();
+  });
+
+  beforeEach(async () => {
+    await truncateOperationalTables();
+    const db = getDb();
+    const password = "FixturePassword#2026";
+    const passwordHash = await hashPassword(password);
+    const now = new Date();
+
+    const [a] = await db
+      .insert(organizations)
+      .values({ name: "Salão Aurora", slug: "salao-aurora", status: "active" })
+      .returning();
+    const [b] = await db
+      .insert(organizations)
+      .values({ name: "Studio Brisa", slug: "studio-brisa", status: "active" })
+      .returning();
+    orgA = { id: a!.id, slug: a!.slug };
+    orgB = { id: b!.id, slug: b!.slug };
+
+    const [la1] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgA.id,
+        name: "Unidade Centro",
+        slug: "centro",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    const [la2] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgA.id,
+        name: "Unidade Jardins",
+        slug: "jardins",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    const [lb1] = await db
+      .insert(locations)
+      .values({
+        organizationId: orgB.id,
+        name: "Unidade Norte",
+        slug: "norte",
+        timezone: "America/Cuiaba",
+        status: "active",
+      })
+      .returning();
+    locA1 = { id: la1!.id, slug: la1!.slug };
+    locA2 = { id: la2!.id, slug: la2!.slug };
+    locB1 = { id: lb1!.id, slug: lb1!.slug };
+
+    const createUser = async (name: string, email: string) => {
+      const id = crypto.randomUUID();
+      await db.insert(userTable).values({
+        id,
+        name,
+        email,
+        emailVerified: true,
+        accountStatus: "active",
+        createdAt: now,
+        updatedAt: now,
+      });
+      await db.insert(accountTable).values({
+        id: crypto.randomUUID(),
+        accountId: id,
+        providerId: "credential",
+        userId: id,
+        password: passwordHash,
+        createdAt: now,
+        updatedAt: now,
+      });
+      const signed = await signInWithEmailPassword(
+        { email, password },
+        new Headers({ "x-forwarded-for": "127.0.0.1" }),
+      );
+      return {
+        id,
+        cookie: extractCookieHeaderFromSetCookie(signed.responseHeaders),
+      };
+    };
+
+    const grant = async (
+      userId: string,
+      organizationId: string,
+      locationId: string | null,
+      roleCode: "proprietario" | "gestor" | "recepcionista" | "profissional",
+    ) => {
+      const [m] = await db
+        .insert(memberships)
+        .values({
+          userId,
+          organizationId,
+          locationId,
+          scopeType: locationId ? "location" : "organization",
+          status: "active",
+        })
+        .returning();
+      await db.insert(roleAssignments).values({
+        organizationId,
+        locationId,
+        membershipId: m!.id,
+        roleCode,
+        status: "active",
+      });
+      return m!.id;
+    };
+
+    const ownerA = await createUser("Clara Owner", "owner.a@exemplo.local");
+    ownerACookie = ownerA.cookie;
+    await grant(ownerA.id, orgA.id, null, "proprietario");
+    ownerALocA1MembershipId = await grant(
+      ownerA.id,
+      orgA.id,
+      locA1.id,
+      "proprietario",
+    );
+    await grant(ownerA.id, orgA.id, locA2.id, "proprietario");
+
+    const gestorA1 = await createUser("Rafael Gestor", "gestor.a1@exemplo.local");
+    gestorA1Cookie = gestorA1.cookie;
+    await grant(gestorA1.id, orgA.id, locA1.id, "gestor");
+
+    const profA2 = await createUser("Lúcia Prof", "prof.a2@exemplo.local");
+    profA2Cookie = profA2.cookie;
+    profA2MembershipId = await grant(
+      profA2.id,
+      orgA.id,
+      locA2.id,
+      "profissional",
+    );
+
+    const ownerB = await createUser("Carlos Owner B", "owner.b@exemplo.local");
+    ownerBCookie = ownerB.cookie;
+    await grant(ownerB.id, orgB.id, null, "proprietario");
+    await grant(ownerB.id, orgB.id, locB1.id, "proprietario");
+
+    const superadmin = await createUser("Super Admin", "super@exemplo.local");
+    superadminCookie = superadmin.cookie;
+    await db.insert(platformAdmins).values({
+      userId: superadmin.id,
+      role: "superadmin",
+      status: "active",
+      grantedBy: "test",
+    });
+  });
+
+  afterAll(async () => {
+    await closeDb();
+  });
+
+  it("reutiliza Person sem duplicar, permite profissional sem login na agenda e separa recepcionista sem perfil profissional", async () => {
+    // 1) Cria cliente primeiro
+    const custRes = await createCustomerRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/centro/customers",
+        "POST",
+        ownerACookie,
+        {
+          fullName: "Camila Souza",
+          phone: "(65) 99811-2233",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(custRes.status).toBe(201);
+    const { customer } = await custRes.json();
+
+    // 2) Promove a MESMA pessoa para equipe + profissional sem login (sem duplicar persons!)
+    const profFromPersonRes = await createTeamRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/centro/team",
+        "POST",
+        ownerACookie,
+        {
+          existingPersonId: customer.personId,
+          jobTitle: "Cabeleireira",
+          locationIds: [locA1.id],
+          isProfessional: true,
+          displayName: "Camila S.",
+          specialty: "Escova e corte",
+          colorToken: "terracotta",
+          acceptsBookings: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(profFromPersonRes.status).toBe(201);
+    const profStaff = await profFromPersonRes.json();
+    expect(profStaff.personId).toBe(customer.personId);
+    expect(profStaff.isAlsoCustomer).toBe(true);
+    expect(profStaff.hasLinkedUserAccount).toBe(false);
+    expect(profStaff.professional?.displayName).toBe("Camila S.");
+
+    // Confirma que há somente 1 registro em `persons` para Camila
+    const db = getDb();
+    const personRows = await db
+      .select({ id: persons.id })
+      .from(persons)
+      .where(eq(persons.organizationId, orgA.id));
+    expect(personRows).toHaveLength(1);
+
+    // 3) Cria recepcionista SEM perfil profissional (não entra na agenda)
+    const recepStaffRes = await createTeamRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/centro/team",
+        "POST",
+        ownerACookie,
+        {
+          fullName: "Beatriz Balcão",
+          phone: "(65) 99822-3344",
+          jobTitle: "Recepcionista",
+          locationIds: [locA1.id],
+          isProfessional: false,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(recepStaffRes.status).toBe(201);
+
+    // 4) Profissionais elegíveis na Unidade Centro: apenas Camila (sem login!), nunca Beatriz
+    const eligibleA1 = await listEligibleProfessionalsForLocation({
+      organizationId: orgA.id,
+      locationId: locA1.id,
+    });
+    expect(eligibleA1).toHaveLength(1);
+    expect(eligibleA1[0]!.displayName).toBe("Camila S.");
+    expect(eligibleA1[0]!.userId).toBeNull();
+
+    // Unidade Jardins (sem vínculo ainda) tem 0 profissionais elegíveis
+    const eligibleA2 = await listEligibleProfessionalsForLocation({
+      organizationId: orgA.id,
+      locationId: locA2.id,
+    });
+    expect(eligibleA2).toHaveLength(0);
+
+    // 5) Inativação retira da agenda sem apagar ficha; reativação devolve
+    const inactivateRes = await setTeamStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/centro/team/${profStaff.id}/status`,
+        "POST",
+        ownerACookie,
+        { expectedVersion: 1, status: "inactive" },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          staffId: profStaff.id,
+        }),
+      },
+    );
+    expect(inactivateRes.status).toBe(200);
+    expect(
+      await listEligibleProfessionalsForLocation({
+        organizationId: orgA.id,
+        locationId: locA1.id,
+      }),
+    ).toHaveLength(0);
+
+    // 6) Isolamento cross-tenant: Org B não acessa nem altera equipe da Org A
+    const crossTenantGet = await getTeamDetailRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/studio-brisa/locations/norte/team/${profStaff.id}`,
+        "GET",
+        ownerBCookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgB.slug,
+          locationSlug: locB1.slug,
+          staffId: profStaff.id,
+        }),
+      },
+    );
+    expect(crossTenantGet.status).toBe(404);
+
+    // Gestor/Owner tentando vincular unidade de OUTRO tenant é rejeitado
+    const badUnitUpdate = await updateTeamRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/centro/team/${profStaff.id}`,
+        "PATCH",
+        ownerACookie,
+        {
+          expectedVersion: 2,
+          fullName: "Camila Souza",
+          phone: "(65) 99811-2233",
+          locationIds: [locB1.id],
+          isProfessional: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          staffId: profStaff.id,
+        }),
+      },
+    );
+    expect(badUnitUpdate.status).toBe(400);
+  });
+
+  it("gerencia perfis personalizáveis no servidor com menor privilégio, revogação imediata e proteção contra escalada/cross-tenant", async () => {
+    // 1) Bloqueia criação por gestor, profissional e superadmin sem vínculo
+    for (const deniedCookie of [gestorA1Cookie, profA2Cookie, superadminCookie]) {
+      const denied = await createAccessProfileRoute(
+        jsonReq(
+          "http://localhost:3000/api/organizations/salao-aurora/access-profiles",
+          "POST",
+          deniedCookie,
+          {
+            name: "Perfil Indevido",
+            description: "Não deve passar",
+            permissions: ["clients:view"],
+          },
+        ),
+        { params: Promise.resolve({ organizationSlug: orgA.slug }) },
+      );
+      expect(denied.status).toBe(403);
+    }
+
+    // 2) Bloqueia nome reservado e permissão proibida (remuneração / org:manage / futuro não habilitado)
+    const reservedNameRes = await createAccessProfileRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/access-profiles",
+        "POST",
+        ownerACookie,
+        {
+          name: "Proprietário",
+          description: "Tentativa de nome reservado",
+          permissions: ["clients:view"],
+        },
+      ),
+      { params: Promise.resolve({ organizationSlug: orgA.slug }) },
+    );
+    expect(reservedNameRes.status).toBe(400);
+
+    const forbiddenPermRes = await createAccessProfileRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/access-profiles",
+        "POST",
+        ownerACookie,
+        {
+          name: "Financeiro Indireto",
+          description: "Tentativa de escalar para remuneração",
+          permissions: ["clients:view", "compensation:view"],
+        },
+      ),
+      { params: Promise.resolve({ organizationSlug: orgA.slug }) },
+    );
+    expect(forbiddenPermRes.status).toBe(400);
+
+    // 3) Proprietário cria perfil mínimo: somente `clients:view`
+    const createdProfileRes = await createAccessProfileRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/access-profiles",
+        "POST",
+        ownerACookie,
+        {
+          name: "Consulta de Clientes",
+          description: "Permite somente visualizar fichas de clientes na unidade.",
+          permissions: ["clients:view"],
+        },
+      ),
+      { params: Promise.resolve({ organizationSlug: orgA.slug }) },
+    );
+    expect(createdProfileRes.status).toBe(201);
+    const customProfile = await createdProfileRes.json();
+
+    // Antes da atribuição: Profissional A2 é negada em GET /customers (403)
+    const beforeAssignRes = await listCustomersRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/jardins/customers",
+        "GET",
+        profA2Cookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(beforeAssignRes.status).toBe(403);
+
+    // Bloqueia autoatribuição pelo proprietário
+    const selfAssign = await assignProfileToMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/centro/memberships/${ownerALocA1MembershipId}/profiles`,
+        "POST",
+        ownerACookie,
+        { profileId: customProfile.id },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          membershipId: ownerALocA1MembershipId,
+        }),
+      },
+    );
+    expect(selfAssign.status).toBe(403);
+
+    // Bloqueia outro tenant de ver ou usar o perfil de Org A
+    const ownerBListA = await listAccessProfilesRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/access-profiles",
+        "GET",
+        ownerBCookie,
+      ),
+      { params: Promise.resolve({ organizationSlug: orgA.slug }) },
+    );
+    expect(ownerBListA.status).toBe(403);
+
+    // 4) Proprietário atribui perfil "Consulta de Clientes" à Profissional A2 na Unidade Jardins
+    const assignRes = await assignProfileToMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/jardins/memberships/${profA2MembershipId}/profiles`,
+        "POST",
+        ownerACookie,
+        { profileId: customProfile.id },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+          membershipId: profA2MembershipId,
+        }),
+      },
+    );
+    expect(assignRes.status).toBe(201);
+
+    // Agora Profissional A2 PODE consultar clientes em Jardins (200),
+    // mas CONTINUA NEGADA em POST /customers (403) e em Unidade Centro (403)!
+    const afterAssignGet = await listCustomersRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/jardins/customers",
+        "GET",
+        profA2Cookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(afterAssignGet.status).toBe(200);
+
+    const afterAssignCreate = await createCustomerRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/jardins/customers",
+        "POST",
+        profA2Cookie,
+        { fullName: "Bloqueado", phone: "(65) 99000-0000" },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(afterAssignCreate.status).toBe(403);
+
+    const otherUnitGet = await listCustomersRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/centro/customers",
+        "GET",
+        profA2Cookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(otherUnitGet.status).toBe(403);
+
+    // 5) Desativar perfil com revokeExistingAssignments=true revoga imediatamente e preserva histórico
+    const deactivateRes = await setAccessProfileStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/access-profiles/${customProfile.id}/status`,
+        "POST",
+        ownerACookie,
+        {
+          expectedVersion: 1,
+          status: "inactive",
+          revokeExistingAssignments: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          profileId: customProfile.id,
+        }),
+      },
+    );
+    expect(deactivateRes.status).toBe(200);
+    const deactivated = await deactivateRes.json();
+    expect(deactivated.revokedAssignmentsCount).toBe(1);
+
+    // Acesso revogado imediatamente na próxima requisição
+    const afterDeactivateGet = await listCustomersRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/jardins/customers",
+        "GET",
+        profA2Cookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(afterDeactivateGet.status).toBe(403);
+
+    // Nova atribuição de perfil desativado é bloqueada (409)
+    const reassignInactive = await assignProfileToMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/jardins/memberships/${profA2MembershipId}/profiles`,
+        "POST",
+        ownerACookie,
+        { profileId: customProfile.id },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+          membershipId: profA2MembershipId,
+        }),
+      },
+    );
+    expect(reassignInactive.status).toBe(409);
+
+    // Histórico preservado em membership_access_profiles com status='revoked'
+    const db = getDb();
+    const historyRows = await db
+      .select()
+      .from(membershipAccessProfiles)
+      .where(eq(membershipAccessProfiles.profileId, customProfile.id));
+    expect(historyRows).toHaveLength(1);
+    expect(historyRows[0]!.status).toBe("revoked");
+    expect(historyRows[0]!.revokedAt).not.toBeNull();
+
+    // Reativa, reatribui e testa revogação individual via DELETE
+    await setAccessProfileStatusRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/access-profiles/${customProfile.id}/status`,
+        "POST",
+        ownerACookie,
+        { expectedVersion: 2, status: "active" },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          profileId: customProfile.id,
+        }),
+      },
+    );
+    const reassignOk = await assignProfileToMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/jardins/memberships/${profA2MembershipId}/profiles`,
+        "POST",
+        ownerACookie,
+        { profileId: customProfile.id },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+          membershipId: profA2MembershipId,
+        }),
+      },
+    );
+    expect(reassignOk.status).toBe(201);
+
+    const revokeSingle = await revokeProfileFromMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/jardins/memberships/${profA2MembershipId}/profiles`,
+        "DELETE",
+        ownerACookie,
+        { profileId: customProfile.id },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+          membershipId: profA2MembershipId,
+        }),
+      },
+    );
+    expect(revokeSingle.status).toBe(200);
+
+    // 6) Proteção do último proprietário: não permite revogar o único proprietário
+    const revokeLastOwner = await revokeMembershipRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/salao-aurora/locations/centro/memberships/${ownerALocA1MembershipId}/revoke`,
+        "POST",
+        gestorA1Cookie,
+        { revokeSessions: false },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          membershipId: ownerALocA1MembershipId,
+        }),
+      },
+    );
+    expect([403, 409]).toContain(revokeLastOwner.status);
+
+    // Listagem de equipe para recepcionista/profissional sem team:view é 403
+    const profListTeam = await listTeamRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/salao-aurora/locations/jardins/team",
+        "GET",
+        profA2Cookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA2.slug,
+        }),
+      },
+    );
+    expect(profListTeam.status).toBe(403);
+  });
+});

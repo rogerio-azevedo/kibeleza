@@ -70,6 +70,20 @@ const auditActionLabels: Record<string, string> = {
   "customer.inactivated": "Cliente inativado",
   "customer.restored": "Cliente reativado",
   "customer.consent_recorded": "Consentimento de comunicação registrado",
+  "staff.created": "Membro da equipe cadastrado",
+  "staff.updated": "Cadastro da equipe atualizado",
+  "staff.inactivated": "Membro da equipe inativado",
+  "staff.restored": "Membro da equipe reativado",
+  "professional.enabled": "Perfil profissional habilitado",
+  "professional.updated": "Perfil profissional atualizado",
+  "professional.inactivated": "Perfil profissional inativado",
+  "professional.restored": "Perfil profissional reativado",
+  "access_profile.created": "Perfil de acesso criado",
+  "access_profile.updated": "Perfil de acesso atualizado",
+  "access_profile.deactivated": "Perfil de acesso desativado",
+  "access_profile.reactivated": "Perfil de acesso reativado",
+  "access_profile.assigned": "Perfil de acesso atribuído",
+  "access_profile.revoked": "Perfil de acesso revogado",
   "invitation.created": "Convite emitido",
   "invitation.accepted": "Convite aceito",
   "invitation.revoked": "Convite revogado",
@@ -83,6 +97,9 @@ const auditTargetTypeLabels: Record<string, string> = {
   location: "unidade",
   location_by_id: "unidade",
   customer: "cliente",
+  staff_member: "membro da equipe",
+  professional_profile: "profissional",
+  access_profile: "perfil de acesso",
   invitation: "convite",
   membership: "vínculo",
   session: "sessão",
@@ -130,6 +147,16 @@ async function OrganizationOverviewContent({
       group: "organizacao",
       icon: "building",
     },
+    ...(overview.actorRoles.includes("proprietario")
+      ? [
+          {
+            href: `/app/o/${organizationSlug}/perfis-acesso`,
+            label: "Perfis de acesso",
+            group: "organizacao" as const,
+            icon: "profiles" as const,
+          },
+        ]
+      : []),
     ...(contexts.locations.length + contexts.organizations.length > 1
       ? [
           {
