@@ -181,7 +181,7 @@ export function InvitationAcceptForm({
             <Field
               label="Crie uma senha"
               htmlFor={passwordId}
-              hint="Mínimo de 10 caracteres com ao menos uma letra e um número."
+              hint="Mínimo de 8 caracteres com ao menos uma letra e um número."
               required
             >
               <Input
@@ -190,7 +190,7 @@ export function InvitationAcceptForm({
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={10}
+                minLength={8}
                 disabled={pending}
               />
             </Field>
@@ -205,7 +205,7 @@ export function InvitationAcceptForm({
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={10}
+                minLength={8}
                 disabled={pending}
               />
             </Field>

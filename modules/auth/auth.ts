@@ -43,7 +43,7 @@ function buildAuthInstance() {
       enabled: true,
       disableSignUp: true,
       autoSignIn: false,
-      minPasswordLength: 10,
+      minPasswordLength: 8,
       maxPasswordLength: 128,
       revokeSessionsOnPasswordReset: true,
       resetPasswordTokenExpiresIn: 60 * 60,

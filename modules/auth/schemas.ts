@@ -11,7 +11,7 @@ export const canonicalEmailSchema = z
 
 export const passwordPolicySchema = z
   .string()
-  .min(10, "A senha deve ter pelo menos 10 caracteres.")
+  .min(8, "A senha deve ter pelo menos 8 caracteres.")
   .max(128, "A senha deve ter no máximo 128 caracteres.")
   .refine((val) => /[A-Za-z]/.test(val), {
     message: "A senha deve conter ao menos uma letra.",

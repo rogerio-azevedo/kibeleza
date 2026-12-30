@@ -67,7 +67,7 @@ export function PasswordResetConfirmForm({ token }: { token: string | null }) {
       <CardHeader>
         <CardTitle className="text-2xl">Definir nova senha</CardTitle>
         <CardDescription>
-          Escolha uma senha com pelo menos 10 caracteres, incluindo letras e
+          Escolha uma senha com pelo menos 8 caracteres, incluindo letras e
           números.
         </CardDescription>
       </CardHeader>
@@ -100,7 +100,7 @@ export function PasswordResetConfirmForm({ token }: { token: string | null }) {
             <Field
               label="Nova senha"
               htmlFor={passwordId}
-              hint="Mínimo de 10 caracteres com ao menos uma letra e um número."
+              hint="Mínimo de 8 caracteres com ao menos uma letra e um número."
               required
             >
               <Input
@@ -109,7 +109,7 @@ export function PasswordResetConfirmForm({ token }: { token: string | null }) {
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={10}
+                minLength={8}
                 disabled={pending}
               />
             </Field>
@@ -124,7 +124,7 @@ export function PasswordResetConfirmForm({ token }: { token: string | null }) {
                 type="password"
                 autoComplete="new-password"
                 required
-                minLength={10}
+                minLength={8}
                 disabled={pending}
               />
             </Field>
