@@ -16,9 +16,11 @@ import {
   Monitor,
   Plus,
   Search,
+  SlidersHorizontal,
   Smartphone,
   Star,
   UserPlus,
+  X,
   XCircle,
   Zap,
 } from "lucide-react";
@@ -60,6 +62,7 @@ import {
   layoutOverlappingIntervals,
   subtractIntervals,
   WEEKDAY_LABELS,
+  WEEKDAY_SHORT_LABELS,
 } from "@/lib/time-slots";
 import {
   ALLOWED_STATUS_TRANSITIONS,
@@ -232,6 +235,18 @@ type OptimisticMove = {
   durationMinutesSnapshot: number;
 };
 
+type HoveredCardTooltip = {
+  appointment: AppointmentDTO;
+  rect: {
+    left: number;
+    right: number;
+    top: number;
+    bottom: number;
+    viewportWidth: number;
+    viewportHeight: number;
+  };
+};
+
 export function AgendaBoard({
   organizationSlug,
   locationSlug,
@@ -264,10 +279,13 @@ export function AgendaBoard({
   const cancelReasonId = useId();
 
   const columnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const filtersPopoverRef = useRef<HTMLDivElement | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
 
   const [selectedProfFilter, setSelectedProfFilter] = useState<string>("all");
   const [showCancelled, setShowCancelled] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileProfId, setMobileProfId] = useState<string>(
     board.professionals[0]?.professionalProfileId ?? "",
   );
@@ -275,6 +293,10 @@ export function AgendaBoard({
     type: "success" | "error";
     message: string;
   } | null>(null);
+  const [toastPaused, setToastPaused] = useState(false);
+  const [hoveredCard, setHoveredCard] = useState<HoveredCardTooltip | null>(
+    null,
+  );
   const [pending, startTransition] = useTransition();
 
   // Interação de Drag & Drop (mover) e Resize pela borda inferior
@@ -429,6 +451,83 @@ export function AgendaBoard({
       ) ?? null
     );
   }, [currentService, selectedBookingProfId]);
+
+  const activeFiltersCount =
+    (selectedProfFilter !== "all" ? 1 : 0) + (showCancelled ? 1 : 0);
+
+  const clearHoverTooltip = useCallback(() => {
+    if (hoverTimerRef.current !== null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredCard(null);
+  }, []);
+
+  const scheduleHoverTooltip = useCallback(
+    (appt: AppointmentDTO, targetEl: HTMLElement) => {
+      if (dragStateRef.current) return;
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+      hoverTimerRef.current = window.setTimeout(() => {
+        if (dragStateRef.current) return;
+        const rect = targetEl.getBoundingClientRect();
+        setHoveredCard({
+          appointment: appt,
+          rect: {
+            left: rect.left,
+            right: rect.right,
+            top: rect.top,
+            bottom: rect.bottom,
+            viewportWidth: window.innerWidth,
+            viewportHeight: window.innerHeight,
+          },
+        });
+      }, 140);
+    },
+    [],
+  );
+
+  // Limpa timer de hover ao desmontar
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current !== null) {
+        window.clearTimeout(hoverTimerRef.current);
+      }
+    };
+  }, []);
+
+  // Auto-fecha toast flutuante (pausado quando o mouse está em cima)
+  useEffect(() => {
+    if (!feedback || toastPaused) return;
+    const ms = feedback.type === "error" ? 7500 : 5000;
+    const id = window.setTimeout(() => {
+      setFeedback(null);
+    }, ms);
+    return () => window.clearTimeout(id);
+  }, [feedback, toastPaused]);
+
+  // Fecha popover de Filtros ao clicar fora ou pressionar Escape
+  useEffect(() => {
+    if (!filtersOpen) return;
+    function onPointerDown(e: MouseEvent) {
+      if (
+        filtersPopoverRef.current &&
+        !filtersPopoverRef.current.contains(e.target as Node)
+      ) {
+        setFiltersOpen(false);
+      }
+    }
+    function onKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") setFiltersOpen(false);
+    }
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [filtersOpen]);
 
   function navigateToDate(nextDateIso: string) {
     router.push(`${unitBase}/agenda?data=${encodeURIComponent(nextDateIso)}`);
@@ -800,6 +899,7 @@ export function AgendaBoard({
       e.stopPropagation();
     }
     e.preventDefault();
+    clearHoverTooltip();
 
     const cardEl = (e.currentTarget as HTMLElement).closest(
       "[data-appointment-card]",
@@ -1092,6 +1192,7 @@ export function AgendaBoard({
 
   function openAppointmentDetail(appt: AppointmentDTO) {
     if (suppressNextClickRef.current) return;
+    clearHoverTooltip();
     setActiveAppointment(appt);
     setRescheduleMode(false);
     setCancelMode(false);
@@ -1224,231 +1325,371 @@ export function AgendaBoard({
   }, [activeMobileProf, board.appointments]);
 
   return (
-    <div className="space-y-5">
-      {/* Cabeçalho e barra de navegação por data */}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-        <div className="space-y-1">
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-              {board.isOwnScheduleOnly ? "Minha agenda" : "Agenda"}
-            </h1>
-            <Badge variant="outline">
-              <Clock className="h-3 w-3" aria-hidden="true" />
-              {board.timeZone}
-            </Badge>
-          </div>
-          <p className="text-sm text-muted-foreground">
-            {WEEKDAY_LABELS[board.weekday]}, {formatIsoDateBr(board.dateIso)} ·{" "}
-            {board.locationName}
-            {board.isOwnScheduleOnly ? (
-              " · Visualização restrita aos seus próprios atendimentos."
-            ) : (
-              <>
-                <span className="hidden lg:inline">
-                  {" "}
-                  · Clique em um horário livre para agendar, arraste o cartão
-                  para mover ou puxe a borda inferior para estender o tempo.
-                </span>
-                <span className="lg:hidden">
-                  {" "}
-                  · Toque em um atendimento para detalhes ou em um horário livre
-                  para agendar.
-                </span>
-              </>
-            )}
-          </p>
-        </div>
+    <div className="space-y-3">
+      {/* Barra superior compacta: Título + data rápida à esquerda · 3 botões (Filtros, + Encaixe, + Agendamento) à direita */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-foreground">
+            {board.isOwnScheduleOnly ? "Minha agenda" : "Agenda"}
+          </h1>
 
-        {board.canManage ? (
-          <div className="flex flex-wrap sm:flex-nowrap shrink-0 items-center gap-2 w-full sm:w-auto">
+          <div className="inline-flex items-center rounded-[10px] border border-border bg-card shadow-2xs">
+            <button
+              type="button"
+              aria-label="Dia anterior"
+              title="Dia anterior"
+              onClick={() =>
+                navigateToDate(addDaysToIsoDate(board.dateIso, -1))
+              }
+              className="inline-flex h-9 w-8 items-center justify-center rounded-l-[9px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <ChevronLeft className="h-4 w-4" aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              title="Abrir filtros, calendário e legenda"
+              className="inline-flex h-9 items-center gap-1.5 border-x border-border/70 px-2.5 text-xs font-medium text-foreground hover:bg-muted cursor-pointer"
+            >
+              <CalendarDays
+                className="h-3.5 w-3.5 text-primary"
+                aria-hidden="true"
+              />
+              <span className="whitespace-nowrap">
+                {WEEKDAY_SHORT_LABELS[board.weekday]},{" "}
+                {formatIsoDateBr(board.dateIso)}
+              </span>
+            </button>
+            <button
+              type="button"
+              aria-label="Próximo dia"
+              title="Próximo dia"
+              onClick={() => navigateToDate(addDaysToIsoDate(board.dateIso, 1))}
+              className="inline-flex h-9 w-8 items-center justify-center rounded-r-[9px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+            >
+              <ChevronRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+
+          {board.dateIso !== todayIso ? (
             <Button
               variant="outline"
-              className="flex-1 sm:flex-none whitespace-nowrap border-[#C084FC] bg-[#F3E8FF]/70 text-[#6B21A8] hover:bg-[#F3E8FF]"
-              onClick={() => openBookingSheet({ isSqueezeIn: true })}
-              disabled={board.bookableServices.length === 0}
+              size="sm"
+              className="min-h-9"
+              onClick={() => navigateToDate(todayIso)}
             >
-              <Zap className="h-4 w-4" aria-hidden="true" />
-              Encaixe
+              Hoje
             </Button>
-            <Button
-              variant="primary"
-              className="flex-1 sm:flex-none whitespace-nowrap"
-              onClick={() => openBookingSheet({ isSqueezeIn: false })}
-              disabled={board.bookableServices.length === 0}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Novo agendamento
-            </Button>
-          </div>
-        ) : null}
-      </div>
-
-      {/* Controles de data, filtros de profissional e legenda de cores */}
-      <Card>
-        <CardContent className="p-3.5 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="Dia anterior"
-                onClick={() =>
-                  navigateToDate(addDaysToIsoDate(board.dateIso, -1))
-                }
-              >
-                <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                <span className="hidden sm:inline">Anterior</span>
-              </Button>
-              <Button
-                variant={board.dateIso === todayIso ? "secondary" : "outline"}
-                size="sm"
-                onClick={() => navigateToDate(todayIso)}
-              >
-                Hoje
-              </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label="Próximo dia"
-                onClick={() =>
-                  navigateToDate(addDaysToIsoDate(board.dateIso, 1))
-                }
-              >
-                <span className="hidden sm:inline">Próximo</span>
-                <ChevronRight className="h-4 w-4" aria-hidden="true" />
-              </Button>
-
-              <label htmlFor={datePickerId} className="sr-only">
-                Escolher data
-              </label>
-              <Input
-                id={datePickerId}
-                type="date"
-                autoComplete="off"
-                value={board.dateIso}
-                onChange={(e) => {
-                  if (e.target.value) navigateToDate(e.target.value);
-                }}
-                className="w-40 min-h-9 text-sm"
-              />
-            </div>
-
-            <label className="flex items-center gap-2 text-xs text-muted-foreground cursor-pointer">
-              <input
-                type="checkbox"
-                checked={showCancelled}
-                onChange={(e) => setShowCancelled(e.target.checked)}
-                className="h-4 w-4 accent-primary"
-              />
-              <span>Mostrar cancelados</span>
-            </label>
-          </div>
-
-          {!board.isOwnScheduleOnly && board.professionals.length > 1 ? (
-            <div className="hidden lg:flex flex-wrap items-center gap-1.5 border-t border-border/70 pt-2.5">
-              <button
-                type="button"
-                onClick={() => setSelectedProfFilter("all")}
-                className={cn(
-                  "min-h-8 rounded-full border px-3 text-xs font-medium cursor-pointer",
-                  selectedProfFilter === "all"
-                    ? "border-primary bg-primary text-primary-foreground"
-                    : "border-border bg-background text-foreground hover:bg-muted",
-                )}
-              >
-                Todos ({board.professionals.length})
-              </button>
-              {board.professionals.map((p) => {
-                const swatch = PROFESSIONAL_COLOR_SWATCH_CLASSES[p.colorToken];
-                return (
-                  <button
-                    key={p.professionalProfileId}
-                    type="button"
-                    onClick={() =>
-                      setSelectedProfFilter(p.professionalProfileId)
-                    }
-                    className={cn(
-                      "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
-                      selectedProfFilter === p.professionalProfileId
-                        ? "border-primary bg-primary text-primary-foreground"
-                        : "border-border bg-background text-foreground hover:bg-muted",
-                    )}
-                  >
-                    <span
-                      className={cn("h-2 w-2 rounded-full", swatch.dot)}
-                      aria-hidden="true"
-                    />
-                    <span>{p.displayName}</span>
-                  </button>
-                );
-              })}
-            </div>
           ) : null}
 
-          {/* Legenda semântica de cores e origem */}
-          <div
-            aria-label="Legenda de cores da agenda"
-            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 pt-2.5 text-[11px] text-muted-foreground"
-          >
-            <span className="font-semibold uppercase tracking-wider text-foreground/80">
-              Legenda:
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-[#9ED2B7] bg-[#E5F4EC] border-l-2 border-l-[#2E7D5B]" />
-              Em aberto
-            </span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#0D3826]">
-              <span className="h-3 w-3 rounded-xs border border-[#66B68C] bg-[#C8E9D7] border-l-2 border-l-[#145339]" />
-              <Check className="h-3 w-3 text-[#145339]" aria-hidden="true" />
-              Confirmado
-            </span>
-            <span className="inline-flex items-center gap-1.5 font-medium text-[#143D73]">
-              <span className="h-3 w-3 rounded-xs border border-[#93C0EE] bg-[#E3F0FC] border-l-2 border-l-[#1D63B8]" />
-              <Smartphone className="h-3 w-3" aria-hidden="true" />
-              Via Profissional (App)
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-[#C7B6A8] bg-[#ECE4DD] border-l-2 border-l-[#594136]" />
-              Concluído
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-[#E7A6AA] bg-[#FDECEC] border-l-2 border-l-[#A62D32]" />
-              Ausência
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-dashed border-[#BCB3AA] bg-[#F1EEEA]" />
-              Cancelado
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="h-3 w-3 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
-              Bloqueio
-            </span>
-            <span className="text-border" aria-hidden="true">
-              |
-            </span>
-            <span className="inline-flex items-center gap-1 font-semibold text-[#6B21A8]">
-              <span className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1.5 py-0.25 text-[10px] leading-tight text-[#6B21A8]">
-                <Zap className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                Encaixe
+          {selectedProfFilter !== "all" ? (
+            <button
+              type="button"
+              onClick={() => setSelectedProfFilter("all")}
+              title="Remover filtro de profissional"
+              className="hidden lg:inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover cursor-pointer"
+            >
+              <span>
+                {board.professionals.find(
+                  (p) => p.professionalProfileId === selectedProfFilter,
+                )?.displayName ?? "Profissional"}
               </span>
-            </span>
-            <span className="inline-flex items-center gap-1 font-semibold text-[#92400E]">
-              <span className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[10px] leading-tight text-[#92400E]">
-                <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
-                1ª vez
-              </span>
-            </span>
-          </div>
-        </CardContent>
-      </Card>
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
 
-      {feedback ? (
-        <Alert
-          variant={feedback.type === "success" ? "success" : "destructive"}
-        >
-          {feedback.message}
-        </Alert>
-      ) : null}
+          {showCancelled ? (
+            <button
+              type="button"
+              onClick={() => setShowCancelled(false)}
+              title="Ocultar cancelados"
+              className="inline-flex items-center gap-1 rounded-full border border-dashed border-border bg-muted px-2.5 py-1 text-xs font-medium text-muted-foreground hover:text-foreground cursor-pointer"
+            >
+              <span>Cancelados visíveis</span>
+              <X className="h-3 w-3" aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
+
+        {/* Os 3 botões principais: Filtros · + Encaixe · + Agendamento */}
+        <div className="flex flex-wrap sm:flex-nowrap shrink-0 items-center gap-2 w-full sm:w-auto">
+          <div className="relative" ref={filtersPopoverRef}>
+            <Button
+              variant={
+                filtersOpen || activeFiltersCount > 0 ? "secondary" : "outline"
+              }
+              size="sm"
+              className="min-h-10 whitespace-nowrap"
+              aria-expanded={filtersOpen}
+              aria-haspopup="dialog"
+              onClick={() => setFiltersOpen((v) => !v)}
+            >
+              <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
+              Filtros
+              {activeFiltersCount > 0 ? (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+                  {activeFiltersCount}
+                </span>
+              ) : null}
+            </Button>
+
+            {/* Popover flutuante de Filtros, Data e Legenda (sem ocupar altura da grade!) */}
+            {filtersOpen ? (
+              <div
+                role="dialog"
+                aria-label="Filtros e legenda da agenda"
+                data-filters-popover="true"
+                className="absolute left-0 sm:left-auto sm:right-0 top-[calc(100%+8px)] z-40 w-[min(92vw,390px)] rounded-[12px] border border-border bg-card p-4 shadow-xl space-y-4"
+              >
+                <div className="flex items-center justify-between gap-2 border-b border-border/70 pb-2.5">
+                  <div>
+                    <p className="text-sm font-semibold text-foreground">
+                      Filtros da agenda
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {WEEKDAY_LABELS[board.weekday]},{" "}
+                      {formatIsoDateBr(board.dateIso)} · {board.timeZone}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    aria-label="Fechar filtros"
+                    onClick={() => setFiltersOpen(false)}
+                    className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                  >
+                    <X className="h-4 w-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Data */}
+                <div className="space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Data
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        navigateToDate(addDaysToIsoDate(board.dateIso, -1));
+                        setFiltersOpen(false);
+                      }}
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      Anterior
+                    </Button>
+                    <Button
+                      variant={
+                        board.dateIso === todayIso ? "secondary" : "outline"
+                      }
+                      size="sm"
+                      onClick={() => {
+                        navigateToDate(todayIso);
+                        setFiltersOpen(false);
+                      }}
+                    >
+                      Hoje
+                    </Button>
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        navigateToDate(addDaysToIsoDate(board.dateIso, 1));
+                        setFiltersOpen(false);
+                      }}
+                    >
+                      Próximo
+                      <ChevronRight
+                        className="h-3.5 w-3.5"
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  </div>
+                  <label htmlFor={datePickerId} className="sr-only">
+                    Escolher data
+                  </label>
+                  <Input
+                    id={datePickerId}
+                    type="date"
+                    autoComplete="off"
+                    value={board.dateIso}
+                    onChange={(e) => {
+                      if (e.target.value) {
+                        navigateToDate(e.target.value);
+                        setFiltersOpen(false);
+                      }
+                    }}
+                    className="w-full min-h-9 text-sm"
+                  />
+                </div>
+
+                {/* Profissionais */}
+                {!board.isOwnScheduleOnly && board.professionals.length > 1 ? (
+                  <div className="space-y-2 border-t border-border/70 pt-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      Profissionais
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedProfFilter("all")}
+                        className={cn(
+                          "min-h-8 rounded-full border px-3 text-xs font-medium cursor-pointer",
+                          selectedProfFilter === "all"
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:bg-muted",
+                        )}
+                      >
+                        Todos ({board.professionals.length})
+                      </button>
+                      {board.professionals.map((p) => {
+                        const swatch =
+                          PROFESSIONAL_COLOR_SWATCH_CLASSES[p.colorToken];
+                        return (
+                          <button
+                            key={p.professionalProfileId}
+                            type="button"
+                            onClick={() =>
+                              setSelectedProfFilter(p.professionalProfileId)
+                            }
+                            className={cn(
+                              "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
+                              selectedProfFilter === p.professionalProfileId
+                                ? "border-primary bg-primary text-primary-foreground"
+                                : "border-border bg-background text-foreground hover:bg-muted",
+                            )}
+                          >
+                            <span
+                              className={cn("h-2 w-2 rounded-full", swatch.dot)}
+                              aria-hidden="true"
+                            />
+                            <span>{p.displayName}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                ) : null}
+
+                {/* Exibição */}
+                <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-3">
+                  <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={showCancelled}
+                      onChange={(e) => setShowCancelled(e.target.checked)}
+                      className="h-4 w-4 accent-primary"
+                    />
+                    <span>Mostrar cancelados</span>
+                  </label>
+                  {activeFiltersCount > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedProfFilter("all");
+                        setShowCancelled(false);
+                      }}
+                      className="text-xs font-medium text-primary hover:underline cursor-pointer"
+                    >
+                      Limpar filtros
+                    </button>
+                  ) : null}
+                </div>
+
+                {/* Legenda de cores e selos */}
+                <div
+                  aria-label="Legenda de cores da agenda"
+                  className="space-y-2 border-t border-border/70 pt-3 text-[11px] text-muted-foreground"
+                >
+                  <p className="font-semibold uppercase tracking-wider text-foreground/80">
+                    Legenda de cores e selos
+                  </p>
+                  <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#9ED2B7] bg-[#E5F4EC] border-l-2 border-l-[#2E7D5B]" />
+                      Em aberto
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#0D3826]">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#66B68C] bg-[#C8E9D7] border-l-2 border-l-[#145339]" />
+                      <Check className="h-3 w-3 text-[#145339]" aria-hidden="true" />
+                      Confirmado
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 font-medium text-[#143D73]">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#93C0EE] bg-[#E3F0FC] border-l-2 border-l-[#1D63B8]" />
+                      <Smartphone className="h-3 w-3" aria-hidden="true" />
+                      Via Profissional
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#C7B6A8] bg-[#ECE4DD] border-l-2 border-l-[#594136]" />
+                      Concluído
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#E7A6AA] bg-[#FDECEC] border-l-2 border-l-[#A62D32]" />
+                      Ausência
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-dashed border-[#BCB3AA] bg-[#F1EEEA]" />
+                      Cancelado
+                    </span>
+                    <span className="inline-flex items-center gap-1.5">
+                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
+                      Bloqueio
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[#6B21A8] font-semibold">
+                      <span className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1.5 py-0.25 text-[10px] leading-tight">
+                        <Zap className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                        Encaixe
+                      </span>
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[#92400E] font-semibold col-span-2">
+                      <span className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.25 text-[10px] leading-tight">
+                        <Star className="h-2.5 w-2.5 fill-current" aria-hidden="true" />
+                        1ª vez
+                      </span>
+                      Primeira visita no salão
+                    </span>
+                  </div>
+                  <p className="text-[10.5px] text-muted-foreground/90 pt-1">
+                    Passe o mouse sobre qualquer cartão na agenda para ver todos
+                    os detalhes e selos completos.
+                  </p>
+                </div>
+              </div>
+            ) : null}
+          </div>
+
+          {board.canManage ? (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                className="flex-1 sm:flex-none min-h-10 whitespace-nowrap border-[#C084FC] bg-[#F3E8FF]/70 text-[#6B21A8] hover:bg-[#F3E8FF]"
+                onClick={() => {
+                  setFiltersOpen(false);
+                  openBookingSheet({ isSqueezeIn: true });
+                }}
+                disabled={board.bookableServices.length === 0}
+              >
+                <Zap className="h-4 w-4" aria-hidden="true" />
+                + Encaixe
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                className="flex-1 sm:flex-none min-h-10 whitespace-nowrap"
+                onClick={() => {
+                  setFiltersOpen(false);
+                  openBookingSheet({ isSqueezeIn: false });
+                }}
+                disabled={board.bookableServices.length === 0}
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Agendamento
+              </Button>
+            </>
+          ) : null}
+        </div>
+      </div>
 
       {/* Estados vazios */}
       {board.ownProfessionalMissing ? (
@@ -1802,6 +2043,13 @@ export function AgendaBoard({
                       const isConfirmedOnBlue =
                         visual.isProfessionalHighlight &&
                         appt.status === "confirmed";
+                      const badgeCount =
+                        (visual.isProfessionalHighlight ? 1 : 0) +
+                        (isConfirmedOnBlue ? 1 : 0) +
+                        (appt.isSqueezeIn ? 1 : 0) +
+                        (appt.isFirstVisit ? 1 : 0);
+                      const compactIconsOnly =
+                        isSideBySide || badgeCount >= 3;
                       const hasCornerTags =
                         appt.isSqueezeIn || appt.isFirstVisit;
                       const showThirdLine = isSideBySide
@@ -1824,7 +2072,15 @@ export function AgendaBoard({
                           data-lane-index={placement.laneIndex}
                           draggable={false}
                           onDragStart={(e) => e.preventDefault()}
-                          title={`${appt.customerName}${appt.isFirstVisit ? " · 1ª vez no salão" : ""}${appt.isSqueezeIn ? " · Encaixe" : ""}${appt.status === "confirmed" ? " · Presença confirmada" : ""} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${appt.bookingSource === "professional" ? " · Via Profissional (App)" : ""}`}
+                          onMouseEnter={(e) =>
+                            scheduleHoverTooltip(appt, e.currentTarget)
+                          }
+                          onMouseLeave={clearHoverTooltip}
+                          onFocus={(e) =>
+                            scheduleHoverTooltip(appt, e.currentTarget)
+                          }
+                          onBlur={clearHoverTooltip}
+                          aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}`}
                           role="button"
                           tabIndex={0}
                           onPointerDown={
@@ -1883,8 +2139,7 @@ export function AgendaBoard({
                                 {isConfirmedOnBlue ? (
                                   <span
                                     data-confirmed-badge={appt.id}
-                                    title="Presença confirmada pela recepção"
-                                    className="inline-flex shrink-0 items-center justify-center rounded-full bg-[#145339] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-white"
+                                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#145339] text-white"
                                   >
                                     <Check
                                       className="h-2.5 w-2.5"
@@ -1895,15 +2150,14 @@ export function AgendaBoard({
                                 ) : null}
 
                                 <span
-                                  title={
-                                    visual.isProfessionalHighlight
-                                      ? "Agendado via Profissional (App)"
-                                      : appt.status === "confirmed"
-                                        ? "Presença confirmada pela recepção"
-                                        : APPOINTMENT_STATUS_LABELS[appt.status]
-                                  }
                                   className={cn(
-                                    "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full px-1.5 py-0.25 text-[10px] font-semibold leading-tight",
+                                    "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full text-[10px] font-semibold leading-tight",
+                                    compactIconsOnly &&
+                                      (visual.isProfessionalHighlight ||
+                                        appt.status === "confirmed" ||
+                                        appt.status === "no_show")
+                                      ? "h-4 w-4 justify-center px-0"
+                                      : "px-1.5 py-0.25",
                                     visual.pillClass,
                                   )}
                                 >
@@ -1923,7 +2177,7 @@ export function AgendaBoard({
                                       aria-hidden="true"
                                     />
                                   ) : null}
-                                  {!isSideBySide ? (
+                                  {!compactIconsOnly ? (
                                     <span className="truncate">
                                       {visual.isProfessionalHighlight
                                         ? "Prof."
@@ -1963,27 +2217,25 @@ export function AgendaBoard({
                                   {appt.isSqueezeIn ? (
                                     <span
                                       data-squeeze-badge={appt.id}
-                                      title="Atendimento de Encaixe"
                                       className="pointer-events-none inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-[#6B21A8]"
                                     >
                                       <Zap
                                         className="h-2.5 w-2.5 shrink-0 fill-current"
                                         aria-hidden="true"
                                       />
-                                      {!isSideBySide ? "Enc." : null}
+                                      {!compactIconsOnly ? "Enc." : null}
                                     </span>
                                   ) : null}
                                   {appt.isFirstVisit ? (
                                     <span
                                       data-first-visit-badge={appt.id}
-                                      title="Primeira vez deste cliente no salão"
                                       className="pointer-events-none inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1 py-0.25 text-[9.5px] font-bold leading-tight text-[#92400E]"
                                     >
                                       <Star
                                         className="h-2.5 w-2.5 shrink-0 fill-current"
                                         aria-hidden="true"
                                       />
-                                      {!isSideBySide ? "1ª vez" : null}
+                                      {!compactIconsOnly ? "1ª vez" : null}
                                     </span>
                                   ) : null}
                                 </div>
@@ -1999,7 +2251,9 @@ export function AgendaBoard({
                                   showBottomCornerTags &&
                                     !isSideBySide &&
                                     (appt.isSqueezeIn && appt.isFirstVisit
-                                      ? "pr-28"
+                                      ? compactIconsOnly
+                                        ? "pr-11"
+                                        : "pr-28"
                                       : "pr-16"),
                                 )}
                               >
@@ -2022,27 +2276,25 @@ export function AgendaBoard({
                               {appt.isSqueezeIn ? (
                                 <span
                                   data-squeeze-badge={appt.id}
-                                  title="Atendimento de Encaixe"
                                   className="inline-flex items-center gap-0.5 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-[#6B21A8] shadow-2xs"
                                 >
                                   <Zap
                                     className="h-2.5 w-2.5 shrink-0 fill-current"
                                     aria-hidden="true"
                                   />
-                                  {isSideBySide ? "Enc." : "Encaixe"}
+                                  {compactIconsOnly ? null : "Encaixe"}
                                 </span>
                               ) : null}
                               {appt.isFirstVisit ? (
                                 <span
                                   data-first-visit-badge={appt.id}
-                                  title="Primeira vez deste cliente no salão"
                                   className="inline-flex items-center gap-0.5 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-[#92400E] shadow-2xs"
                                 >
                                   <Star
                                     className="h-2.5 w-2.5 shrink-0 fill-current"
                                     aria-hidden="true"
                                   />
-                                  {isSideBySide ? "1ª" : "1ª vez"}
+                                  {compactIconsOnly ? null : "1ª vez"}
                                 </span>
                               ) : null}
                             </div>
@@ -3178,6 +3430,164 @@ export function AgendaBoard({
           </div>
         ) : null}
       </Sheet>
+
+      {/* Tooltip rico no hover detalhando todos os selos e dados do atendimento */}
+      {hoveredCard && !dragState?.hasMoved && !activeAppointment ? (() => {
+        const appt = hoveredCard.appointment;
+        const tooltipWidth = 288;
+        const openLeft =
+          hoveredCard.rect.right + 10 + tooltipWidth >
+          hoveredCard.rect.viewportWidth - 12;
+        const left = openLeft
+          ? Math.max(12, hoveredCard.rect.left - tooltipWidth - 10)
+          : hoveredCard.rect.right + 10;
+        const top = Math.max(
+          12,
+          Math.min(
+            hoveredCard.rect.top,
+            hoveredCard.rect.viewportHeight - 260,
+          ),
+        );
+        const visual = getAppointmentCardVisual(appt.status, appt.bookingSource);
+
+        return (
+          <div
+            role="tooltip"
+            data-appointment-tooltip="true"
+            style={{ left: `${left}px`, top: `${top}px`, width: `${tooltipWidth}px` }}
+            className="pointer-events-none fixed z-50 rounded-[12px] border border-border bg-card p-3 shadow-xl space-y-2.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-sm font-semibold text-foreground leading-snug truncate">
+                  {appt.customerName}
+                </p>
+                {appt.customerPhoneDisplay ? (
+                  <p className="text-xs text-muted-foreground">
+                    {appt.customerPhoneDisplay}
+                  </p>
+                ) : null}
+              </div>
+              <span
+                className={cn(
+                  "shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold",
+                  visual.pillClass,
+                )}
+              >
+                {APPOINTMENT_STATUS_LABELS[appt.status]}
+              </span>
+            </div>
+
+            <div className="space-y-1 border-y border-border/70 py-2 text-xs">
+              <p className="font-medium text-foreground">
+                {appt.serviceNameSnapshot}
+              </p>
+              <p className="inline-flex items-center gap-1 text-muted-foreground">
+                <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                {formatMinutesToHHMM(appt.startMinute)}–
+                {formatMinutesToHHMM(appt.endMinute)} (
+                {appt.durationMinutesSnapshot} min) ·{" "}
+                {appt.professionalDisplayName}
+              </p>
+              <p className="text-muted-foreground">
+                Valor de referência:{" "}
+                <strong className="text-foreground">
+                  {formatPriceCentsPtBr(appt.priceCentsSnapshot)}
+                </strong>
+              </p>
+            </div>
+
+            {/* Todos os selos escritos por extenso (sem encavalar!) */}
+            <div className="flex flex-wrap gap-1.5">
+              {appt.status === "confirmed" ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#145339] px-2 py-0.5 text-[11px] font-semibold text-white">
+                  <Check className="h-3 w-3" aria-hidden="true" />
+                  Confirmado pela recepção
+                </span>
+              ) : null}
+              {appt.bookingSource === "professional" ? (
+                <span className="inline-flex items-center gap-1 rounded-full bg-[#1D63B8] px-2 py-0.5 text-[11px] font-semibold text-white">
+                  <Smartphone className="h-3 w-3" aria-hidden="true" />
+                  Via Profissional (App)
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted/60 px-2 py-0.5 text-[11px] font-medium text-foreground">
+                  <Monitor className="h-3 w-3" aria-hidden="true" />
+                  {BOOKING_SOURCE_LABELS[appt.bookingSource]}
+                </span>
+              )}
+              {appt.isSqueezeIn ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-2 py-0.5 text-[11px] font-semibold text-[#6B21A8]">
+                  <Zap className="h-3 w-3 fill-current" aria-hidden="true" />
+                  Encaixe
+                </span>
+              ) : null}
+              {appt.isFirstVisit ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
+                  <Star className="h-3 w-3 fill-current" aria-hidden="true" />
+                  1ª vez no salão
+                </span>
+              ) : null}
+            </div>
+
+            {appt.notes ? (
+              <p className="text-[11px] text-foreground/85 bg-muted/45 rounded-[8px] px-2 py-1.5 leading-snug">
+                {appt.notes}
+              </p>
+            ) : null}
+
+            {appt.cancellationReason ? (
+              <p className="text-[11px] text-destructive">
+                Motivo: {appt.cancellationReason}
+              </p>
+            ) : null}
+
+            <p className="text-[10.5px] text-muted-foreground">
+              Clique para detalhes · Arraste para mover · Borda = duração
+            </p>
+          </div>
+        );
+      })() : null}
+
+      {/* Toast flutuante (não rouba espaço vertical do calendário!) */}
+      {feedback ? (
+        <div
+          role={feedback.type === "error" ? "alert" : "status"}
+          aria-live={feedback.type === "error" ? "assertive" : "polite"}
+          data-agenda-toast="true"
+          onMouseEnter={() => setToastPaused(true)}
+          onMouseLeave={() => setToastPaused(false)}
+          className={cn(
+            "fixed bottom-5 right-5 z-50 flex max-w-md items-start gap-2.5 rounded-[12px] border border-l-4 px-3.5 py-3 text-sm shadow-xl",
+            feedback.type === "success"
+              ? "border-[#B8DCCB] border-l-[#145339] bg-card text-foreground"
+              : "border-[#EABFC2] border-l-[#A62D32] bg-card text-foreground",
+          )}
+        >
+          {feedback.type === "success" ? (
+            <CheckCircle2
+              className="mt-0.5 h-4 w-4 shrink-0 text-[#145339]"
+              aria-hidden="true"
+            />
+          ) : (
+            <AlertTriangle
+              className="mt-0.5 h-4 w-4 shrink-0 text-[#A62D32]"
+              aria-hidden="true"
+            />
+          )}
+          <p className="flex-1 text-xs sm:text-sm leading-snug">
+            {feedback.message}
+          </p>
+          <button
+            type="button"
+            aria-label="Fechar aviso"
+            onClick={() => setFeedback(null)}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       {/* Indicador flutuante junto ao cursor durante Drag & Drop */}
       {dragState?.hasMoved && dragState.mode === "move" ? (
