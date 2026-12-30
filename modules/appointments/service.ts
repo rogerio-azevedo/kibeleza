@@ -4,6 +4,7 @@ import { getDb, type Database } from "@/db";
 import {
   appointments,
   customerProfiles,
+  locationOperatingHours,
   locations,
   OCCUPYING_APPOINTMENT_STATUSES,
   persons,
@@ -360,14 +361,32 @@ export async function getDayAgendaBoard(params: {
   );
 
   const visibleProfIds = visibleProfs.map((p) => p.professionalProfileId);
+  const weekday = getWeekdayForIsoDate(dateIso);
 
-  const [profAvailabilities, appointmentRows, bookableServices] =
-    await Promise.all([
-      Promise.all(
-        visibleProfs.map((prof) =>
-          evaluateProfessionalDayAvailability({
-            db,
-            organizationId: scope.organizationId,
+  const [
+    unitOperatingRows,
+    profAvailabilities,
+    appointmentRows,
+    bookableServices,
+  ] = await Promise.all([
+    db
+      .select({
+        startMinute: locationOperatingHours.startMinute,
+        endMinute: locationOperatingHours.endMinute,
+      })
+      .from(locationOperatingHours)
+      .where(
+        and(
+          eq(locationOperatingHours.organizationId, scope.organizationId),
+          eq(locationOperatingHours.locationId, scope.locationId),
+          eq(locationOperatingHours.weekday, weekday),
+        ),
+      ),
+    Promise.all(
+      visibleProfs.map((prof) =>
+        evaluateProfessionalDayAvailability({
+          db,
+          organizationId: scope.organizationId,
             locationId: scope.locationId,
             timeZone: scope.locationTimezone,
             professionalProfileId: prof.professionalProfileId,
@@ -520,10 +539,21 @@ export async function getDayAgendaBoard(params: {
     }),
   );
 
-  // Calcula faixa visual inteligente da grade (ex.: 08:00 até 19:00/20:00)
-  let minStart = 8 * 60;
-  let maxEnd = 19 * 60;
+  // Calcula faixa visual da grade acompanhando o horário de funcionamento do salão (ex.: 06:00–22:00)
+  let minStart = 6 * 60;
+  let maxEnd = 22 * 60;
   let hasAnyInterval = false;
+
+  for (const seg of unitOperatingRows) {
+    if (!hasAnyInterval) {
+      minStart = seg.startMinute;
+      maxEnd = seg.endMinute;
+      hasAnyInterval = true;
+    } else {
+      minStart = Math.min(minStart, seg.startMinute);
+      maxEnd = Math.max(maxEnd, seg.endMinute);
+    }
+  }
 
   for (const col of columns) {
     for (const seg of col.workingIntervals) {
@@ -548,7 +578,7 @@ export async function getDayAgendaBoard(params: {
 
   return {
     dateIso,
-    weekday: getWeekdayForIsoDate(dateIso),
+    weekday,
     timeZone: scope.locationTimezone,
     locationId: scope.locationId,
     locationName: scope.locationName,

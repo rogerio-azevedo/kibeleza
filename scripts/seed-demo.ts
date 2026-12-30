@@ -234,7 +234,7 @@ async function main() {
         })),
       );
 
-      // Horário comercial das unidades (Seg–Sáb 08:00–20:00, Dom 09:00–15:00)
+      // Horário comercial das unidades (Seg–Dom 06:00–22:00)
       const unitHourRows: Array<{
         organizationId: string;
         locationId: string;
@@ -243,22 +243,15 @@ async function main() {
         endMinute: number;
       }> = [];
       for (const locId of [locMatriz!.id, locGoiabeiras!.id]) {
-        for (const weekday of [1, 2, 3, 4, 5, 6]) {
+        for (const weekday of [0, 1, 2, 3, 4, 5, 6]) {
           unitHourRows.push({
             organizationId: orgDemo!.id,
             locationId: locId,
             weekday,
-            startMinute: 8 * 60,
-            endMinute: 20 * 60,
+            startMinute: 6 * 60,
+            endMinute: 22 * 60,
           });
         }
-        unitHourRows.push({
-          organizationId: orgDemo!.id,
-          locationId: locId,
-          weekday: 0,
-          startMinute: 9 * 60,
-          endMinute: 15 * 60,
-        });
       }
       await tx.insert(schema.locationOperatingHours).values(unitHourRows);
 
@@ -276,8 +269,8 @@ async function main() {
           userId: null as string | null,
           locationIds: [locMatriz!.id, locGoiabeiras!.id],
           shifts: [
-            { startMinute: 8 * 60, endMinute: 12 * 60 },
-            { startMinute: 13 * 60, endMinute: 19 * 60 },
+            { startMinute: 7 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 20 * 60 },
           ],
         },
         {
@@ -293,7 +286,7 @@ async function main() {
           locationIds: [locMatriz!.id],
           shifts: [
             { startMinute: 9 * 60, endMinute: 12 * 60 + 30 },
-            { startMinute: 13 * 60 + 30, endMinute: 19 * 60 },
+            { startMinute: 13 * 60 + 30, endMinute: 21 * 60 },
           ],
         },
         {
@@ -308,8 +301,8 @@ async function main() {
           userId: null as string | null,
           locationIds: [locMatriz!.id],
           shifts: [
-            { startMinute: 8 * 60, endMinute: 12 * 60 },
-            { startMinute: 13 * 60, endMinute: 18 * 60 },
+            { startMinute: 6 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 19 * 60 },
           ],
         },
         {
@@ -324,8 +317,8 @@ async function main() {
           userId: null as string | null,
           locationIds: [locMatriz!.id],
           shifts: [
-            { startMinute: 8 * 60 + 30, endMinute: 12 * 60 },
-            { startMinute: 13 * 60, endMinute: 18 * 60 + 30 },
+            { startMinute: 8 * 60, endMinute: 12 * 60 },
+            { startMinute: 13 * 60, endMinute: 20 * 60 },
           ],
         },
         {
@@ -341,7 +334,7 @@ async function main() {
           locationIds: [locMatriz!.id],
           shifts: [
             { startMinute: 8 * 60, endMinute: 12 * 60 },
-            { startMinute: 13 * 60, endMinute: 19 * 60 },
+            { startMinute: 13 * 60, endMinute: 22 * 60 },
           ],
         },
       ];

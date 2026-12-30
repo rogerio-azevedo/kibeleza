@@ -364,9 +364,11 @@ export function ServicesAndAvailabilityManager({
     setCurrentGrid((prev) => {
       const list = prev[weekday] ?? [];
       const nextRow: TimeRow =
-        list.length === 0
-          ? { start: "08:00", end: "12:00" }
-          : { start: "13:00", end: "19:00" };
+        scheduleTarget === "__location__"
+          ? { start: "06:00", end: "22:00" }
+          : list.length === 0
+            ? { start: "08:00", end: "12:00" }
+            : { start: "13:00", end: "19:00" };
       return { ...prev, [weekday]: [...list, nextRow] };
     });
   }
