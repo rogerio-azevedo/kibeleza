@@ -4,6 +4,7 @@ import {
   ArrowLeftRight,
   Building2,
   ChevronDown,
+  ContactRound,
   Home,
   KeyRound,
   MapPin,
@@ -42,7 +43,8 @@ export type ShellNavItem = {
   href: string;
   label: string;
   group: "operacao" | "organizacao" | "conta";
-  icon: "home" | "users" | "building" | "shield" | "contexts";
+  icon: "home" | "customers" | "users" | "building" | "shield" | "contexts";
+  matchPrefix?: boolean;
 };
 
 export type AppShellActiveContext = {
@@ -56,6 +58,7 @@ export type AppShellActiveContext = {
 
 const iconMap = {
   home: Home,
+  customers: ContactRound,
   users: Users,
   building: Building2,
   shield: Shield,
@@ -141,7 +144,10 @@ export function AppShell({
             <ul className="space-y-1">
               {section.items.map((item) => {
                 const Icon = iconMap[item.icon];
-                const isActive = pathname === item.href;
+                const isActive =
+                  pathname === item.href ||
+                  (item.matchPrefix === true &&
+                    pathname.startsWith(`${item.href}/`));
                 return (
                   <li key={item.href}>
                     <Link

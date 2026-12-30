@@ -45,6 +45,7 @@ async function UnitShellGuard({
   const contexts = await listAuthorizedContextsForUser(actor.userId);
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
 
+  const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeAccessMenu =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -56,6 +57,17 @@ async function UnitShellGuard({
       group: "operacao",
       icon: "home",
     },
+    ...(canSeeCustomers
+      ? [
+          {
+            href: `${unitBase}/clientes`,
+            label: "Clientes",
+            group: "operacao" as const,
+            icon: "customers" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
     ...(canSeeAccessMenu
       ? [
           {

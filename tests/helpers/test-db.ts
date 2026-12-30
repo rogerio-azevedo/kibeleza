@@ -50,6 +50,9 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "customer_communication_consents",
+        "customer_profiles",
+        "persons",
         "audit_events",
         "platform_admins",
         "invitations",

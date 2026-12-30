@@ -3,6 +3,7 @@ import {
   Building2,
   CheckCircle2,
   Clock,
+  ContactRound,
   KeyRound,
   MapPin,
   ShieldCheck,
@@ -49,10 +50,10 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "invitations:view": "Consultar convites da unidade",
   "invitations:manage": "Emitir e revogar convites dentro da delegação",
   "audit:view": "Consultar eventos de auditoria",
-  "clients:view": "Clientes (próxima etapa)",
-  "clients:manage": "Cadastro de clientes (próxima etapa)",
-  "team:view": "Equipe operacional (próxima etapa)",
-  "team:manage": "Gestão de equipe (próxima etapa)",
+  "clients:view": "Consultar base de clientes do salão",
+  "clients:manage": "Cadastrar, editar e inativar clientes",
+  "team:view": "Equipe e profissionais (próxima etapa)",
+  "team:manage": "Gestão de equipe e profissionais (próxima etapa)",
   "compensation:view": "Remuneração e comissões (restrito)",
   "schedule:view": "Agenda da unidade (etapa futura)",
   "schedule:manage": "Operação de agenda (etapa futura)",
@@ -87,6 +88,7 @@ async function UnitHomeContent({
   }
 
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
+  const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeAccess =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -136,6 +138,34 @@ async function UnitHomeContent({
         </h2>
 
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {canSeeCustomers ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <ContactRound className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Clientes</CardTitle>
+                <CardDescription>
+                  Busque clientes do salão, faça cadastro rápido na recepção e
+                  mantenha dados e consentimentos atualizados.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/clientes`}
+                  className={buttonVariants({
+                    variant: "primary",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir clientes</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
           {canSeeAccess ? (
             <Card className="flex flex-col justify-between">
               <CardHeader>
@@ -152,7 +182,7 @@ async function UnitHomeContent({
                 <Link
                   href={`${unitBase}/acessos`}
                   className={buttonVariants({
-                    variant: "primary",
+                    variant: canSeeCustomers ? "outline" : "primary",
                     size: "sm",
                     className: "w-full justify-between",
                   })}
@@ -272,10 +302,10 @@ async function UnitHomeContent({
         </CardContent>
       </Card>
 
-      <Alert variant="info" title="Fundação operacional concluída (Etapa 01)">
-        Os módulos de cadastros de pessoas, serviços e agenda serão habilitados
-        nas próximas etapas sobre esta mesma base autenticada e isolada por
-        unidade.
+      <Alert variant="info" title="Base de clientes ativa na recepção">
+        O cadastro de clientes já está disponível para perfis autorizados. Os
+        módulos de equipe e profissionais, serviços e agenda serão habilitados
+        nas próximas etapas sobre esta mesma base isolada por salão.
       </Alert>
     </div>
   );

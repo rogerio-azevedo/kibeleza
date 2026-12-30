@@ -37,11 +37,14 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
       expect(tablesResult.rows.map((r) => r.tablename)).toEqual([
         "account",
         "audit_events",
+        "customer_communication_consents",
+        "customer_profiles",
         "invitations",
         "locations",
         "memberships",
         "organizations",
         "permissions",
+        "persons",
         "platform_admins",
         "rate_limit",
         "role_assignments",
@@ -98,10 +101,52 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         ),
       ).rejects.toThrow(/platform_admins_role_chk/);
 
-      // Remove dados de teste para validar rollback limpo
-      await pool.query("DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";");
+      // Valida constraints da Fatia 02A (pessoas/clientes):
+      // 1) Telefone precisa ser E.164 válido
+      await expect(
+        pool.query(
+          `INSERT INTO persons (organization_id, full_name, full_name_normalized, phone_raw, phone_e164) VALUES ($1, 'Teste Tel', 'teste tel', '65999', '65999');`,
+          [orgA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/persons_phone_e164_chk/);
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0002 -> 0001 -> 0000)
+      // 2) Pessoa da Org A não pode ser vinculada a customer_profile da Org B (FK composta)
+      const personA = await pool.query<{ id: string }>(
+        `INSERT INTO persons (organization_id, full_name, full_name_normalized, phone_raw, phone_e164, cpf) VALUES ($1, 'Maria Teste', 'maria teste', '(65) 99999-1111', '+5565999991111', '01234567890') RETURNING id;`,
+        [orgA.rows[0]!.id],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO customer_profiles (organization_id, person_id) VALUES ($1, $2);`,
+          [orgB.rows[0]!.id, personA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/customer_profiles_org_person_fk/);
+
+      // 3) CPF único por organização, mas permitido repetir em outra organização
+      await expect(
+        pool.query(
+          `INSERT INTO persons (organization_id, full_name, full_name_normalized, phone_raw, phone_e164, cpf) VALUES ($1, 'Maria Dup', 'maria dup', '(65) 99999-2222', '+5565999992222', '01234567890');`,
+          [orgA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/persons_org_cpf_uidx/);
+      await pool.query(
+        `INSERT INTO persons (organization_id, full_name, full_name_normalized, phone_raw, phone_e164, cpf) VALUES ($1, 'Maria Org B', 'maria org b', '(65) 99999-1111', '+5565999991111', '01234567890');`,
+        [orgB.rows[0]!.id],
+      );
+
+      // Remove dados de teste para validar rollback limpo
+      await pool.query(
+        "DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+      );
+
+      // 5) Executa rollback SQL revisado na ordem reversa (0003 -> 0002 -> 0001 -> 0000)
+      const down0003 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0003_cadastros_pessoas_clientes_down.sql",
+        ),
+        "utf8",
+      );
       const down0002 = await readFile(
         path.resolve(
           process.cwd(),
@@ -124,6 +169,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0003);
       await pool.query(down0002);
       await pool.query(down0001);
       await pool.query(down0000);

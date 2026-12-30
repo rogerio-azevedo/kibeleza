@@ -10,6 +10,7 @@ export function Sheet({
   open,
   onOpenChange,
   side = "right",
+  size = "sm",
   title,
   description,
   children,
@@ -17,6 +18,7 @@ export function Sheet({
   open: boolean;
   onOpenChange: (open: boolean) => void;
   side?: "left" | "right";
+  size?: "sm" | "md";
   title: string;
   description?: string;
   children: ReactNode;
@@ -38,7 +40,8 @@ export function Sheet({
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-foreground/40 backdrop-blur-[1px] transition-opacity" />
         <Dialog.Popup
           className={cn(
-            "fixed inset-y-0 z-50 flex w-[min(92vw,24rem)] flex-col border-border bg-card text-foreground shadow-xl outline-none",
+            "fixed inset-y-0 z-50 flex flex-col border-border bg-card text-foreground shadow-xl outline-none",
+            size === "md" ? "w-[min(94vw,30rem)]" : "w-[min(92vw,24rem)]",
             side === "right" ? "right-0 border-l" : "left-0 border-r",
           )}
         >

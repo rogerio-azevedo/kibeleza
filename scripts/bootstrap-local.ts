@@ -4,7 +4,148 @@ import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "../db/schema";
+import { normalizeSearchText } from "../lib/br-format";
 import { assertIsolatedLocalDatabase } from "../lib/db-url";
+
+async function ensureSyntheticCustomers(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+) {
+  const [orgAurora] = await db
+    .select({ id: schema.organizations.id })
+    .from(schema.organizations)
+    .where(eq(schema.organizations.slug, "salao-aurora"))
+    .limit(1);
+  const [orgBrisa] = await db
+    .select({ id: schema.organizations.id })
+    .from(schema.organizations)
+    .where(eq(schema.organizations.slug, "studio-brisa"))
+    .limit(1);
+
+  if (!orgAurora || !orgBrisa) return;
+
+  const existingAuroraCustomers = await db
+    .select({ id: schema.customerProfiles.id })
+    .from(schema.customerProfiles)
+    .where(eq(schema.customerProfiles.organizationId, orgAurora.id))
+    .limit(1);
+
+  if (existingAuroraCustomers.length > 0) return;
+
+  const [locCentro] = await db
+    .select({ id: schema.locations.id })
+    .from(schema.locations)
+    .where(
+      and(
+        eq(schema.locations.organizationId, orgAurora.id),
+        eq(schema.locations.slug, "centro"),
+      ),
+    )
+    .limit(1);
+  const [locNorte] = await db
+    .select({ id: schema.locations.id })
+    .from(schema.locations)
+    .where(
+      and(
+        eq(schema.locations.organizationId, orgBrisa.id),
+        eq(schema.locations.slug, "norte"),
+      ),
+    )
+    .limit(1);
+  const [recepUser] = await db
+    .select({ id: schema.user.id })
+    .from(schema.user)
+    .where(eq(schema.user.email, "recepcao.centro@exemplo.local"))
+    .limit(1);
+
+  await db.transaction(async (tx) => {
+    const seedOne = async (params: {
+      organizationId: string;
+      originLocationId: string | null;
+      fullName: string;
+      phoneRaw: string;
+      phoneE164: string;
+      email?: string | null;
+      acquisitionOrigin?: string | null;
+      notes?: string | null;
+      grantWhatsapp?: boolean;
+    }) => {
+      const [person] = await tx
+        .insert(schema.persons)
+        .values({
+          organizationId: params.organizationId,
+          fullName: params.fullName,
+          fullNameNormalized: normalizeSearchText(params.fullName),
+          phoneRaw: params.phoneRaw,
+          phoneE164: params.phoneE164,
+          email: params.email ?? null,
+          status: "active",
+          version: 1,
+        })
+        .returning();
+
+      const [profile] = await tx
+        .insert(schema.customerProfiles)
+        .values({
+          organizationId: params.organizationId,
+          personId: person!.id,
+          originLocationId: params.originLocationId,
+          acquisitionOrigin: params.acquisitionOrigin ?? null,
+          notes: params.notes ?? null,
+          status: "active",
+          version: 1,
+          createdByUserId: recepUser?.id ?? null,
+          updatedByUserId: recepUser?.id ?? null,
+        })
+        .returning();
+
+      if (params.grantWhatsapp) {
+        await tx.insert(schema.customerCommunicationConsents).values({
+          organizationId: params.organizationId,
+          customerProfileId: profile!.id,
+          channel: "whatsapp",
+          purpose: "transactional",
+          status: "granted",
+          collectionSource: "recepcao_balcao",
+          recordedByUserId: recepUser?.id ?? null,
+        });
+      }
+    };
+
+    await seedOne({
+      organizationId: orgAurora.id,
+      originLocationId: locCentro?.id ?? null,
+      fullName: "Ana Paula Souza",
+      phoneRaw: "(65) 99911-2233",
+      phoneE164: "+5565999112233",
+      email: "ana.souza@exemplo.local",
+      acquisitionOrigin: "instagram",
+      notes: "Prefere horários pela manhã.",
+      grantWhatsapp: true,
+    });
+
+    await seedOne({
+      organizationId: orgAurora.id,
+      originLocationId: locCentro?.id ?? null,
+      fullName: "Mariana Oliveira",
+      phoneRaw: "(65) 99944-5566",
+      phoneE164: "+5565999445566",
+      acquisitionOrigin: "indicacao",
+      notes: null,
+      grantWhatsapp: false,
+    });
+
+    await seedOne({
+      organizationId: orgBrisa.id,
+      originLocationId: locNorte?.id ?? null,
+      fullName: "Juliana Costa",
+      phoneRaw: "(65) 99977-8899",
+      phoneE164: "+5565999778899",
+      acquisitionOrigin: "whatsapp",
+      notes: "Cliente exclusiva do Studio Brisa.",
+      grantWhatsapp: true,
+    });
+  });
+}
 
 /**
  * Bootstrap controlado EXCLUSIVO para banco PostgreSQL descartável local.
@@ -75,8 +216,9 @@ async function main() {
       .limit(1);
 
     if (existingOrg.length > 0) {
+      await ensureSyntheticCustomers(db);
       console.log(
-        "Fixture sintética local já aplicada (salao-aurora encontrado). Nenhuma alteração feita.",
+        "Fixture sintética local já aplicada (salao-aurora encontrado). Clientes sintéticos verificados.",
       );
       return;
     }
@@ -299,6 +441,8 @@ async function main() {
         },
       });
     });
+
+    await ensureSyntheticCustomers(db);
 
     const rolesCount = await db
       .select({ code: schema.roles.code })
