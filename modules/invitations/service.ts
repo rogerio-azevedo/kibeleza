@@ -442,6 +442,21 @@ export async function inspectInvitationByToken(
     .where(eq(invitations.tokenHash, tokenHash))
     .limit(1);
 
+  let initialLocationName: string | null = null;
+  if (row?.invitation.scopeType === "organization" && row.invitation.initialLocationId) {
+    const [initLoc] = await db
+      .select({ name: locations.name })
+      .from(locations)
+      .where(
+        and(
+          eq(locations.id, row.invitation.initialLocationId),
+          eq(locations.organizationId, row.invitation.organizationId),
+        ),
+      )
+      .limit(1);
+    initialLocationName = initLoc?.name ?? null;
+  }
+
   if (!row) {
     return {
       valid: false,
@@ -502,7 +517,7 @@ export async function inspectInvitationByToken(
     valid: true,
     invitationId: inv.id,
     organizationName: row.organizationName,
-    locationName: row.locationName,
+    locationName: row.locationName ?? initialLocationName,
     roleCode,
     roleName: ROLE_LABELS[roleCode],
     maskedEmail: maskEmail(inv.email),
@@ -821,6 +836,91 @@ export async function acceptInvitationByToken(params: {
       });
     }
 
+    // Convite organizacional com unidade inicial (ex.: proprietário provisionado pela plataforma)
+    // concede também vínculo explícito na unidade inicial, sem nunca conceder acesso global da plataforma.
+    let initialLocationSlug: string | null = null;
+    if (inv.scopeType === "organization" && inv.initialLocationId) {
+      const [initLoc] = await tx
+        .select({
+          id: locations.id,
+          slug: locations.slug,
+          status: locations.status,
+        })
+        .from(locations)
+        .where(
+          and(
+            eq(locations.id, inv.initialLocationId),
+            eq(locations.organizationId, inv.organizationId),
+          ),
+        )
+        .limit(1);
+
+      if (initLoc && initLoc.status === "active") {
+        initialLocationSlug = initLoc.slug;
+        const [existingLocMembership] = await tx
+          .select()
+          .from(memberships)
+          .where(
+            and(
+              eq(memberships.organizationId, inv.organizationId),
+              eq(memberships.locationId, initLoc.id),
+              eq(memberships.userId, targetUserId),
+            ),
+          )
+          .limit(1);
+
+        let locMembershipId: string;
+        if (existingLocMembership) {
+          locMembershipId = existingLocMembership.id;
+          if (existingLocMembership.status !== "active") {
+            await tx
+              .update(memberships)
+              .set({
+                status: "active",
+                revokedAt: null,
+                updatedAt: new Date(),
+              })
+              .where(eq(memberships.id, existingLocMembership.id));
+          }
+        } else {
+          const [insertedLocMembership] = await tx
+            .insert(memberships)
+            .values({
+              userId: targetUserId,
+              organizationId: inv.organizationId,
+              locationId: initLoc.id,
+              scopeType: "location",
+              status: "active",
+            })
+            .returning({ id: memberships.id });
+          locMembershipId = insertedLocMembership!.id;
+        }
+
+        const [existingLocRole] = await tx
+          .select({ id: roleAssignments.id })
+          .from(roleAssignments)
+          .where(
+            and(
+              eq(roleAssignments.membershipId, locMembershipId),
+              eq(roleAssignments.roleCode, inv.roleCode),
+              eq(roleAssignments.status, "active"),
+            ),
+          )
+          .limit(1);
+
+        if (!existingLocRole) {
+          await tx.insert(roleAssignments).values({
+            organizationId: inv.organizationId,
+            locationId: initLoc.id,
+            membershipId: locMembershipId,
+            roleCode: inv.roleCode,
+            status: "active",
+            grantedByUserId: inv.invitedByUserId,
+          });
+        }
+      }
+    }
+
     await tx
       .update(invitations)
       .set({
@@ -833,7 +933,7 @@ export async function acceptInvitationByToken(params: {
     await recordAuditEvent(
       {
         organizationId: inv.organizationId,
-        locationId: inv.locationId,
+        locationId: inv.locationId ?? inv.initialLocationId,
         actorUserId: targetUserId,
         action: "invitation.accepted",
         targetType: "invitation",
@@ -843,6 +943,7 @@ export async function acceptInvitationByToken(params: {
           roleCode: inv.roleCode,
           scopeType: inv.scopeType,
           createdNewAccount,
+          grantedInitialLocation: Boolean(initialLocationSlug),
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,

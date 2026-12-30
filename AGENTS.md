@@ -38,7 +38,7 @@ Before the final response, run one reporting pass. If candidates remain, run `np
 <!-- END:nextjs-agent-feedback -->
 
 
-## Que Beleza — diretrizes do projeto
+## Ki Beleza — diretrizes do projeto
 
 - Antes de implementar, leia [Stack e diretrizes técnicas](docs/stack-tecnologica.md), [Design System](docs/design-system.md) e [ordem dos planos](docs/plans/README.md).
 - Next.js App Router, TypeScript, PostgreSQL no Neon, Drizzle ORM/Kit, Better Auth, Zod, Tailwind e Vercel são padrões do projeto. Português do Brasil somente; não criar internacionalização.

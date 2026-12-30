@@ -1,6 +1,6 @@
-# Que Beleza — planos e ordem de execução
+# Ki Beleza — planos e ordem de execução
 
-**Status inicial:** projeto Next 16.5.3 + React 19.3.1 + Tailwind 4.3.3, sem domínio de negócio implementado (30/12/2026). Pasta de desenvolvimento `kibeleza`. Nome exibido: Que Beleza, grafia visual final a confirmar.
+**Status inicial:** projeto Next 16.5.3 + React 19.3.1 + Tailwind 4.3.3, sem domínio de negócio implementado (30/12/2026). Pasta de desenvolvimento `kibeleza`. Nome exibido: Ki Beleza, grafia confirmada pelo Rogério: Ki Beleza.
 
 **Meta:** primeiro a fundação cadastral e a experiência operacional. BI, CRM inteligente, campanhas e MCP serão fases posteriores, sobre fatos confiáveis.
 
@@ -25,7 +25,7 @@ Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../
 Cada plano deve ser implementado em fatias revisáveis, testes unitários e de integração, PostgreSQL descartável, lint, typecheck, build e teste real desktop/mobile. Marcar concluído só após homologação da entrada real. Nada de publicar, migrar banco real, exportar planilhas pessoais ou criar contas reais sem autorização específica. Um aceite de plano não é aceite de produção.
 
 ## Decisões a confirmar antes do código
-- Nome e logotipo finais, paleta proposta no design system.
+- Logotipo final e paleta proposta no design system.
 - Driver compatível; Better Auth, PostgreSQL/Neon, Drizzle e Vercel já decididos. Não presumir credenciais do Face2Go.
 - Definir se gestores do Escovato podem operar mais de uma unidade e quais funções precisam ver remuneração/comissão; o modelo deve suportar expansão sem criar permissões desnecessárias.
 - Regras realistas de agendamento (encaixes autorizados, intervalos e serviços simultâneos), a confirmar na próxima fase, não antecipar a implementação.

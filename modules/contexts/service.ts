@@ -16,6 +16,7 @@ import {
   type PermissionCode,
   type RoleCode,
 } from "@/modules/authorization/permissions";
+import { checkPlatformSuperadmin } from "@/modules/platform/authz";
 
 export type AuthorizedLocationContext = {
   organizationId: string;
@@ -43,6 +44,7 @@ export type AuthorizedOrganizationContext = {
 
 export type ContextResolution =
   | { kind: "none" }
+  | { kind: "platform_admin"; href: "/admin" }
   | { kind: "single_location"; href: string; context: AuthorizedLocationContext }
   | {
       kind: "single_organization";
@@ -52,6 +54,8 @@ export type ContextResolution =
   | { kind: "multiple"; href: "/app/contextos" };
 
 export type AuthorizedContextsDTO = {
+  isPlatformSuperadmin: boolean;
+  platformAdminHref: "/admin" | null;
   locations: AuthorizedLocationContext[];
   organizations: AuthorizedOrganizationContext[];
   resolution: ContextResolution;
@@ -258,9 +262,21 @@ export async function listAuthorizedContextsForUser(
     }
   }
 
+  const platformAdmin = await checkPlatformSuperadmin({
+    userId,
+    auditDenied: false,
+  });
+  const isPlatformSuperadmin = platformAdmin !== null;
+  const hasAnyTenantContext =
+    authorizedLocations.length > 0 || authorizedOrganizations.length > 0;
+
   let resolution: ContextResolution;
 
-  if (authorizedLocations.length === 0 && authorizedOrganizations.length === 0) {
+  if (isPlatformSuperadmin && !hasAnyTenantContext) {
+    resolution = { kind: "platform_admin", href: "/admin" };
+  } else if (isPlatformSuperadmin && hasAnyTenantContext) {
+    resolution = { kind: "multiple", href: "/app/contextos" };
+  } else if (!hasAnyTenantContext) {
     resolution = { kind: "none" };
   } else if (authorizedLocations.length === 1) {
     const singleLocation = authorizedLocations[0]!;
@@ -291,6 +307,8 @@ export async function listAuthorizedContextsForUser(
   }
 
   return {
+    isPlatformSuperadmin,
+    platformAdminHref: isPlatformSuperadmin ? "/admin" : null,
     locations: authorizedLocations,
     organizations: authorizedOrganizations,
     resolution,

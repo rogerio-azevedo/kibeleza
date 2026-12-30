@@ -15,6 +15,13 @@
       "when": 1798641376408,
       "tag": "0001_seed_rbac_catalog",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1798644125318,
+      "tag": "0002_plataforma_superadmin_provisionamento",
+      "breakpoints": true
     }
   ]
 }

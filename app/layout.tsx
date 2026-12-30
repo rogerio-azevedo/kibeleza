@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
+import { BRAND } from "@/lib/brand";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -14,11 +15,10 @@ const geistMono = Geist_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: "Que Beleza — Gestão operacional de salão",
-    template: "%s · Que Beleza",
+    default: BRAND.metadataTitle,
+    template: `%s · ${BRAND.name}`,
   },
-  description:
-    "Plataforma operacional do Que Beleza com acesso seguro por organização e unidade.",
+  description: BRAND.metadataDescription,
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

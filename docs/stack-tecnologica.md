@@ -1,4 +1,4 @@
-# Que Beleza — Stack e diretrizes técnicas
+# Ki Beleza — Stack e diretrizes técnicas
 
 **Decisões de 30/12/2026.** Referência: `AGENTS.md`, `docs/skills.md`, `docs/ui-ux-face2go.md` e manifestos da Face2Go Platform. Adaptamos os princípios, não o domínio de controle de acesso físico.
 
@@ -6,7 +6,7 @@
 | Camada | Padrão |
 |---|---|
 | Aplicação | Next.js App Router, React, TypeScript estrito; monólito modular inicialmente |
-| Hospedagem | Vercel, repositório GitHub do Que Beleza, ambientes separados |
+| Hospedagem | Vercel, repositório GitHub do Ki Beleza, ambientes separados |
 | Banco | PostgreSQL gerenciado no Neon, integração com Vercel; Drizzle ORM e Drizzle Kit para esquema/migrações |
 | Autenticação | Better Auth (self-hosted), integração oficial Next.js + adaptador Drizzle/PostgreSQL, login e-mail/senha, sessões revogáveis |
 | Validação | Zod nos limites de entrada, contratos tipados e regras de negócio no servidor |

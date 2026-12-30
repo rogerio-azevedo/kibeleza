@@ -11,6 +11,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { CreateUnitSheet } from "@/components/locations/create-unit-sheet";
 import { AppShell, type ShellNavItem } from "@/components/shell/app-shell";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Badge } from "@/components/ui/badge";
@@ -59,6 +60,11 @@ const auditActionLabels: Record<string, string> = {
   "auth.password_reset.completed": "Senha redefinida",
   "auth.password_reset.failed": "Falha na redefinição de senha",
   "bootstrap.completed": "Bootstrap inicial concluído",
+  "platform.organization.provisioned": "Salão provisionado pela plataforma",
+  "platform.organization.status_changed": "Situação da organização alterada",
+  "platform.owner_invitation.reissued": "Convite de proprietário emitido",
+  "platform.owner_invitation.revoked": "Convite de proprietário revogado",
+  "location.created": "Nova unidade criada",
   "invitation.created": "Convite emitido",
   "invitation.accepted": "Convite aceito",
   "invitation.revoked": "Convite revogado",
@@ -172,12 +178,20 @@ async function OrganizationOverviewContent({
         </div>
 
         <section aria-labelledby="org-units-heading" className="space-y-3">
-          <h2
-            id="org-units-heading"
-            className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
-          >
-            Unidades cadastradas ({overview.locations.length})
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2
+              id="org-units-heading"
+              className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+            >
+              Unidades cadastradas ({overview.locations.length})
+            </h2>
+            {overview.actorPermissions.includes("locations:manage") ? (
+              <CreateUnitSheet
+                organizationSlug={overview.organizationSlug}
+                organizationName={overview.organizationName}
+              />
+            ) : null}
+          </div>
 
           {overview.locations.length === 0 ? (
             <EmptyState

@@ -5,7 +5,7 @@ const AUTH_COOKIE_PREFIX = "kibeleza";
 
 /**
  * Next.js 16 Proxy: faz apenas triagem rápida por presença de cookie de sessão.
- * A validação real de sessão persistida, revogação, vínculo e permissões
+ * A validação real de sessão persistida, superadmin global, vínculo de tenant e permissões
  * acontece sempre no servidor (Server Components, Server Actions e Route Handlers).
  */
 export function proxy(request: NextRequest) {
@@ -14,7 +14,10 @@ export function proxy(request: NextRequest) {
     getSessionCookie(request, { cookiePrefix: AUTH_COOKIE_PREFIX }),
   );
 
-  if (pathname.startsWith("/app") && !hasSessionCookie) {
+  const isProtectedPath =
+    pathname.startsWith("/app") || pathname.startsWith("/admin");
+
+  if (isProtectedPath && !hasSessionCookie) {
     const loginUrl = new URL("/entrar", request.url);
     const target = `${pathname}${search}`;
     if (target && target !== "/app") {
@@ -27,5 +30,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/app/:path*"],
+  matcher: ["/app/:path*", "/admin/:path*"],
 };

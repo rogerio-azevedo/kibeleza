@@ -9,7 +9,12 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 
-export const ORGANIZATION_STATUSES = ["active", "inactive", "archived"] as const;
+export const ORGANIZATION_STATUSES = [
+  "active",
+  "suspended",
+  "inactive",
+  "archived",
+] as const;
 export type OrganizationStatus = (typeof ORGANIZATION_STATUSES)[number];
 
 export const LOCATION_STATUSES = ["active", "inactive"] as const;
@@ -25,6 +30,7 @@ export const organizations = pgTable(
       .$type<OrganizationStatus>()
       .notNull()
       .default("active"),
+    suspendedAt: timestamp("suspended_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -39,7 +45,7 @@ export const organizations = pgTable(
     ),
     check(
       "organizations_status_chk",
-      sql`${table.status} IN ('active', 'inactive', 'archived')`,
+      sql`${table.status} IN ('active', 'suspended', 'inactive', 'archived')`,
     ),
   ],
 );

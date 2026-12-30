@@ -19,9 +19,55 @@ async function main() {
   const db = drizzle(pool, { schema });
 
   const syntheticPassword =
-    process.env.LOCAL_SEED_PASSWORD ?? "QueBeleza#2026!";
+    process.env.LOCAL_SEED_PASSWORD ?? "KiBeleza#2026!";
 
   try {
+    const existingSuperadmin = await db
+      .select({ id: schema.user.id })
+      .from(schema.user)
+      .where(eq(schema.user.email, "superadmin@exemplo.local"))
+      .limit(1);
+
+    if (existingSuperadmin.length === 0) {
+      const superHash = await hashPassword(syntheticPassword);
+      const superId = crypto.randomUUID();
+      const nowSuper = new Date();
+      await db.transaction(async (tx) => {
+        await tx.insert(schema.user).values({
+          id: superId,
+          name: "Administrador Plataforma (Sintético)",
+          email: "superadmin@exemplo.local",
+          emailVerified: true,
+          accountStatus: "active",
+          createdAt: nowSuper,
+          updatedAt: nowSuper,
+        });
+        await tx.insert(schema.account).values({
+          id: crypto.randomUUID(),
+          accountId: superId,
+          providerId: "credential",
+          userId: superId,
+          password: superHash,
+          createdAt: nowSuper,
+          updatedAt: nowSuper,
+        });
+        await tx.insert(schema.platformAdmins).values({
+          userId: superId,
+          role: "superadmin",
+          status: "active",
+          grantedBy: "local_synthetic_seed",
+        });
+        await tx.insert(schema.auditEvents).values({
+          actorUserId: superId,
+          action: "platform.superadmin.bootstrapped",
+          targetType: "platform_admin",
+          targetId: superId,
+          outcome: "succeeded",
+          metadata: { mode: "local_synthetic_fixture" },
+        });
+      });
+    }
+
     const existingOrg = await db
       .select({ id: schema.organizations.id })
       .from(schema.organizations)
@@ -266,6 +312,7 @@ async function main() {
       `Bootstrap sintético local concluído (${rolesCount.length} papéis, ${activeMemberships.length} vínculos ativos).`,
     );
     console.log("Contas sintéticas locais (somente banco descartável):");
+    console.log("  - Superadmin global (0 salões): superadmin@exemplo.local");
     console.log("  - N contextos (Proprietária): proprietaria@exemplo.local");
     console.log("  - 1 contexto (Gestor Centro): gestor.centro@exemplo.local");
     console.log("  - 1 contexto (Recepcionista): recepcao.centro@exemplo.local");

@@ -40,7 +40,11 @@ function sanitizeReturnPath(raw: unknown): string | null {
   if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
     return null;
   }
-  if (trimmed.startsWith("/app") || trimmed.startsWith("/convite/")) {
+  if (
+    trimmed.startsWith("/app") ||
+    trimmed.startsWith("/admin") ||
+    trimmed.startsWith("/convite/")
+  ) {
     return trimmed;
   }
   return null;

@@ -16,6 +16,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
+import { BRAND } from "@/lib/brand";
 
 export const metadata: Metadata = {
   title: "Referência de Design System",
@@ -50,7 +51,7 @@ export default function DesignSystemReferencePage() {
 
         <div className="space-y-1">
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-            Que Beleza — Design System v0
+            {BRAND.name} — Design System v0
           </h1>
           <p className="text-sm text-muted-foreground">
             Catálogo interno de tokens semânticos, estados e componentes base

@@ -26,6 +26,7 @@ import { Badge } from "@/components/ui/badge";
 import { BrandMark } from "@/components/ui/brand-mark";
 import { Button } from "@/components/ui/button";
 import { Sheet } from "@/components/ui/sheet";
+import { BRAND } from "@/lib/brand";
 import { cn } from "@/lib/cn";
 import {
   ROLE_LABELS,
@@ -240,7 +241,7 @@ export function AppShell({
         open={mobileMenuOpen}
         onOpenChange={setMobileMenuOpen}
         side="left"
-        title="Que Beleza"
+        title={BRAND.name}
         description={`${activeContext.organizationName}${
           activeContext.locationName ? ` · ${activeContext.locationName}` : " · Visão da organização"
         }`}

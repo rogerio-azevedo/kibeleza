@@ -2,7 +2,7 @@
 
 import { Dialog } from "@base-ui/react/dialog";
 import { X } from "lucide-react";
-import { useLayoutEffect, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { Button } from "./button";
 
 export function ConfirmDialog({
@@ -28,11 +28,16 @@ export function ConfirmDialog({
   onConfirm: () => void;
   children?: ReactNode;
 }) {
+  const onOpenChangeRef = useRef(onOpenChange);
+  useLayoutEffect(() => {
+    onOpenChangeRef.current = onOpenChange;
+  });
+
   useLayoutEffect(() => {
     return () => {
-      onOpenChange(false);
+      onOpenChangeRef.current(false);
     };
-  }, [onOpenChange]);
+  }, []);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>

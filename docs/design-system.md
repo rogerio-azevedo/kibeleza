@@ -1,4 +1,4 @@
-# Que Beleza — Design System v0
+# Ki Beleza — Design System v0
 
 **Status:** proposta inicial, 30/12/2026. **Referência:** Face2Go Platform, adaptada ao salão. Não é cópia do AppBeleza nem da marca Face2Go.
 

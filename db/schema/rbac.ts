@@ -191,6 +191,11 @@ export const invitations = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
     locationId: uuid("location_id"),
+    /**
+     * Unidade inicial opcional associada a um convite de escopo organizacional
+     * (ex.: convite de proprietário emitido no provisionamento do salão).
+     */
+    initialLocationId: uuid("initial_location_id"),
     scopeType: text("scope_type").$type<ScopeType>().notNull(),
     email: text("email").notNull(),
     roleCode: text("role_code")
@@ -223,6 +228,11 @@ export const invitations = pgTable(
       columns: [table.organizationId, table.locationId],
       foreignColumns: [locations.organizationId, locations.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "invitations_org_initial_location_fk",
+      columns: [table.organizationId, table.initialLocationId],
+      foreignColumns: [locations.organizationId, locations.id],
+    }).onDelete("set null"),
     index("invitations_org_status_idx").on(table.organizationId, table.status),
     index("invitations_org_loc_status_idx").on(
       table.organizationId,
@@ -237,6 +247,10 @@ export const invitations = pgTable(
     check(
       "invitations_scope_location_chk",
       sql`(${table.scopeType} = 'organization' AND ${table.locationId} IS NULL) OR (${table.scopeType} = 'location' AND ${table.locationId} IS NOT NULL)`,
+    ),
+    check(
+      "invitations_initial_location_scope_chk",
+      sql`${table.scopeType} = 'organization' OR ${table.initialLocationId} IS NULL`,
     ),
     check(
       "invitations_status_chk",

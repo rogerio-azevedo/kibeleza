@@ -20,6 +20,7 @@ import {
 } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { BRAND } from "@/lib/brand";
 import { formatDateTimePtBr } from "@/lib/format";
 import type { InvitationInspectionDTO } from "@/modules/invitations/service";
 
@@ -147,7 +148,7 @@ export function InvitationAcceptForm({
             </form>
           ) : (
             <div className="space-y-4">
-              <Alert variant="info" title="Você já possui conta no Que Beleza">
+              <Alert variant="info" title={`Você já possui conta no ${BRAND.name}`}>
                 Entre com sua conta existente ({inspection.maskedEmail}) para
                 confirmar este vínculo sem duplicar seu cadastro.
               </Alert>

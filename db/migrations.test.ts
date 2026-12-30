@@ -42,6 +42,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "memberships",
         "organizations",
         "permissions",
+        "platform_admins",
         "rate_limit",
         "role_assignments",
         "role_permissions",
@@ -86,10 +87,28 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         ),
       ).rejects.toThrow(/memberships_org_location_fk/);
 
+      // Valida status 'suspended' em organizations e constraint de platform_admins
+      await pool.query(
+        `UPDATE organizations SET status = 'suspended', suspended_at = now() WHERE id = $1;`,
+        [orgA.rows[0]!.id],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO platform_admins (user_id, role, granted_by) VALUES ('u-fk-test', 'admin_invalido', 'test');`,
+        ),
+      ).rejects.toThrow(/platform_admins_role_chk/);
+
       // Remove dados de teste para validar rollback limpo
       await pool.query("DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";");
 
-      // 5) Executa rollback SQL revisado na ordem reversa
+      // 5) Executa rollback SQL revisado na ordem reversa (0002 -> 0001 -> 0000)
+      const down0002 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0002_plataforma_superadmin_provisionamento_down.sql",
+        ),
+        "utf8",
+      );
       const down0001 = await readFile(
         path.resolve(
           process.cwd(),
@@ -105,6 +124,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0002);
       await pool.query(down0001);
       await pool.query(down0000);
 

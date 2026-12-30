@@ -1,6 +1,7 @@
 import { Building2, KeyRound, ShieldCheck } from "lucide-react";
 import type { ReactNode } from "react";
 import { BrandMark } from "@/components/ui/brand-mark";
+import { BRAND } from "@/lib/brand";
 
 export function AuthSplitShell({
   children,
@@ -39,7 +40,7 @@ export function AuthSplitShell({
               </svg>
             </span>
             <div>
-              <p className="text-lg font-semibold tracking-tight">Que Beleza</p>
+              <p className="text-lg font-semibold tracking-tight">{BRAND.name}</p>
               <p className="text-xs text-primary-foreground/75">
                 Operação diária de salão
               </p>
@@ -97,7 +98,7 @@ export function AuthSplitShell({
         </div>
 
         <p className="text-xs text-primary-foreground/70">
-          Que Beleza · Ambiente operacional em português (pt-BR)
+          {BRAND.name} · Ambiente operacional em português (pt-BR)
         </p>
       </aside>
 

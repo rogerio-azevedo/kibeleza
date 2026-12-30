@@ -4,6 +4,7 @@ import { drizzleAdapter } from "better-auth/adapters/drizzle";
 import { nextCookies } from "better-auth/next-js";
 import { getDb } from "@/db";
 import * as schema from "@/db/schema";
+import { BRAND } from "@/lib/brand";
 import { getServerEnv } from "@/lib/env";
 import { normalizeEmail } from "@/lib/format";
 import { deliverPasswordResetEmail } from "./email-delivery";
@@ -15,7 +16,7 @@ function buildAuthInstance() {
   const isProduction = env.NODE_ENV === "production";
 
   return betterAuth({
-    appName: "Que Beleza",
+    appName: BRAND.name,
     secret: env.BETTER_AUTH_SECRET,
     baseURL: env.BETTER_AUTH_URL,
     database: drizzleAdapter(getDb(), {

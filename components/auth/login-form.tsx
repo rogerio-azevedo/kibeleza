@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/card";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { BRAND } from "@/lib/brand";
 
 const initialState: LoginActionState = { ok: false };
 
@@ -35,7 +36,7 @@ export function LoginForm({ returnPath }: { returnPath?: string }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle className="text-2xl">Entrar no Que Beleza</CardTitle>
+        <CardTitle className="text-2xl">Entrar no {BRAND.name}</CardTitle>
         <CardDescription>
           Acesse com o e-mail e a senha vinculados à sua conta operacional.
         </CardDescription>
@@ -117,7 +118,7 @@ export function LoginForm({ returnPath }: { returnPath?: string }) {
         <div className="flex items-start gap-2.5 rounded-[10px] border border-border bg-muted/70 p-3 text-xs text-muted-foreground leading-relaxed">
           <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-primary" aria-hidden="true" />
           <p>
-            O acesso ao Que Beleza é concedido somente por convite da gestão da
+            O acesso ao {BRAND.name} é concedido somente por convite da gestão da
             sua unidade. Não há cadastro público aberto.
           </p>
         </div>

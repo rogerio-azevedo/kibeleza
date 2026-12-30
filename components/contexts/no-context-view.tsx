@@ -11,6 +11,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { BRAND } from "@/lib/brand";
 
 export function NoContextView({
   user,
@@ -39,7 +40,7 @@ export function NoContextView({
                 {user.name}
               </strong>{" "}
               ({user.email}) está autenticada, mas ainda não está vinculada a
-              nenhuma organização ou unidade ativa do Que Beleza.
+              nenhuma organização ou unidade ativa do {BRAND.name}.
             </CardDescription>
           </CardHeader>
           <CardContent className="space-y-4">

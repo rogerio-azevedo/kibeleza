@@ -1,4 +1,11 @@
-import { ArrowRight, Building2, Clock, KeyRound, MapPin } from "lucide-react";
+import {
+  ArrowRight,
+  Building2,
+  Clock,
+  KeyRound,
+  MapPin,
+  Shield,
+} from "lucide-react";
 import Link from "next/link";
 import { LogoutButton } from "@/components/shell/logout-button";
 import { Badge } from "@/components/ui/badge";
@@ -49,6 +56,47 @@ export function ContextSelectorView({
             atuar agora.
           </p>
         </div>
+
+        {contexts.isPlatformSuperadmin && contexts.platformAdminHref ? (
+          <section aria-labelledby="plataforma-heading" className="space-y-3">
+            <h2
+              id="plataforma-heading"
+              className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+            >
+              Administração global da plataforma
+            </h2>
+            <Card className="border-primary/35">
+              <CardHeader>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Badge variant="default">Superadmin global</Badge>
+                </div>
+                <CardTitle className="flex items-center gap-2 text-lg pt-1">
+                  <Shield
+                    className="h-4 w-4 shrink-0 text-primary"
+                    aria-hidden="true"
+                  />
+                  <span>Administração da plataforma</span>
+                </CardTitle>
+                <CardDescription>
+                  Escopo separado dos salões: cadastro de empresas, unidade
+                  inicial, suspensão/reativação e convites de proprietário.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={contexts.platformAdminHref}
+                  className={buttonVariants({
+                    variant: "primary",
+                    className: "w-full sm:w-auto justify-between",
+                  })}
+                >
+                  <span>Abrir painel da plataforma</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          </section>
+        ) : null}
 
         {contexts.locations.length > 0 ? (
           <section aria-labelledby="unidades-heading" className="space-y-3">

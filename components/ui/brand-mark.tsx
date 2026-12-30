@@ -1,10 +1,13 @@
+import { BRAND } from "@/lib/brand";
 import { cn } from "@/lib/cn";
 
 export function BrandMark({
   compact = false,
+  subtitle = BRAND.tagline,
   className,
 }: {
   compact?: boolean;
+  subtitle?: string;
   className?: string;
 }) {
   return (
@@ -38,10 +41,10 @@ export function BrandMark({
       {!compact && (
         <span className="flex flex-col leading-tight min-w-0">
           <span className="text-base font-semibold tracking-tight text-foreground truncate">
-            Que Beleza
+            {BRAND.name}
           </span>
           <span className="text-xs text-muted-foreground truncate">
-            Operação de salão
+            {subtitle}
           </span>
         </span>
       )}
