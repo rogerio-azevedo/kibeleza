@@ -12,14 +12,25 @@ import {
   ChevronRight,
   Clock,
   ExternalLink,
+  GripVertical,
+  Monitor,
   Plus,
   Search,
+  Smartphone,
   UserPlus,
   XCircle,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useId, useMemo, useState, useTransition } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useTransition,
+} from "react";
 import {
   createAppointmentAction,
   rescheduleAppointmentAction,
@@ -33,7 +44,10 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
-import type { AppointmentStatus } from "@/db/schema/appointments";
+import type {
+  AppointmentStatus,
+  BookingSource,
+} from "@/db/schema/appointments";
 import { cn } from "@/lib/cn";
 import {
   addDaysToIsoDate,
@@ -47,6 +61,7 @@ import {
 import {
   ALLOWED_STATUS_TRANSITIONS,
   APPOINTMENT_STATUS_LABELS,
+  BOOKING_SOURCE_LABELS,
   type AgendaProfessionalColumnDTO,
   type AppointmentDTO,
   type DayAgendaBoardDTO,
@@ -64,6 +79,103 @@ const PX_PER_MINUTE = SLOT_HEIGHT_PX / SLOT_STEP;
 
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+type AppointmentCardVisual = {
+  cardClass: string;
+  pillClass: string;
+  timeClass: string;
+  textClass: string;
+  subTextClass: string;
+  handleClass: string;
+  isProfessionalHighlight: boolean;
+};
+
+/**
+ * Esquema de cores semântico por status e origem do agendamento:
+ * - Em aberto (Recepção): Verde claro operacional
+ * - Confirmado (Recepção): Verde intenso
+ * - Veio do Profissional (em aberto/confirmado): Azul de atenção para a recepção
+ * - Concluído / Fechado: Marrom espresso
+ * - Ausência (Não compareceu): Vermelho alerta
+ * - Cancelado: Cinza tracejado riscado
+ */
+function getAppointmentCardVisual(
+  status: AppointmentStatus,
+  bookingSource: BookingSource,
+): AppointmentCardVisual {
+  const isOpen = status === "scheduled" || status === "confirmed";
+
+  if (isOpen && bookingSource === "professional") {
+    return {
+      cardClass:
+        "bg-[#E3F0FC] hover:bg-[#D5E8FA] border-[#93C0EE] border-l-[#1D63B8]",
+      pillClass: "bg-[#1D63B8] text-white",
+      timeClass: "text-[#143D73]",
+      textClass: "text-[#0F2F5A]",
+      subTextClass: "text-[#27548A]",
+      handleClass: "bg-[#1D63B8]/55 group-hover/resize:bg-[#1D63B8]",
+      isProfessionalHighlight: true,
+    };
+  }
+
+  switch (status) {
+    case "scheduled":
+      return {
+        cardClass:
+          "bg-[#E5F4EC] hover:bg-[#D8EFE3] border-[#9ED2B7] border-l-[#2E7D5B]",
+        pillClass: "bg-[#2E7D5B] text-white",
+        timeClass: "text-[#174632]",
+        textClass: "text-[#123828]",
+        subTextClass: "text-[#285E46]",
+        handleClass: "bg-[#2E7D5B]/55 group-hover/resize:bg-[#2E7D5B]",
+        isProfessionalHighlight: false,
+      };
+    case "confirmed":
+      return {
+        cardClass:
+          "bg-[#D2EDDF] hover:bg-[#C2E5D3] border-[#78BE99] border-l-[#185A3F]",
+        pillClass: "bg-[#185A3F] text-white",
+        timeClass: "text-[#0F3928]",
+        textClass: "text-[#0B2D1F]",
+        subTextClass: "text-[#1E543D]",
+        handleClass: "bg-[#185A3F]/55 group-hover/resize:bg-[#185A3F]",
+        isProfessionalHighlight: false,
+      };
+    case "completed":
+      return {
+        cardClass:
+          "bg-[#ECE4DD] hover:bg-[#E3D7CD] border-[#C7B6A8] border-l-[#594136]",
+        pillClass: "bg-[#594136] text-white",
+        timeClass: "text-[#3B2A22]",
+        textClass: "text-[#2A1D17]",
+        subTextClass: "text-[#5D473C]",
+        handleClass: "bg-[#594136]/50",
+        isProfessionalHighlight: false,
+      };
+    case "no_show":
+      return {
+        cardClass:
+          "bg-[#FDECEC] hover:bg-[#FADADA] border-[#E7A6AA] border-l-[#A62D32]",
+        pillClass: "bg-[#A62D32] text-white",
+        timeClass: "text-[#7A1E22]",
+        textClass: "text-[#63171A]",
+        subTextClass: "text-[#8C2B30]",
+        handleClass: "bg-[#A62D32]/50",
+        isProfessionalHighlight: false,
+      };
+    case "cancelled":
+      return {
+        cardClass:
+          "bg-[#F1EEEA] border-dashed border-[#BCB3AA] border-l-[#8B8178] opacity-75",
+        pillClass: "bg-[#7D736B] text-white",
+        timeClass: "text-[#615850] line-through",
+        textClass: "text-[#5A514A] line-through",
+        subTextClass: "text-[#736961]",
+        handleClass: "bg-[#7D736B]/40",
+        isProfessionalHighlight: false,
+      };
+  }
+}
 
 function statusBadgeVariant(
   status: AppointmentStatus,
@@ -86,11 +198,25 @@ function formatIsoDateBr(dateIso: string): string {
 }
 
 function makeIdempotencyKey(): string {
-  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+  if (
+    typeof crypto !== "undefined" &&
+    typeof crypto.randomUUID === "function"
+  ) {
     return `appt-${crypto.randomUUID()}`;
   }
   return `appt-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
+
+type DragInteraction = {
+  mode: "move" | "resize";
+  appointment: AppointmentDTO;
+  originClientX: number;
+  originClientY: number;
+  hasMoved: boolean;
+  previewProfId: string;
+  previewStartMinute: number;
+  previewDuration: number;
+};
 
 export function AgendaBoard({
   organizationSlug,
@@ -114,12 +240,17 @@ export function AgendaBoard({
   const profSelectId = useId();
   const bookDateId = useId();
   const bookTimeId = useId();
+  const bookSourceId = useId();
   const bookNotesId = useId();
   const reschedProfId = useId();
   const reschedDateId = useId();
   const reschedTimeId = useId();
+  const reschedDurId = useId();
   const reschedNotesId = useId();
   const cancelReasonId = useId();
+
+  const columnRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const suppressNextClickRef = useRef(false);
 
   const [selectedProfFilter, setSelectedProfFilter] = useState<string>("all");
   const [showCancelled, setShowCancelled] = useState(false);
@@ -131,6 +262,10 @@ export function AgendaBoard({
     message: string;
   } | null>(null);
   const [pending, startTransition] = useTransition();
+
+  // Interação de Drag & Drop (mover) e Resize pela borda inferior
+  const [dragState, setDragState] = useState<DragInteraction | null>(null);
+  const dragStateRef = useRef<DragInteraction | null>(null);
 
   // Sheet de novo agendamento
   const [bookingOpen, setBookingOpen] = useState(false);
@@ -160,7 +295,7 @@ export function AgendaBoard({
     DuplicateCustomerMatchDTO[]
   >([]);
 
-  // Serviço, profissional, data e horário do novo agendamento
+  // Serviço, profissional, data, horário e origem do novo agendamento
   const [serviceQuery, setServiceQuery] = useState("");
   const [selectedServiceId, setSelectedServiceId] = useState(
     board.bookableServices[0]?.id ?? "",
@@ -172,6 +307,8 @@ export function AgendaBoard({
   );
   const [bookingDate, setBookingDate] = useState(board.dateIso);
   const [bookingTime, setBookingTime] = useState("09:00");
+  const [bookingSource, setBookingSource] =
+    useState<BookingSource>("reception");
   const [bookingNotes, setBookingNotes] = useState("");
   const [slotsResultState, setSlotsResultState] = useState<{
     key: string;
@@ -185,6 +322,7 @@ export function AgendaBoard({
   const [reschedProfIdVal, setReschedProfIdVal] = useState("");
   const [reschedDateVal, setReschedDateVal] = useState(board.dateIso);
   const [reschedTimeVal, setReschedTimeVal] = useState("09:00");
+  const [reschedDurVal, setReschedDurVal] = useState("60");
   const [reschedNotesVal, setReschedNotesVal] = useState("");
   const [reschedSlots, setReschedSlots] = useState<SuggestedSlotsDTO | null>(
     null,
@@ -254,6 +392,203 @@ export function AgendaBoard({
 
   function navigateToDate(nextDateIso: string) {
     router.push(`${unitBase}/agenda?data=${encodeURIComponent(nextDateIso)}`);
+  }
+
+  const commitDragInteraction = useCallback(
+    (finalInteraction: DragInteraction) => {
+      const appt = finalInteraction.appointment;
+      const changedProf =
+        finalInteraction.previewProfId !== appt.professionalProfileId;
+      const changedTime =
+        finalInteraction.previewStartMinute !== appt.startMinute;
+      const changedDur =
+        finalInteraction.previewDuration !== appt.durationMinutesSnapshot;
+
+      if (!changedProf && !changedTime && !changedDur) {
+        return;
+      }
+
+      const targetProfName =
+        board.professionals.find(
+          (p) => p.professionalProfileId === finalInteraction.previewProfId,
+        )?.displayName ?? appt.professionalDisplayName;
+
+      setFeedback(null);
+      startTransition(async () => {
+        const res = await rescheduleAppointmentAction({
+          organizationSlug,
+          locationSlug,
+          appointmentId: appt.id,
+          expectedVersion: appt.version,
+          professionalProfileId: finalInteraction.previewProfId,
+          date: appt.dateIso,
+          startTime: formatMinutesToHHMM(finalInteraction.previewStartMinute),
+          durationMinutes: finalInteraction.previewDuration,
+          notes: appt.notes,
+        });
+
+        if (!res.ok) {
+          setFeedback({
+            type: "error",
+            message:
+              res.error ??
+              "Não foi possível mover ou redimensionar este agendamento.",
+          });
+          return;
+        }
+
+        const endLabel = formatMinutesToHHMM(
+          finalInteraction.previewStartMinute +
+            finalInteraction.previewDuration,
+        );
+        const startLabel = formatMinutesToHHMM(
+          finalInteraction.previewStartMinute,
+        );
+
+        setFeedback({
+          type: "success",
+          message:
+            finalInteraction.mode === "resize"
+              ? `Duração de ${appt.customerName} ajustada para ${finalInteraction.previewDuration} min (${startLabel}–${endLabel}).`
+              : `Agendamento de ${appt.customerName} movido para ${targetProfName} (${startLabel}–${endLabel}).`,
+        });
+        router.refresh();
+      });
+    },
+    [board.professionals, locationSlug, organizationSlug, router],
+  );
+
+  // Listeners globais de pointer para Drag & Drop e Resize pela borda inferior
+  const isInteracting = dragState !== null;
+  useEffect(() => {
+    if (!isInteracting) return;
+
+    function handlePointerMove(e: PointerEvent) {
+      const current = dragStateRef.current;
+      if (!current) return;
+
+      const dx = e.clientX - current.originClientX;
+      const dy = e.clientY - current.originClientY;
+      const movedEnough = current.hasMoved || Math.hypot(dx, dy) >= 6;
+
+      if (!movedEnough) return;
+
+      const snappedDeltaMins =
+        Math.round(dy / PX_PER_MINUTE / SLOT_STEP) * SLOT_STEP;
+
+      let nextState: DragInteraction;
+      if (current.mode === "resize") {
+        const maxDuration = Math.min(
+          600,
+          board.gridEndMinute - current.appointment.startMinute,
+        );
+        const nextDur = Math.max(
+          SLOT_STEP,
+          Math.min(
+            maxDuration,
+            current.appointment.durationMinutesSnapshot + snappedDeltaMins,
+          ),
+        );
+        nextState = {
+          ...current,
+          hasMoved: true,
+          previewDuration: nextDur,
+        };
+      } else {
+        const maxStart =
+          board.gridEndMinute - current.appointment.durationMinutesSnapshot;
+        const nextStart = Math.max(
+          board.gridStartMinute,
+          Math.min(maxStart, current.appointment.startMinute + snappedDeltaMins),
+        );
+
+        let hoveredProfId = current.previewProfId;
+        for (const [profId, el] of columnRefs.current.entries()) {
+          const rect = el.getBoundingClientRect();
+          if (e.clientX >= rect.left && e.clientX <= rect.right) {
+            hoveredProfId = profId;
+            break;
+          }
+        }
+
+        nextState = {
+          ...current,
+          hasMoved: true,
+          previewProfId: hoveredProfId,
+          previewStartMinute: nextStart,
+        };
+      }
+
+      dragStateRef.current = nextState;
+      setDragState(nextState);
+    }
+
+    function handlePointerUp() {
+      const current = dragStateRef.current;
+      dragStateRef.current = null;
+      setDragState(null);
+
+      if (!current) return;
+      if (current.hasMoved) {
+        suppressNextClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextClickRef.current = false;
+        }, 120);
+        commitDragInteraction(current);
+      }
+    }
+
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === "Escape") {
+        dragStateRef.current = null;
+        setDragState(null);
+      }
+    }
+
+    window.addEventListener("pointermove", handlePointerMove);
+    window.addEventListener("pointerup", handlePointerUp);
+    window.addEventListener("pointercancel", handlePointerUp);
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.removeEventListener("pointermove", handlePointerMove);
+      window.removeEventListener("pointerup", handlePointerUp);
+      window.removeEventListener("pointercancel", handlePointerUp);
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [
+    isInteracting,
+    board.gridStartMinute,
+    board.gridEndMinute,
+    commitDragInteraction,
+  ]);
+
+  function startCardInteraction(
+    e: React.PointerEvent,
+    appt: AppointmentDTO,
+    mode: "move" | "resize",
+  ) {
+    if (!board.canManage) return;
+    if (appt.status !== "scheduled" && appt.status !== "confirmed") return;
+    if (e.button !== 0) return;
+
+    if (mode === "resize") {
+      e.stopPropagation();
+    }
+    e.preventDefault();
+
+    const initial: DragInteraction = {
+      mode,
+      appointment: appt,
+      originClientX: e.clientX,
+      originClientY: e.clientY,
+      hasMoved: false,
+      previewProfId: appt.professionalProfileId,
+      previewStartMinute: appt.startMinute,
+      previewDuration: appt.durationMinutesSnapshot,
+    };
+    dragStateRef.current = initial;
+    setDragState(initial);
   }
 
   const fetchSlots = useCallback(
@@ -372,6 +707,7 @@ export function AgendaBoard({
     setQuickCreateError(null);
     setQuickDupMatches([]);
     setQuickCreateOpen(false);
+    setBookingSource("reception");
     setBookingIdempotencyKey(makeIdempotencyKey());
     setBookingDate(board.dateIso);
 
@@ -381,7 +717,6 @@ export function AgendaBoard({
 
     if (prefill?.professionalProfileId) {
       setSelectedBookingProfId(prefill.professionalProfileId);
-      // Escolhe o primeiro serviço habilitado para esse profissional se o atual não for
       const matchingSvc = board.bookableServices.find((s) =>
         s.enabledProfessionals.some(
           (p) => p.professionalProfileId === prefill.professionalProfileId,
@@ -484,6 +819,7 @@ export function AgendaBoard({
         serviceId: selectedServiceId,
         date: bookingDate,
         startTime: bookingTime,
+        bookingSource,
         notes: bookingNotes.trim() || null,
         idempotencyKey: bookingIdempotencyKey,
       });
@@ -491,7 +827,6 @@ export function AgendaBoard({
       if (!res.ok) {
         setBookingError(res.error ?? "Não foi possível agendar.");
         setConflictSuggestions(res.suggestedStartMinutes ?? []);
-        // Gera nova chave se falhou por validação/conflito para permitir nova tentativa com outro horário
         setBookingIdempotencyKey(makeIdempotencyKey());
         return;
       }
@@ -512,6 +847,7 @@ export function AgendaBoard({
   }
 
   function openAppointmentDetail(appt: AppointmentDTO) {
+    if (suppressNextClickRef.current) return;
     setActiveAppointment(appt);
     setRescheduleMode(false);
     setCancelMode(false);
@@ -521,6 +857,7 @@ export function AgendaBoard({
     setReschedProfIdVal(appt.professionalProfileId);
     setReschedDateVal(appt.dateIso);
     setReschedTimeVal(formatMinutesToHHMM(appt.startMinute));
+    setReschedDurVal(String(appt.durationMinutesSnapshot));
     setReschedNotesVal(appt.notes ?? "");
   }
 
@@ -558,6 +895,7 @@ export function AgendaBoard({
     if (!activeAppointment) return;
     setDetailError(null);
     setDetailConflictSuggestions([]);
+    const parsedDur = Number(reschedDurVal);
     startTransition(async () => {
       const res = await rescheduleAppointmentAction({
         organizationSlug,
@@ -567,6 +905,10 @@ export function AgendaBoard({
         professionalProfileId: reschedProfIdVal,
         date: reschedDateVal,
         startTime: reschedTimeVal,
+        durationMinutes:
+          Number.isInteger(parsedDur) && parsedDur >= 15
+            ? parsedDur
+            : activeAppointment.durationMinutesSnapshot,
         notes: reschedNotesVal.trim() || null,
       });
       if (!res.ok) {
@@ -578,7 +920,7 @@ export function AgendaBoard({
       setRescheduleMode(false);
       setFeedback({
         type: "success",
-        message: `Agendamento remarcado para ${formatIsoDateBr(reschedDateVal)} às ${reschedTimeVal}.`,
+        message: `Agendamento atualizado para ${formatIsoDateBr(reschedDateVal)} às ${reschedTimeVal}.`,
       });
       if (reschedDateVal !== board.dateIso) {
         navigateToDate(reschedDateVal);
@@ -652,9 +994,22 @@ export function AgendaBoard({
           <p className="text-sm text-muted-foreground">
             {WEEKDAY_LABELS[board.weekday]}, {formatIsoDateBr(board.dateIso)} ·{" "}
             {board.locationName}
-            {board.isOwnScheduleOnly
-              ? " · Visualização restrita aos seus próprios atendimentos."
-              : " · Clique em um horário livre para agendar."}
+            {board.isOwnScheduleOnly ? (
+              " · Visualização restrita aos seus próprios atendimentos."
+            ) : (
+              <>
+                <span className="hidden lg:inline">
+                  {" "}
+                  · Clique em um horário livre para agendar, arraste o cartão
+                  para mover ou puxe a borda inferior para estender o tempo.
+                </span>
+                <span className="lg:hidden">
+                  {" "}
+                  · Toque em um atendimento para detalhes ou em um horário livre
+                  para agendar.
+                </span>
+              </>
+            )}
           </p>
         </div>
 
@@ -671,7 +1026,7 @@ export function AgendaBoard({
         ) : null}
       </div>
 
-      {/* Controles de data e filtro de profissional */}
+      {/* Controles de data, filtros de profissional e legenda de cores */}
       <Card>
         <CardContent className="p-3.5 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -772,6 +1127,45 @@ export function AgendaBoard({
               })}
             </div>
           ) : null}
+
+          {/* Legenda semântica de cores e origem */}
+          <div
+            aria-label="Legenda de cores da agenda"
+            className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 pt-2.5 text-[11px] text-muted-foreground"
+          >
+            <span className="font-semibold uppercase tracking-wider text-foreground/80">
+              Legenda:
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-[#9ED2B7] bg-[#E5F4EC] border-l-2 border-l-[#2E7D5B]" />
+              Em aberto
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-[#78BE99] bg-[#D2EDDF] border-l-2 border-l-[#185A3F]" />
+              Confirmado
+            </span>
+            <span className="inline-flex items-center gap-1.5 font-medium text-[#143D73]">
+              <span className="h-3 w-3 rounded-xs border border-[#93C0EE] bg-[#E3F0FC] border-l-2 border-l-[#1D63B8]" />
+              <Smartphone className="h-3 w-3" aria-hidden="true" />
+              Via Profissional (App)
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-[#C7B6A8] bg-[#ECE4DD] border-l-2 border-l-[#594136]" />
+              Concluído
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-[#E7A6AA] bg-[#FDECEC] border-l-2 border-l-[#A62D32]" />
+              Ausência
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-dashed border-[#BCB3AA] bg-[#F1EEEA]" />
+              Cancelado
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-3 w-3 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
+              Bloqueio
+            </span>
+          </div>
         </CardContent>
       </Card>
 
@@ -798,8 +1192,16 @@ export function AgendaBoard({
         />
       ) : (
         <>
-          {/* VISUALIZAÇÃO DESKTOP: GRADE POR PROFISSIONAL (15 MIN) */}
-          <div className="hidden lg:block rounded-[10px] border border-border bg-card overflow-x-auto">
+          {/* VISUALIZAÇÃO DESKTOP: GRADE POR PROFISSIONAL COM DRAG & DROP + RESIZE */}
+          <div
+            className={cn(
+              "hidden lg:block rounded-[10px] border border-border bg-card overflow-x-auto",
+              dragState?.hasMoved &&
+                (dragState.mode === "resize"
+                  ? "select-none cursor-ns-resize"
+                  : "select-none cursor-grabbing"),
+            )}
+          >
             <div
               className="min-w-[640px]"
               style={{
@@ -819,10 +1221,18 @@ export function AgendaBoard({
                     a.professionalProfileId === col.professionalProfileId &&
                     a.status !== "cancelled",
                 ).length;
+                const isDropTarget =
+                  dragState?.hasMoved &&
+                  dragState.mode === "move" &&
+                  dragState.previewProfId === col.professionalProfileId;
+
                 return (
                   <div
                     key={col.professionalProfileId}
-                    className="sticky top-0 z-10 border-b border-r last:border-r-0 border-border bg-card px-3 py-2.5"
+                    className={cn(
+                      "sticky top-0 z-10 border-b border-r last:border-r-0 border-border px-3 py-2.5 transition-colors",
+                      isDropTarget ? "bg-accent/55" : "bg-card",
+                    )}
                   >
                     <div className="flex items-center justify-between gap-2">
                       <div className="flex items-center gap-2 min-w-0">
@@ -882,16 +1292,28 @@ export function AgendaBoard({
 
               {/* Colunas de cada profissional */}
               {visibleProfessionals.map((col) => {
-                const swatch =
-                  PROFESSIONAL_COLOR_SWATCH_CLASSES[col.colorToken];
                 const colAppts = visibleAppointments.filter(
                   (a) => a.professionalProfileId === col.professionalProfileId,
                 );
                 const totalHeightPx = timeTicks.length * SLOT_HEIGHT_PX;
+                const moveGhostHere =
+                  dragState?.hasMoved &&
+                  dragState.mode === "move" &&
+                  dragState.previewProfId === col.professionalProfileId
+                    ? dragState
+                    : null;
 
                 return (
                   <div
                     key={col.professionalProfileId}
+                    ref={(el) => {
+                      if (el) {
+                        columnRefs.current.set(col.professionalProfileId, el);
+                      } else {
+                        columnRefs.current.delete(col.professionalProfileId);
+                      }
+                    }}
+                    data-professional-column={col.professionalProfileId}
                     style={{ height: `${totalHeightPx}px` }}
                     className="relative border-r last:border-r-0 border-border bg-background/50"
                   >
@@ -919,19 +1341,22 @@ export function AgendaBoard({
                             isHour
                               ? "border-t border-border"
                               : "border-t border-border/35",
-                            !inWork && "bg-muted/65",
+                            !inWork && "bg-[#EFEBE6]",
                             inWork && !inBlock && "bg-card",
                             isClickable &&
+                              !dragState?.hasMoved &&
                               "hover:bg-accent/35 cursor-pointer group",
                           )}
                           onClick={
                             isClickable
-                              ? () =>
+                              ? () => {
+                                  if (suppressNextClickRef.current) return;
                                   openBookingSheet({
                                     professionalProfileId:
                                       col.professionalProfileId,
                                     startMinute: minute,
-                                  })
+                                  });
+                                }
                               : undefined
                           }
                           role={isClickable ? "button" : undefined}
@@ -956,7 +1381,7 @@ export function AgendaBoard({
                               : undefined
                           }
                         >
-                          {isClickable ? (
+                          {isClickable && !dragState?.hasMoved ? (
                             <span className="pointer-events-none hidden group-hover:inline-flex absolute right-1.5 top-0.5 text-[10px] font-medium text-primary">
                               + {formatMinutesToHHMM(minute)}
                             </span>
@@ -981,7 +1406,7 @@ export function AgendaBoard({
                         <div
                           key={`blk-${i}`}
                           style={{ top: `${top}px`, height: `${height}px` }}
-                          className="pointer-events-none absolute inset-x-1 z-10 overflow-hidden rounded-[8px] border border-warning-border bg-warning-surface/90 px-2 py-1 text-[11px] text-warning"
+                          className="pointer-events-none absolute inset-x-1 z-10 overflow-hidden rounded-[8px] border border-[#A7B5C4] bg-[#E6EBF0]/95 px-2 py-1 text-[11px] text-[#2F4154]"
                         >
                           <p className="font-semibold truncate">
                             Bloqueio · {formatMinutesToHHMM(blk.startMinute)}–
@@ -994,59 +1419,205 @@ export function AgendaBoard({
                       );
                     })}
 
-                    {/* Camada de agendamentos posicionados em minutos reais */}
+                    {/* Ghost de destino durante Drag & Drop (mover) */}
+                    {moveGhostHere ? (
+                      <div
+                        style={{
+                          top: `${(moveGhostHere.previewStartMinute - board.gridStartMinute) * PX_PER_MINUTE}px`,
+                          height: `${Math.max(38, moveGhostHere.previewDuration * PX_PER_MINUTE - 2)}px`,
+                        }}
+                        className="pointer-events-none absolute inset-x-1 z-30 flex flex-col justify-between rounded-[8px] border-2 border-dashed border-primary bg-primary/15 px-2 py-1 text-left shadow-md"
+                      >
+                        <div className="space-y-0.5">
+                          <span className="inline-block rounded-xs bg-primary px-1.5 py-0.25 text-[10px] font-semibold text-primary-foreground">
+                            Soltar em{" "}
+                            {formatMinutesToHHMM(
+                              moveGhostHere.previewStartMinute,
+                            )}
+                            –
+                            {formatMinutesToHHMM(
+                              moveGhostHere.previewStartMinute +
+                                moveGhostHere.previewDuration,
+                            )}
+                          </span>
+                          <p className="truncate text-xs font-semibold text-foreground">
+                            {moveGhostHere.appointment.customerName}
+                          </p>
+                        </div>
+                      </div>
+                    ) : null}
+
+                    {/* Camada de agendamentos com Drag & Drop + Alça de Resize (=) */}
                     {colAppts.map((appt) => {
+                      const isBeingMoved =
+                        dragState?.hasMoved &&
+                        dragState.mode === "move" &&
+                        dragState.appointment.id === appt.id;
+                      const isBeingResized =
+                        dragState?.hasMoved &&
+                        dragState.mode === "resize" &&
+                        dragState.appointment.id === appt.id;
+
+                      const effectiveDuration = isBeingResized
+                        ? dragState.previewDuration
+                        : appt.durationMinutesSnapshot;
+                      const effectiveEndMinute =
+                        appt.startMinute + effectiveDuration;
+
                       const clampedStart = Math.max(
                         appt.startMinute,
                         board.gridStartMinute,
                       );
                       const clampedEnd = Math.min(
-                        appt.endMinute,
+                        effectiveEndMinute,
                         board.gridEndMinute,
                       );
                       const top =
                         (clampedStart - board.gridStartMinute) * PX_PER_MINUTE;
                       const height = Math.max(
-                        38,
+                        40,
                         (clampedEnd - clampedStart) * PX_PER_MINUTE - 2,
                       );
-                      const isCancelled = appt.status === "cancelled";
+
+                      const visual = getAppointmentCardVisual(
+                        appt.status,
+                        appt.bookingSource,
+                      );
+                      const canDragOrResize =
+                        board.canManage &&
+                        (appt.status === "scheduled" ||
+                          appt.status === "confirmed");
 
                       return (
-                        <button
+                        <div
                           key={appt.id}
-                          type="button"
+                          data-appointment-card={appt.id}
+                          title={`${appt.customerName} — ${appt.serviceNameSnapshot} (${effectiveDuration} min)${visual.isProfessionalHighlight ? " · Via Profissional (App)" : ""}`}
+                          role="button"
+                          tabIndex={0}
+                          onPointerDown={
+                            canDragOrResize
+                              ? (e) => startCardInteraction(e, appt, "move")
+                              : undefined
+                          }
                           onClick={() => openAppointmentDetail(appt)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              openAppointmentDetail(appt);
+                            }
+                          }}
                           style={{ top: `${top}px`, height: `${height}px` }}
                           className={cn(
-                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-border border-l-4 px-2 py-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring cursor-pointer",
-                            swatch.border,
-                            isCancelled
-                              ? "bg-muted/80 opacity-65 line-through"
-                              : swatch.surface,
+                            "absolute inset-x-1 z-20 flex flex-col justify-between overflow-hidden rounded-[8px] border border-l-4 px-2 pt-1 text-left shadow-xs transition-shadow hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            canDragOrResize
+                              ? "pb-3 cursor-grab active:cursor-grabbing"
+                              : "pb-1 cursor-pointer",
+                            visual.cardClass,
+                            isBeingMoved && "opacity-35",
+                            isBeingResized && "z-30 ring-2 ring-primary shadow-md",
                           )}
                         >
                           <div className="min-w-0 space-y-0.5">
                             <div className="flex items-center justify-between gap-1">
-                              <span className="text-[11px] font-semibold text-foreground">
+                              <span
+                                className={cn(
+                                  "inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap tabular-nums text-[11px] font-semibold leading-tight",
+                                  visual.timeClass,
+                                )}
+                              >
+                                {canDragOrResize ? (
+                                  <GripVertical
+                                    className="h-3 w-3 shrink-0 opacity-55"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
                                 {formatMinutesToHHMM(appt.startMinute)}–
-                                {formatMinutesToHHMM(appt.endMinute)}
+                                {formatMinutesToHHMM(effectiveEndMinute)}
                               </span>
-                              <span className="truncate rounded-full bg-card/90 px-1.5 py-0.25 text-[10px] font-medium text-foreground">
-                                {APPOINTMENT_STATUS_LABELS[appt.status]}
+                              <span
+                                title={
+                                  visual.isProfessionalHighlight
+                                    ? "Agendado via Profissional (App)"
+                                    : APPOINTMENT_STATUS_LABELS[appt.status]
+                                }
+                                className={cn(
+                                  "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full px-1.5 py-0.25 text-[10px] font-semibold leading-tight",
+                                  visual.pillClass,
+                                )}
+                              >
+                                {visual.isProfessionalHighlight ? (
+                                  <Smartphone
+                                    className="h-2.5 w-2.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : appt.status === "no_show" ? (
+                                  <AlertTriangle
+                                    className="h-2.5 w-2.5 shrink-0"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                                <span className="truncate">
+                                  {visual.isProfessionalHighlight
+                                    ? "Prof."
+                                    : APPOINTMENT_STATUS_LABELS[appt.status]}
+                                </span>
                               </span>
                             </div>
-                            <p className="truncate text-xs font-semibold text-foreground">
+
+                            <p
+                              className={cn(
+                                "truncate text-xs font-semibold leading-tight",
+                                visual.textClass,
+                              )}
+                            >
                               {appt.customerName}
                             </p>
-                            {height >= 54 ? (
-                              <p className="truncate text-[11px] text-muted-foreground">
+
+                            {(canDragOrResize ? height >= 70 : height >= 56) ? (
+                              <p
+                                className={cn(
+                                  "truncate text-[11px] leading-tight",
+                                  visual.subTextClass,
+                                )}
+                              >
                                 {appt.serviceNameSnapshot} ·{" "}
-                                {appt.durationMinutesSnapshot} min
+                                {effectiveDuration} min
                               </p>
                             ) : null}
                           </div>
-                        </button>
+
+                          {/* Alça inferior (=) para estender/reduzir duração arrastando */}
+                          {canDragOrResize ? (
+                            <div
+                              data-resize-handle={appt.id}
+                              role="separator"
+                              aria-orientation="horizontal"
+                              aria-label={`Arrastar borda inferior para ajustar duração de ${appt.customerName}`}
+                              title="Arraste para aumentar ou diminuir a duração"
+                              onPointerDown={(e) =>
+                                startCardInteraction(e, appt, "resize")
+                              }
+                              onClick={(e) => e.stopPropagation()}
+                              className="group/resize absolute inset-x-0 bottom-0 flex h-3.5 items-center justify-center cursor-ns-resize hover:bg-foreground/10"
+                            >
+                              <div className="flex flex-col gap-[2px]">
+                                <span
+                                  className={cn(
+                                    "block h-[1.5px] w-5 rounded-full transition-colors",
+                                    visual.handleClass,
+                                  )}
+                                />
+                                <span
+                                  className={cn(
+                                    "block h-[1.5px] w-5 rounded-full transition-colors",
+                                    visual.handleClass,
+                                  )}
+                                />
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
                       );
                     })}
                   </div>
@@ -1116,7 +1687,7 @@ export function AgendaBoard({
                       {activeMobileProf.blockedIntervals.map((b, idx) => (
                         <div
                           key={idx}
-                          className="rounded-[8px] border border-warning-border bg-warning-surface px-3 py-2 text-xs text-warning"
+                          className="rounded-[8px] border border-[#A7B5C4] bg-[#E6EBF0] px-3 py-2 text-xs text-[#2F4154]"
                         >
                           Bloqueio: {formatMinutesToHHMM(b.startMinute)}–
                           {formatMinutesToHHMM(b.endMinute)}
@@ -1147,32 +1718,66 @@ export function AgendaBoard({
                             a.professionalProfileId ===
                             activeMobileProf.professionalProfileId,
                         )
-                        .map((appt) => (
-                          <button
-                            key={appt.id}
-                            type="button"
-                            onClick={() => openAppointmentDetail(appt)}
-                            className="w-full rounded-[10px] border border-border bg-muted/35 p-3 text-left space-y-1 cursor-pointer hover:bg-muted/60"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-2">
-                              <span className="text-sm font-semibold text-foreground">
-                                {formatMinutesToHHMM(appt.startMinute)}–
-                                {formatMinutesToHHMM(appt.endMinute)}
-                              </span>
-                              <Badge variant={statusBadgeVariant(appt.status)}>
-                                {APPOINTMENT_STATUS_LABELS[appt.status]}
-                              </Badge>
-                            </div>
-                            <p className="text-sm font-medium text-foreground">
-                              {appt.customerName}
-                            </p>
-                            <p className="text-xs text-muted-foreground">
-                              {appt.serviceNameSnapshot} ·{" "}
-                              {appt.durationMinutesSnapshot} min ·{" "}
-                              {formatPriceCentsPtBr(appt.priceCentsSnapshot)}
-                            </p>
-                          </button>
-                        ))
+                        .map((appt) => {
+                          const visual = getAppointmentCardVisual(
+                            appt.status,
+                            appt.bookingSource,
+                          );
+                          return (
+                            <button
+                              key={appt.id}
+                              type="button"
+                              onClick={() => openAppointmentDetail(appt)}
+                              className={cn(
+                                "w-full rounded-[10px] border border-l-4 p-3 text-left space-y-1 cursor-pointer",
+                                visual.cardClass,
+                              )}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span
+                                  className={cn(
+                                    "text-sm font-semibold",
+                                    visual.timeClass,
+                                  )}
+                                >
+                                  {formatMinutesToHHMM(appt.startMinute)}–
+                                  {formatMinutesToHHMM(appt.endMinute)}
+                                </span>
+                                <span
+                                  className={cn(
+                                    "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                                    visual.pillClass,
+                                  )}
+                                >
+                                  {visual.isProfessionalHighlight ? (
+                                    <Smartphone
+                                      className="h-3 w-3"
+                                      aria-hidden="true"
+                                    />
+                                  ) : null}
+                                  {visual.isProfessionalHighlight
+                                    ? "Via Profissional"
+                                    : APPOINTMENT_STATUS_LABELS[appt.status]}
+                                </span>
+                              </div>
+                              <p
+                                className={cn(
+                                  "text-sm font-medium",
+                                  visual.textClass,
+                                )}
+                              >
+                                {appt.customerName}
+                              </p>
+                              <p
+                                className={cn("text-xs", visual.subTextClass)}
+                              >
+                                {appt.serviceNameSnapshot} ·{" "}
+                                {appt.durationMinutesSnapshot} min ·{" "}
+                                {formatPriceCentsPtBr(appt.priceCentsSnapshot)}
+                              </p>
+                            </button>
+                          );
+                        })
                     )}
                   </div>
 
@@ -1250,7 +1855,7 @@ export function AgendaBoard({
             </Alert>
           ) : null}
 
-          {/* Passo 1: Cliente (buscar ou cadastrar rápido sem sair do fluxo!) */}
+          {/* Passo 1: Cliente */}
           <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
             <div className="flex items-center justify-between gap-2">
               <span className="text-sm font-semibold text-foreground">
@@ -1352,7 +1957,11 @@ export function AgendaBoard({
                     disabled={quickCreateLoading}
                   />
                 </Field>
-                <Field label="Celular / WhatsApp" htmlFor={quickPhoneId} required>
+                <Field
+                  label="Celular / WhatsApp"
+                  htmlFor={quickPhoneId}
+                  required
+                >
                   <Input
                     id={quickPhoneId}
                     type="tel"
@@ -1382,28 +1991,26 @@ export function AgendaBoard({
               </div>
             ) : (
               <div className="space-y-2">
-                <div className="flex gap-2">
-                  <div className="relative flex-1">
-                    <label htmlFor={custSearchId} className="sr-only">
-                      Buscar cliente
-                    </label>
-                    <Search
-                      className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      id={custSearchId}
-                      type="search"
-                      autoComplete="off"
-                      placeholder="Buscar por nome ou celular..."
-                      value={customerQuery}
-                      onChange={(e) => {
-                        setCustomerQuery(e.target.value);
-                        void loadCustomers(e.target.value);
-                      }}
-                      className="pl-9 min-h-10"
-                    />
-                  </div>
+                <div className="relative">
+                  <label htmlFor={custSearchId} className="sr-only">
+                    Buscar cliente
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    id={custSearchId}
+                    type="search"
+                    autoComplete="off"
+                    placeholder="Buscar por nome ou celular..."
+                    value={customerQuery}
+                    onChange={(e) => {
+                      setCustomerQuery(e.target.value);
+                      void loadCustomers(e.target.value);
+                    }}
+                    className="pl-9 min-h-10"
+                  />
                 </div>
 
                 {searchingCustomers ? (
@@ -1443,7 +2050,7 @@ export function AgendaBoard({
             )}
           </div>
 
-          {/* Passo 2: Serviço + Profissional */}
+          {/* Passo 2 e 3: Serviço e Profissional */}
           <div className="space-y-3">
             <Field label="Pesquisar serviço" htmlFor={svcFilterId}>
               <Input
@@ -1472,11 +2079,19 @@ export function AgendaBoard({
               </select>
             </Field>
 
-            <Field label="3. Profissional habilitado" htmlFor={profSelectId} required>
+            <Field
+              label="3. Profissional habilitado"
+              htmlFor={profSelectId}
+              required
+            >
               <select
                 id={profSelectId}
                 value={selectedBookingProfId}
-                onChange={(e) => setSelectedBookingProfId(e.target.value)}
+                onChange={(e) => {
+                  setSelectedBookingProfId(e.target.value);
+                  setBookingError(null);
+                  setConflictSuggestions([]);
+                }}
                 className={selectClassName}
               >
                 {(currentService?.enabledProfessionals ?? []).map((p) => (
@@ -1512,7 +2127,7 @@ export function AgendaBoard({
             ) : null}
           </div>
 
-          {/* Passo 4: Data e horário */}
+          {/* Passo 4: Data, horário e origem */}
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="4. Data" htmlFor={bookDateId} required>
               <Input
@@ -1520,7 +2135,11 @@ export function AgendaBoard({
                 type="date"
                 autoComplete="off"
                 value={bookingDate}
-                onChange={(e) => setBookingDate(e.target.value)}
+                onChange={(e) => {
+                  setBookingDate(e.target.value);
+                  setBookingError(null);
+                  setConflictSuggestions([]);
+                }}
               />
             </Field>
             <Field label="Horário de início" htmlFor={bookTimeId} required>
@@ -1534,7 +2153,6 @@ export function AgendaBoard({
             </Field>
           </div>
 
-          {/* Sugestões de horários livres */}
           <div className="space-y-1.5">
             <p className="text-xs font-medium text-muted-foreground">
               Horários livres sugeridos para este serviço:
@@ -1573,7 +2191,31 @@ export function AgendaBoard({
             )}
           </div>
 
-          <Field label="Observações do atendimento (opcional)" htmlFor={bookNotesId}>
+          <Field
+            label="Origem do agendamento"
+            htmlFor={bookSourceId}
+            hint="Agendamentos vindos do profissional aparecem em azul na agenda para atenção da recepção."
+          >
+            <select
+              id={bookSourceId}
+              value={bookingSource}
+              onChange={(e) =>
+                setBookingSource(e.target.value as BookingSource)
+              }
+              className={selectClassName}
+            >
+              <option value="reception">Recepção</option>
+              <option value="professional">
+                Profissional (App / solicitação)
+              </option>
+              <option value="online">Agendamento online</option>
+            </select>
+          </Field>
+
+          <Field
+            label="Observações do atendimento (opcional)"
+            htmlFor={bookNotesId}
+          >
             <textarea
               id={bookNotesId}
               rows={2}
@@ -1597,7 +2239,7 @@ export function AgendaBoard({
         </div>
       </Sheet>
 
-      {/* SHEET: DETALHES, STATUS, REMARCAÇÃO E CANCELAMENTO */}
+      {/* SHEET: DETALHES, STATUS, REMARCAÇÃO / DURAÇÃO E CANCELAMENTO */}
       <Sheet
         open={activeAppointment !== null}
         onOpenChange={(open) => {
@@ -1642,9 +2284,22 @@ export function AgendaBoard({
 
             <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <Badge variant={statusBadgeVariant(activeAppointment.status)}>
-                  {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={statusBadgeVariant(activeAppointment.status)}>
+                    {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
+                  </Badge>
+                  {activeAppointment.bookingSource === "professional" ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-[#1D63B8] px-2.5 py-0.5 text-xs font-medium text-white">
+                      <Smartphone className="h-3 w-3" aria-hidden="true" />
+                      {BOOKING_SOURCE_LABELS.professional}
+                    </span>
+                  ) : (
+                    <Badge variant="outline">
+                      <Monitor className="h-3 w-3" aria-hidden="true" />
+                      {BOOKING_SOURCE_LABELS[activeAppointment.bookingSource]}
+                    </Badge>
+                  )}
+                </div>
                 <span className="text-[11px] text-muted-foreground">
                   Versão {activeAppointment.version}
                 </span>
@@ -1669,7 +2324,7 @@ export function AgendaBoard({
                   Profissional: {activeAppointment.professionalDisplayName}
                 </p>
                 <p className="text-muted-foreground">
-                  Duração registrada:{" "}
+                  Duração:{" "}
                   <strong>
                     {activeAppointment.durationMinutesSnapshot} min
                   </strong>{" "}
@@ -1746,7 +2401,7 @@ export function AgendaBoard({
                     onClick={() => handleTransitionStatus("no_show")}
                   >
                     <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
-                    Não compareceu
+                    Registrar ausência
                   </Button>
                 </div>
 
@@ -1760,7 +2415,9 @@ export function AgendaBoard({
                     }}
                   >
                     <CalendarClock className="h-3.5 w-3.5" aria-hidden="true" />
-                    {rescheduleMode ? "Fechar remarcação" : "Remarcar horário"}
+                    {rescheduleMode
+                      ? "Fechar remarcação"
+                      : "Remarcar / ajustar duração"}
                   </Button>
                   <Button
                     variant="ghost"
@@ -1776,7 +2433,7 @@ export function AgendaBoard({
                   </Button>
                 </div>
 
-                {/* Formulário de remarcação atômica */}
+                {/* Formulário de remarcação e ajuste de duração */}
                 {rescheduleMode ? (
                   <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
                     <Field label="Profissional" htmlFor={reschedProfId}>
@@ -1794,8 +2451,8 @@ export function AgendaBoard({
                       </select>
                     </Field>
 
-                    <div className="grid gap-3 sm:grid-cols-2">
-                      <Field label="Nova data" htmlFor={reschedDateId}>
+                    <div className="grid gap-3 sm:grid-cols-3">
+                      <Field label="Data" htmlFor={reschedDateId}>
                         <Input
                           id={reschedDateId}
                           type="date"
@@ -1804,13 +2461,25 @@ export function AgendaBoard({
                           onChange={(e) => setReschedDateVal(e.target.value)}
                         />
                       </Field>
-                      <Field label="Novo horário" htmlFor={reschedTimeId}>
+                      <Field label="Início" htmlFor={reschedTimeId}>
                         <Input
                           id={reschedTimeId}
                           type="time"
                           autoComplete="off"
                           value={reschedTimeVal}
                           onChange={(e) => setReschedTimeVal(e.target.value)}
+                        />
+                      </Field>
+                      <Field label="Duração (min)" htmlFor={reschedDurId}>
+                        <Input
+                          id={reschedDurId}
+                          type="number"
+                          min={15}
+                          max={600}
+                          step={15}
+                          autoComplete="off"
+                          value={reschedDurVal}
+                          onChange={(e) => setReschedDurVal(e.target.value)}
                         />
                       </Field>
                     </div>
@@ -1855,7 +2524,7 @@ export function AgendaBoard({
                       disabled={pending}
                       onClick={handleSubmitReschedule}
                     >
-                      {pending ? "Remarcando..." : "Salvar remarcação"}
+                      {pending ? "Salvando..." : "Salvar remarcação"}
                       <ArrowRight className="h-4 w-4" aria-hidden="true" />
                     </Button>
                   </div>

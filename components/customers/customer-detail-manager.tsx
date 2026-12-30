@@ -48,6 +48,7 @@ import {
 } from "@/lib/time-slots";
 import {
   APPOINTMENT_STATUS_LABELS,
+  BOOKING_SOURCE_LABELS,
   type CustomerAppointmentHistoryItemDTO,
 } from "@/modules/appointments/schemas";
 import {
@@ -720,19 +721,26 @@ function CustomerDetailInner({
                         <span className="font-semibold text-foreground">
                           {item.serviceNameSnapshot}
                         </span>
-                        <Badge
-                          variant={
-                            item.status === "completed" ||
-                            item.status === "confirmed"
-                              ? "success"
-                              : item.status === "cancelled" ||
-                                  item.status === "no_show"
-                                ? "destructive"
-                                : "info"
-                          }
-                        >
-                          {APPOINTMENT_STATUS_LABELS[item.status]}
-                        </Badge>
+                        <div className="flex flex-wrap items-center gap-1">
+                          {item.bookingSource === "professional" ? (
+                            <Badge variant="info">
+                              {BOOKING_SOURCE_LABELS[item.bookingSource]}
+                            </Badge>
+                          ) : null}
+                          <Badge
+                            variant={
+                              item.status === "completed" ||
+                              item.status === "confirmed"
+                                ? "success"
+                                : item.status === "cancelled" ||
+                                    item.status === "no_show"
+                                  ? "destructive"
+                                  : "info"
+                            }
+                          >
+                            {APPOINTMENT_STATUS_LABELS[item.status]}
+                          </Badge>
+                        </div>
                       </div>
                       <p className="text-muted-foreground">
                         {item.dateIso.split("-").reverse().join("/")} ·{" "}

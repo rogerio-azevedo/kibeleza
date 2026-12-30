@@ -1,0 +1,2 @@
+ALTER TABLE "appointments" ADD COLUMN "booking_source" text DEFAULT 'reception' NOT NULL;--> statement-breakpoint
+ALTER TABLE "appointments" ADD CONSTRAINT "appointments_booking_source_chk" CHECK ("appointments"."booking_source" IN ('reception', 'professional', 'online'));

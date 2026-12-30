@@ -160,7 +160,14 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0006 -> 0005 -> 0004 -> 0003 -> 0002 -> 0001 -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0007 -> 0006 -> 0005 -> 0004 -> 0003 -> 0002 -> 0001 -> 0000)
+      const down0007 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0007_origem_agendamento_down.sql",
+        ),
+        "utf8",
+      );
       const down0006 = await readFile(
         path.resolve(
           process.cwd(),
@@ -211,6 +218,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0007);
       await pool.query(down0006);
       await pool.query(down0005);
       await pool.query(down0004);

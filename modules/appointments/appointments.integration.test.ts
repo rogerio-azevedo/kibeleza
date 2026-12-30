@@ -1006,4 +1006,226 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
     );
     expect(crossTenantCancel.status).toBe(404);
   });
+
+  it("persiste origem do agendamento (bookingSource), estende/reduz duração com validação de conflito e permite mover entre profissionais", async () => {
+    // 1) Cria agendamento originado pelo Profissional (09:00–10:00) e outro padrão (Recepção) às 10:30–11:30
+    const profOrigRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer1Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "09:00",
+          bookingSource: "professional",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(profOrigRes.status).toBe(201);
+    const { appointment: blueAppt } = await profOrigRes.json();
+    expect(blueAppt.bookingSource).toBe("professional");
+    expect(blueAppt.durationMinutesSnapshot).toBe(60);
+
+    const recepOrigRes = await createAppointmentRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments",
+        "POST",
+        recepCookie,
+        {
+          customerProfileId: customer2Id,
+          professionalProfileId: prof1Id,
+          serviceId: serviceEscovaId,
+          date: TEST_DATE,
+          startTime: "10:30",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    expect(recepOrigRes.status).toBe(201);
+    const { appointment: nextAppt } = await recepOrigRes.json();
+    expect(nextAppt.bookingSource).toBe("reception");
+
+    // GET da agenda devolve bookingSource corretamente
+    const boardRes = await getAgendaRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments?date=${TEST_DATE}`,
+        "GET",
+        recepCookie,
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+    const boardJson = await boardRes.json();
+    const fetchedBlue = boardJson.appointments.find(
+      (a: { id: string }) => a.id === blueAppt.id,
+    );
+    expect(fetchedBlue?.bookingSource).toBe("professional");
+
+    // 2) Estender duração de 60 -> 90 min (09:00–10:30, encostando exatamente no próximo às 10:30) -> 200 OK!
+    const resizeOkRes = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${blueAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 1,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "09:00",
+          durationMinutes: 90,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: blueAppt.id,
+        }),
+      },
+    );
+    expect(resizeOkRes.status).toBe(200);
+    const resized = await resizeOkRes.json();
+    expect(resized.durationMinutesSnapshot).toBe(90);
+    expect(resized.endMinute).toBe(10 * 60 + 30);
+    expect(resized.bookingSource).toBe("professional");
+    expect(resized.version).toBe(2);
+
+    // 3) Tentar estender para 105 min (09:00–10:45, invadindo o agendamento de 10:30) -> 409 CONFLICT!
+    const resizeOverlapRes = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${blueAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 2,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "09:00",
+          durationMinutes: 105,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: blueAppt.id,
+        }),
+      },
+    );
+    expect(resizeOverlapRes.status).toBe(409);
+
+    // 4) Tentar estender o agendamento de 10:30 para 120 min (10:30–12:30, cruzando pausa de almoço 12:00–13:00) -> 409 CONFLICT!
+    const resizeLunchRes = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${nextAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 1,
+          professionalProfileId: prof1Id,
+          date: TEST_DATE,
+          startTime: "10:30",
+          durationMinutes: 120,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: nextAppt.id,
+        }),
+      },
+    );
+    expect(resizeLunchRes.status).toBe(409);
+
+    // 5) Arrastar para outra profissional (prof2) SEM habilitação do serviço -> 400 BAD REQUEST
+    const crossProfDenied = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${blueAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 2,
+          professionalProfileId: prof2Id,
+          date: TEST_DATE,
+          startTime: "14:00",
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: blueAppt.id,
+        }),
+      },
+    );
+    expect(crossProfDenied.status).toBe(400);
+
+    // Habilita Escova para prof2 na Unidade Centro e arrasta (09:00 prof1 -> 14:00 prof2 com 75 min)
+    await upsertProfLinkRoute(
+      jsonReq(
+        "http://localhost:3000/api/organizations/escovato-teste/locations/centro/services/professional-links",
+        "POST",
+        ownerCookie,
+        {
+          professionalProfileId: prof2Id,
+          serviceId: serviceEscovaId,
+          enabled: true,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+        }),
+      },
+    );
+
+    const crossProfOk = await rescheduleAppointmentRoute(
+      jsonReq(
+        `http://localhost:3000/api/organizations/escovato-teste/locations/centro/appointments/${blueAppt.id}`,
+        "PATCH",
+        recepCookie,
+        {
+          expectedVersion: 2,
+          professionalProfileId: prof2Id,
+          date: TEST_DATE,
+          startTime: "14:00",
+          durationMinutes: 75,
+        },
+      ),
+      {
+        params: Promise.resolve({
+          organizationSlug: orgA.slug,
+          locationSlug: locA1.slug,
+          appointmentId: blueAppt.id,
+        }),
+      },
+    );
+    expect(crossProfOk.status).toBe(200);
+    const moved = await crossProfOk.json();
+    expect(moved.professionalProfileId).toBe(prof2Id);
+    expect(moved.startMinute).toBe(14 * 60);
+    expect(moved.durationMinutesSnapshot).toBe(75);
+    expect(moved.endMinute).toBe(15 * 60 + 15);
+    expect(moved.bookingSource).toBe("professional");
+  });
 });

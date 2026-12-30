@@ -156,6 +156,7 @@ async function loadAppointmentDtoById(
       endsAt: appointments.endsAt,
       timezone: appointments.timezone,
       status: appointments.status,
+      bookingSource: appointments.bookingSource,
       notes: appointments.notes,
       cancellationReason: appointments.cancellationReason,
       cancelledAt: appointments.cancelledAt,
@@ -231,6 +232,7 @@ async function loadAppointmentDtoById(
     endsAtUtc: row.endsAt.toISOString(),
     timezone: row.timezone,
     status: row.status,
+    bookingSource: row.bookingSource,
     notes: row.notes,
     cancellationReason: row.cancellationReason,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -351,6 +353,7 @@ export async function getDayAgendaBoard(params: {
               endsAt: appointments.endsAt,
               timezone: appointments.timezone,
               status: appointments.status,
+              bookingSource: appointments.bookingSource,
               notes: appointments.notes,
               cancellationReason: appointments.cancellationReason,
               cancelledAt: appointments.cancelledAt,
@@ -443,6 +446,7 @@ export async function getDayAgendaBoard(params: {
       endsAtUtc: row.endsAt.toISOString(),
       timezone: row.timezone,
       status: row.status,
+      bookingSource: row.bookingSource,
       notes: row.notes,
       cancellationReason: row.cancellationReason,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -882,6 +886,7 @@ export async function createAppointment(params: {
         durationMinutesSnapshot: avail.effectiveDurationMinutes,
         priceCentsSnapshot: avail.effectivePriceCents,
         status: "scheduled",
+        bookingSource: data.bookingSource,
         notes: data.notes,
         idempotencyKey: data.idempotencyKey,
         version: 1,
@@ -1023,7 +1028,10 @@ export async function rescheduleAppointment(params: {
       excludeAppointmentId: existing.id,
     });
 
-    // Preserva duração histórica do agendamento (ou valida habilitação se trocou profissional)
+    const targetDurationMinutes =
+      data.durationMinutes ?? existing.durationMinutesSnapshot;
+
+    // Preserva duração histórica ou aplica nova duração quando estendido/reduzido pela recepção
     const avail = await evaluateProfessionalDayAvailability({
       db: tx,
       organizationId: scope.organizationId,
@@ -1032,7 +1040,7 @@ export async function rescheduleAppointment(params: {
       professionalProfileId: data.professionalProfileId,
       dateIso: data.date,
       serviceId: existing.serviceId,
-      explicitDurationMinutes: existing.durationMinutesSnapshot,
+      explicitDurationMinutes: targetDurationMinutes,
       busyIntervalsLocal: busy,
       stepMinutes: 15,
     });
@@ -1046,15 +1054,21 @@ export async function rescheduleAppointment(params: {
     }
 
     const startMinute = data.startTime;
-    const endMinute = startMinute + existing.durationMinutesSnapshot;
+    const endMinute = startMinute + targetDurationMinutes;
     if (
       endMinute > 1440 ||
       !isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)
     ) {
       const suggestions = avail.availableStartMinutes.slice(0, 8);
+      const isResizeOnly =
+        existing.professionalProfileId === data.professionalProfileId &&
+        data.durationMinutes !== undefined &&
+        data.durationMinutes !== existing.durationMinutesSnapshot;
       throw new DomainError(
         "CONFLICT",
-        `O novo horário (${formatMinutesToHHMM(startMinute)}) está indisponível. Escolha um horário livre sugerido.`,
+        isResizeOnly
+          ? `Não foi possível estender para ${targetDurationMinutes} min (${formatMinutesToHHMM(startMinute)}–${formatMinutesToHHMM(endMinute)}): há outro atendimento, pausa ou fim do expediente nesse intervalo.`
+          : `O novo horário (${formatMinutesToHHMM(startMinute)}–${formatMinutesToHHMM(endMinute)}) está indisponível. Escolha um horário livre sugerido.`,
         409,
         { suggestedStartMinutes: suggestions },
       );
@@ -1066,7 +1080,7 @@ export async function rescheduleAppointment(params: {
       scope.locationTimezone,
     );
     const newEndsAtUtc = new Date(
-      newStartsAtUtc.getTime() + existing.durationMinutesSnapshot * 60 * 1000,
+      newStartsAtUtc.getTime() + targetDurationMinutes * 60 * 1000,
     );
 
     const [updated] = await tx
@@ -1075,6 +1089,7 @@ export async function rescheduleAppointment(params: {
         professionalProfileId: data.professionalProfileId,
         startsAt: newStartsAtUtc,
         endsAt: newEndsAtUtc,
+        durationMinutesSnapshot: targetDurationMinutes,
         timezone: scope.locationTimezone,
         notes: data.notes,
         updatedByUserId: params.actor.userId,
@@ -1111,6 +1126,9 @@ export async function rescheduleAppointment(params: {
           newVersion: updated.version,
           dateIso: data.date,
           startMinute,
+          durationMinutes: targetDurationMinutes,
+          changedDuration:
+            targetDurationMinutes !== existing.durationMinutesSnapshot,
           changedProfessional:
             existing.professionalProfileId !== data.professionalProfileId,
         },
@@ -1299,6 +1317,7 @@ export async function listCustomerAppointments(params: {
       endsAt: appointments.endsAt,
       timezone: appointments.timezone,
       status: appointments.status,
+      bookingSource: appointments.bookingSource,
       notes: appointments.notes,
     })
     .from(appointments)
@@ -1343,6 +1362,7 @@ export async function listCustomerAppointments(params: {
           : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot),
       startsAtUtc: row.startsAt.toISOString(),
       status: row.status,
+      bookingSource: row.bookingSource,
       notes: row.notes,
     };
   });

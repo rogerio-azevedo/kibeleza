@@ -32,6 +32,14 @@ export const OCCUPYING_APPOINTMENT_STATUSES = [
   "completed",
 ] as const;
 
+export const BOOKING_SOURCES = [
+  "reception",
+  "professional",
+  "online",
+] as const;
+
+export type BookingSource = (typeof BOOKING_SOURCES)[number];
+
 /**
  * Reservas operacionais da agenda do salão (Plano 03B).
  * - Instantes `starts_at` / `ends_at` armazenados em UTC; fuso derivado da unidade.
@@ -60,6 +68,10 @@ export const appointments = pgTable(
       .$type<AppointmentStatus>()
       .notNull()
       .default("scheduled"),
+    bookingSource: text("booking_source")
+      .$type<BookingSource>()
+      .notNull()
+      .default("reception"),
     notes: text("notes"),
     cancellationReason: text("cancellation_reason"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -136,6 +148,10 @@ export const appointments = pgTable(
     check(
       "appointments_status_chk",
       sql`${table.status} IN ('scheduled', 'confirmed', 'completed', 'cancelled', 'no_show')`,
+    ),
+    check(
+      "appointments_booking_source_chk",
+      sql`${table.bookingSource} IN ('reception', 'professional', 'online')`,
     ),
     check("appointments_version_chk", sql`${table.version} >= 1`),
   ],

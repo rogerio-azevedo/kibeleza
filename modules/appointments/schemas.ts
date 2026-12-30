@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
   APPOINTMENT_STATUSES,
+  BOOKING_SOURCES,
   type AppointmentStatus,
+  type BookingSource,
 } from "@/db/schema/appointments";
 import type { ProfessionalColorToken } from "@/db/schema/team";
 import {
@@ -11,11 +13,17 @@ import {
 } from "@/lib/time-slots";
 
 export const APPOINTMENT_STATUS_LABELS: Record<AppointmentStatus, string> = {
-  scheduled: "Agendado",
+  scheduled: "Em aberto",
   confirmed: "Confirmado",
   completed: "Concluído",
   cancelled: "Cancelado",
-  no_show: "Não compareceu",
+  no_show: "Ausência",
+};
+
+export const BOOKING_SOURCE_LABELS: Record<BookingSource, string> = {
+  reception: "Recepção",
+  professional: "Profissional (App)",
+  online: "Agendamento online",
 };
 
 export const ALLOWED_STATUS_TRANSITIONS: Record<
@@ -63,6 +71,7 @@ export const createAppointmentInputSchema = z.object({
     .trim()
     .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
   startTime: startTimeSchema,
+  bookingSource: z.enum(BOOKING_SOURCES).optional().default("reception"),
   notes: optionalNotesSchema,
   idempotencyKey: z
     .string()
@@ -82,6 +91,12 @@ export const rescheduleAppointmentInputSchema = z.object({
     .trim()
     .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
   startTime: startTimeSchema,
+  durationMinutes: z.coerce
+    .number()
+    .int("Informe a duração em minutos inteiros.")
+    .min(15, "A duração mínima na agenda é de 15 minutos.")
+    .max(600, "A duração máxima é de 600 minutos.")
+    .optional(),
   notes: optionalNotesSchema,
 });
 
@@ -139,6 +154,7 @@ export type AppointmentDTO = {
   endsAtUtc: string;
   timezone: string;
   status: AppointmentStatus;
+  bookingSource: BookingSource;
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;
@@ -210,5 +226,6 @@ export type CustomerAppointmentHistoryItemDTO = {
   endMinute: number;
   startsAtUtc: string;
   status: AppointmentStatus;
+  bookingSource: BookingSource;
   notes: string | null;
 };

@@ -3,7 +3,10 @@
 import "server-only";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
-import type { AppointmentStatus } from "@/db/schema/appointments";
+import type {
+  AppointmentStatus,
+  BookingSource,
+} from "@/db/schema/appointments";
 import { isDomainError } from "@/lib/errors";
 import type { AppointmentDTO } from "@/modules/appointments/schemas";
 import {
@@ -30,6 +33,7 @@ export async function createAppointmentAction(params: {
   serviceId: string;
   date: string;
   startTime: string;
+  bookingSource?: BookingSource;
   notes?: string | null;
   idempotencyKey?: string | null;
 }): Promise<AppointmentMutationResult> {
@@ -46,6 +50,7 @@ export async function createAppointmentAction(params: {
         serviceId: params.serviceId,
         date: params.date,
         startTime: params.startTime,
+        bookingSource: params.bookingSource ?? "reception",
         notes: params.notes ?? null,
         idempotencyKey: params.idempotencyKey ?? null,
       },
@@ -78,6 +83,7 @@ export async function rescheduleAppointmentAction(params: {
   professionalProfileId: string;
   date: string;
   startTime: string;
+  durationMinutes?: number;
   notes?: string | null;
 }): Promise<AppointmentMutationResult> {
   try {
@@ -93,6 +99,7 @@ export async function rescheduleAppointmentAction(params: {
         professionalProfileId: params.professionalProfileId,
         date: params.date,
         startTime: params.startTime,
+        durationMinutes: params.durationMinutes,
         notes: params.notes ?? null,
       },
       ipAddress: extractClientIp(hdrs),

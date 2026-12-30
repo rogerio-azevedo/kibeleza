@@ -750,8 +750,10 @@ async function main() {
         dateIso: string;
         startMinute: number;
         durationOverride?: number;
-        status: "scheduled" | "confirmed" | "completed";
+        status: "scheduled" | "confirmed" | "completed" | "no_show" | "cancelled";
+        bookingSource?: "reception" | "professional" | "online";
         notes?: string;
+        cancellationReason?: string;
       }> = [
         // Ontem (concluídas — preenchem histórico das clientes)
         {
@@ -762,6 +764,7 @@ async function main() {
           startMinute: 9 * 60,
           durationOverride: 40,
           status: "completed",
+          bookingSource: "reception",
         },
         {
           customerIdx: 1,
@@ -770,8 +773,20 @@ async function main() {
           dateIso: yesterdayIso,
           startMinute: 14 * 60,
           status: "completed",
+          bookingSource: "reception",
         },
-        // Hoje (espalhadas deixando vários horários livres para testes do Rogério!)
+        // Hoje — cobre toda a legenda de cores + espaço livre para testar arrastar e redimensionar
+        {
+          customerIdx: 10,
+          profKey: "patricia",
+          svcKey: "escova_lisa",
+          dateIso: todayIso,
+          startMinute: 8 * 60,
+          durationOverride: 40,
+          status: "completed",
+          bookingSource: "reception",
+          notes: "Atendimento concluído pela manhã.",
+        },
         {
           customerIdx: 0,
           profKey: "patricia",
@@ -780,6 +795,7 @@ async function main() {
           startMinute: 9 * 60,
           durationOverride: 40,
           status: "confirmed",
+          bookingSource: "reception",
           notes: "Cliente confirmou presença pela manhã.",
         },
         {
@@ -789,6 +805,8 @@ async function main() {
           dateIso: todayIso,
           startMinute: 13 * 60 + 30,
           status: "scheduled",
+          bookingSource: "reception",
+          notes: "Livre abaixo para testar arrastar horário ou estender duração pela borda.",
         },
         {
           customerIdx: 3,
@@ -797,6 +815,7 @@ async function main() {
           dateIso: todayIso,
           startMinute: 9 * 60 + 30,
           status: "confirmed",
+          bookingSource: "reception",
           notes: "Trazer referência da última coloração.",
         },
         {
@@ -806,6 +825,18 @@ async function main() {
           dateIso: todayIso,
           startMinute: 10 * 60,
           status: "scheduled",
+          bookingSource: "professional",
+          notes: "Lançado pela profissional Camila — confirmar detalhes na recepção.",
+        },
+        {
+          customerIdx: 11,
+          profKey: "camila",
+          svcKey: "hidratacao",
+          dateIso: todayIso,
+          startMinute: 15 * 60,
+          status: "cancelled",
+          bookingSource: "reception",
+          cancellationReason: "Cliente pediu para remarcar para a próxima semana.",
         },
         {
           customerIdx: 5,
@@ -813,7 +844,9 @@ async function main() {
           svcKey: "manicure",
           dateIso: todayIso,
           startMinute: 9 * 60,
-          status: "confirmed",
+          status: "no_show",
+          bookingSource: "reception",
+          notes: "Cliente não pôde comparecer no horário reservado.",
         },
         {
           customerIdx: 6,
@@ -822,6 +855,7 @@ async function main() {
           dateIso: todayIso,
           startMinute: 14 * 60,
           status: "scheduled",
+          bookingSource: "reception",
         },
         {
           customerIdx: 7,
@@ -830,6 +864,8 @@ async function main() {
           dateIso: todayIso,
           startMinute: 10 * 60 + 30,
           status: "confirmed",
+          bookingSource: "professional",
+          notes: "Agendamento inserido pela profissional Luciana.",
         },
         // Amanhã
         {
@@ -839,6 +875,7 @@ async function main() {
           dateIso: tomorrowIso,
           startMinute: 10 * 60,
           status: "scheduled",
+          bookingSource: "reception",
         },
         {
           customerIdx: 9,
@@ -847,6 +884,7 @@ async function main() {
           dateIso: tomorrowIso,
           startMinute: 14 * 60,
           status: "scheduled",
+          bookingSource: "professional",
         },
       ];
 
@@ -868,7 +906,11 @@ async function main() {
           durationMinutesSnapshot: duration,
           priceCentsSnapshot: svc.price,
           status: b.status,
+          bookingSource: b.bookingSource ?? "reception",
           notes: b.notes ?? null,
+          cancellationReason: b.cancellationReason ?? null,
+          cancelledAt: b.status === "cancelled" ? now : null,
+          cancelledByUserId: b.status === "cancelled" ? recepUserId : null,
           version: 1,
           createdByUserId: recepUserId,
           updatedByUserId: recepUserId,
