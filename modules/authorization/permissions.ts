@@ -1,0 +1,250 @@
+export const ROLE_CODES = [
+  "proprietario",
+  "gestor",
+  "recepcionista",
+  "profissional",
+] as const;
+
+export type RoleCode = (typeof ROLE_CODES)[number];
+
+export const PERMISSION_CODES = [
+  "org:view",
+  "org:manage",
+  "locations:view",
+  "locations:manage",
+  "operations:view",
+  "memberships:view",
+  "memberships:manage",
+  "invitations:view",
+  "invitations:manage",
+  "audit:view",
+  "clients:view",
+  "clients:manage",
+  "team:view",
+  "team:manage",
+  "compensation:view",
+  "schedule:view",
+  "schedule:manage",
+  "schedule:view_own",
+  "profile:view_own",
+] as const;
+
+export type PermissionCode = (typeof PERMISSION_CODES)[number];
+
+export const ROLE_LABELS: Record<RoleCode, string> = {
+  proprietario: "Proprietário",
+  gestor: "Gestor",
+  recepcionista: "Recepcionista",
+  profissional: "Profissional",
+};
+
+export const ROLE_DESCRIPTIONS: Record<RoleCode, string> = {
+  proprietario:
+    "Administração da organização e das unidades explicitamente concedidas; pode convidar gestores e equipe.",
+  gestor:
+    "Opera unidade(s) delegadas, equipe e convites operacionais dentro do escopo autorizado.",
+  recepcionista:
+    "Operação de recepção, clientes e agenda operacional sem administração de permissões nem acesso a remuneração.",
+  profissional:
+    "Acesso opcional à própria rotina operacional e cadastro, sem visão de equipe ou financeiro.",
+};
+
+export const ROLE_HIERARCHY: Record<RoleCode, number> = {
+  proprietario: 100,
+  gestor: 60,
+  recepcionista: 30,
+  profissional: 20,
+};
+
+export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
+  proprietario: [
+    "org:view",
+    "org:manage",
+    "locations:view",
+    "locations:manage",
+    "operations:view",
+    "memberships:view",
+    "memberships:manage",
+    "invitations:view",
+    "invitations:manage",
+    "audit:view",
+    "clients:view",
+    "clients:manage",
+    "team:view",
+    "team:manage",
+    "compensation:view",
+    "schedule:view",
+    "schedule:manage",
+    "profile:view_own",
+  ],
+  gestor: [
+    "locations:view",
+    "operations:view",
+    "memberships:view",
+    "memberships:manage",
+    "invitations:view",
+    "invitations:manage",
+    "audit:view",
+    "clients:view",
+    "clients:manage",
+    "team:view",
+    "team:manage",
+    "schedule:view",
+    "schedule:manage",
+    "profile:view_own",
+  ],
+  recepcionista: [
+    "operations:view",
+    "clients:view",
+    "clients:manage",
+    "schedule:view",
+    "schedule:manage",
+    "profile:view_own",
+  ],
+  profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
+};
+
+export const ORGANIZATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
+  new Set<PermissionCode>([
+    "org:view",
+    "org:manage",
+    "locations:view",
+    "locations:manage",
+    "memberships:view",
+    "memberships:manage",
+    "invitations:view",
+    "invitations:manage",
+    "audit:view",
+    "compensation:view",
+  ]);
+
+export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
+  new Set<PermissionCode>([
+    "locations:view",
+    "operations:view",
+    "memberships:view",
+    "memberships:manage",
+    "invitations:view",
+    "invitations:manage",
+    "audit:view",
+    "clients:view",
+    "clients:manage",
+    "team:view",
+    "team:manage",
+    "compensation:view",
+    "schedule:view",
+    "schedule:manage",
+    "schedule:view_own",
+    "profile:view_own",
+  ]);
+
+/**
+ * Papéis que cada papel pode delegar via convite na unidade.
+ * Impede autoatribuição e ampliação de privilégios:
+ * - Proprietário pode convidar Gestor, Recepcionista e Profissional.
+ * - Gestor pode convidar apenas Recepcionista e Profissional na(s) unidade(s) onde opera.
+ * - Recepcionista e Profissional não podem emitir convites.
+ */
+export const DELEGABLE_LOCATION_ROLES: Record<RoleCode, readonly RoleCode[]> = {
+  proprietario: ["gestor", "recepcionista", "profissional"],
+  gestor: ["recepcionista", "profissional"],
+  recepcionista: [],
+  profissional: [],
+};
+
+export function isRoleCode(value: string): value is RoleCode {
+  return (ROLE_CODES as readonly string[]).includes(value);
+}
+
+export function isPermissionCode(value: string): value is PermissionCode {
+  return (PERMISSION_CODES as readonly string[]).includes(value);
+}
+
+export function getHighestRoleRank(roles: readonly RoleCode[]): number {
+  return roles.reduce(
+    (highest, role) => Math.max(highest, ROLE_HIERARCHY[role]),
+    0,
+  );
+}
+
+export function getDelegableLocationRoles(
+  issuerRoles: readonly RoleCode[],
+  issuerPermissions: readonly PermissionCode[],
+): RoleCode[] {
+  if (!issuerPermissions.includes("invitations:manage")) {
+    return [];
+  }
+
+  const allowed = new Set<RoleCode>();
+  for (const issuerRole of issuerRoles) {
+    for (const candidate of DELEGABLE_LOCATION_ROLES[issuerRole]) {
+      if (
+        canDelegateLocationRole({
+          issuerRoles,
+          issuerPermissions,
+          targetRole: candidate,
+        })
+      ) {
+        allowed.add(candidate);
+      }
+    }
+  }
+
+  return Array.from(allowed);
+}
+
+export function canDelegateLocationRole(params: {
+  issuerRoles: readonly RoleCode[];
+  issuerPermissions: readonly PermissionCode[];
+  targetRole: RoleCode;
+}): boolean {
+  const { issuerRoles, issuerPermissions, targetRole } = params;
+
+  if (!issuerPermissions.includes("invitations:manage")) {
+    return false;
+  }
+
+  // Nenhum convite operacional de unidade pode conceder papel de Proprietário.
+  if (targetRole === "proprietario") {
+    return false;
+  }
+
+  const allowedByAnyRole = issuerRoles.some((role) =>
+    DELEGABLE_LOCATION_ROLES[role].includes(targetRole),
+  );
+  if (!allowedByAnyRole) {
+    return false;
+  }
+
+  // Regra estrita de não-ampliação: o emissor precisa possuir todas as permissões
+  // efetivas do papel alvo no escopo da unidade (exceto permissões próprias restritas).
+  const issuerPermSet = new Set(issuerPermissions);
+  const targetPerms = ROLE_PERMISSIONS[targetRole].filter(
+    (perm) =>
+      LOCATION_SCOPE_PERMISSIONS.has(perm) &&
+      perm !== "schedule:view_own" &&
+      perm !== "profile:view_own",
+  );
+
+  return targetPerms.every((perm) => issuerPermSet.has(perm));
+}
+
+export function canRevokeTargetRoles(params: {
+  actorRoles: readonly RoleCode[];
+  actorPermissions: readonly PermissionCode[];
+  targetRoles: readonly RoleCode[];
+}): boolean {
+  if (!params.actorPermissions.includes("memberships:manage")) {
+    return false;
+  }
+
+  const actorRank = getHighestRoleRank(params.actorRoles);
+  const targetRank = getHighestRoleRank(params.targetRoles);
+
+  // Não permite revogar alguém com papel superior ou igual se não for proprietário.
+  if (targetRank >= actorRank) {
+    return false;
+  }
+
+  return true;
+}

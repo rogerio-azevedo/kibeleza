@@ -6,11 +6,11 @@
 Primeira entrega: operador entra, escolhe um contexto permitido se houver mais de um, vê a unidade ativa e os destinos reais permitidos. Sem BI, agenda, pagamentos ou integrações neste plano. Um único salão inicialmente, preparado para múltiplas unidades sem reescrever a identidade.
 
 ## Arquitetura proposta
-Next App Router já instalado, TypeScript e Tailwind. Começar como monólito modular (server-only domain services, validação de entradas, repositories, API/server actions), PostgreSQL com migrations versionadas e ORM escolhido antes do código. Separar UI, autorização, domínio e persistência para permitir API/MCP futuro sem copiar lógica. Avaliar biblioteca madura de auth compatível com a versão local; não implementar criptografia/sessão por conta própria. Nenhum acesso a credenciais de Face2Go ou AppBeleza. Consultar documentação da versão Next instalada e AGENTS.md antes de implementar.
+Next App Router já instalado, TypeScript e Tailwind. Começar como monólito modular (server-only domain services, validação de entradas, repositories, API/server actions), PostgreSQL no Neon, Drizzle ORM/Drizzle Kit com migrações versionadas, Zod para validação e hospedagem na Vercel. Aplicar as [diretrizes técnicas](../stack-tecnologica.md). Separar UI, autorização, domínio e persistência para permitir API/MCP futuro sem copiar lógica. Better Auth confirmado: integração oficial Next.js, adaptador Drizzle, login e-mail/senha e sessões persistidas/revogáveis. Fixar versão estável compatível e gerar schema auth com Drizzle revisado; usar recuperação de senha e verificação por e-mail da biblioteca quando configurado o envio. Não implementar criptografia/sessão por conta própria. Desabilitar cadastro público irrestrito; bootstrap e convite controlados. Better Auth autentica a conta; serviços próprios verificam vínculos e permissões em cada operação. Nenhum acesso a credenciais de Face2Go ou AppBeleza. Consultar documentação da versão Next instalada e AGENTS.md antes de implementar.
 
 | Entidade | Papel |
 |---|---|
-| Account | credencial e identidade de login única, e-mail canônico, estado, recuperação |
+| Account | identidade única de login (mapear User/Account do Better Auth sem duplicar identidade), e-mail canônico, estado, recuperação |
 | Organization | empresa/salão operador, raiz do tenant |
 | Location | unidade física do salão, timezone e status, pertencente a uma organização |
 | Membership | vínculo de account a organização/unidade, ativo/pendente/revogado |
@@ -21,6 +21,7 @@ Next App Router já instalado, TypeScript e Tailwind. Começar como monólito mo
 Pessoa operacional e cliente não exigem Account. Conta pode vincular-se a mais de um contexto; acesso é negado por padrão. Organização e unidade não são sinônimos. Permissões devem ser verificadas no servidor em cada leitura/escrita, inclusive acesso direto por ID/slug; nunca confiar no menu ou no contexto enviado pelo cliente. Chaves e índices com isolamento por tenant. Revogação efetiva na próxima requisição/sessão conforme política. Evitar permissões autoatribuídas ou convite que concede mais do que o emissor pode delegar.
 
 ## MVP de papéis (ajustar com Rogério)
+- Superadmin da plataforma: papel global distinto dos vínculos de salão; operacionalizar no [Plano 01B](01b-superadmin-provisionamento-saloes.md). Não conceder acesso operacional de tenant por padrão.
 - Proprietário: administração da organização e suas unidades explicitamente concedidas; convida gestores.
 - Gestor: opera unidade(s), cadastros e equipe dentro da delegação. Não assume proprietário automaticamente.
 - Recepcionista: clientes e agenda operacional futura; não administra permissões, nem vê remuneração sem concessão.

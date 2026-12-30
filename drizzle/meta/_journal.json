@@ -1,0 +1,20 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1798641353834,
+      "tag": "0000_fundacao_autenticacao_contextos",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1798641376408,
+      "tag": "0001_seed_rbac_catalog",
+      "breakpoints": true
+    }
+  ]
+}

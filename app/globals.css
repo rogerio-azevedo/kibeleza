@@ -1,26 +1,97 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #F9F6F2;
+  --foreground: #2A211D;
+  --card: #FFFFFF;
+  --card-foreground: #2A211D;
+  --popover: #FFFFFF;
+  --popover-foreground: #2A211D;
+  --primary: #594136;
+  --primary-hover: #47332A;
+  --primary-foreground: #FFFFFF;
+  --secondary: #EDE5DD;
+  --secondary-hover: #E3D8CD;
+  --secondary-foreground: #2A211D;
+  --muted: #F4EEE8;
+  --muted-foreground: #675950;
+  --accent: #D9B69A;
+  --accent-foreground: #2A211D;
+  --border: #DBD1C8;
+  --input: #B9ADA1;
+  --ring: #594136;
+  --destructive: #A62D32;
+  --destructive-hover: #8C2428;
+  --destructive-foreground: #FFFFFF;
+  --destructive-surface: #FCEEEF;
+  --destructive-border: #EABFC2;
+  --success: #23634A;
+  --success-surface: #EBF5F0;
+  --success-border: #B8DCCB;
+  --warning: #89570B;
+  --warning-surface: #FDF4E6;
+  --warning-border: #E8CDA0;
+  --info: #255D82;
+  --info-surface: #ECF4FA;
+  --info-border: #BCD5E8;
+  --radius: 0.625rem;
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-hover: var(--secondary-hover);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-destructive: var(--destructive);
+  --color-destructive-hover: var(--destructive-hover);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-destructive-surface: var(--destructive-surface);
+  --color-destructive-border: var(--destructive-border);
+  --color-success: var(--success);
+  --color-success-surface: var(--success-surface);
+  --color-success-border: var(--success-border);
+  --color-warning: var(--warning);
+  --color-warning-surface: var(--warning-surface);
+  --color-warning-border: var(--warning-border);
+  --color-info: var(--info);
+  --color-info-surface: var(--info-surface);
+  --color-info-border: var(--info-border);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+  --font-sans: var(--font-geist-sans), system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+* {
+  border-color: var(--border);
 }
 
+html,
 body {
-  background: var(--background);
+  background-color: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans);
+  overflow-x: clip;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }

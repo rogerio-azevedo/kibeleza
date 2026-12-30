@@ -1,0 +1,85 @@
+import { Pool } from "pg";
+import { closeDb } from "@/db";
+import { runMigrations } from "@/db/migrate";
+import { assertIsolatedLocalDatabase } from "@/lib/db-url";
+import { resetAuthInstanceForTests } from "@/modules/auth/auth";
+import { clearSyntheticOutbox } from "@/modules/auth/email-delivery";
+
+export const TEST_DATABASE_URL =
+  process.env.TEST_DATABASE_URL ??
+  "postgresql://postgres@127.0.0.1:55499/kibeleza_test";
+
+export const TEST_AUTH_SECRET =
+  "test-secret-kibeleza-isolated-environment-32-chars-min-2026";
+
+export function configureIsolatedTestEnv(databaseUrl: string = TEST_DATABASE_URL) {
+  assertIsolatedLocalDatabase(databaseUrl, "vitest");
+  process.env.DATABASE_URL = databaseUrl;
+  process.env.BETTER_AUTH_SECRET = TEST_AUTH_SECRET;
+  process.env.BETTER_AUTH_URL = "http://localhost:3000";
+  process.env.AUTH_EMAIL_DELIVERY = "synthetic";
+  delete process.env.AUTH_SYNTHETIC_OUTBOX_FILE;
+  resetAuthInstanceForTests();
+  clearSyntheticOutbox();
+}
+
+export async function resetAndMigrateTestDatabase(
+  databaseUrl: string = TEST_DATABASE_URL,
+): Promise<void> {
+  assertIsolatedLocalDatabase(databaseUrl, "vitest:reset");
+  await closeDb();
+
+  const pool = new Pool({ connectionString: databaseUrl, max: 1, ssl: false });
+  try {
+    await pool.query("DROP SCHEMA IF EXISTS public CASCADE;");
+    await pool.query("DROP SCHEMA IF EXISTS drizzle CASCADE;");
+    await pool.query("CREATE SCHEMA public;");
+  } finally {
+    await pool.end();
+  }
+
+  await runMigrations(databaseUrl, { allowRemote: false });
+  configureIsolatedTestEnv(databaseUrl);
+}
+
+export async function truncateOperationalTables(
+  databaseUrl: string = TEST_DATABASE_URL,
+): Promise<void> {
+  assertIsolatedLocalDatabase(databaseUrl, "vitest:truncate");
+  const pool = new Pool({ connectionString: databaseUrl, max: 1, ssl: false });
+  try {
+    await pool.query(`
+      TRUNCATE TABLE
+        "audit_events",
+        "invitations",
+        "role_assignments",
+        "memberships",
+        "locations",
+        "organizations",
+        "rate_limit",
+        "verification",
+        "account",
+        "session",
+        "user"
+      RESTART IDENTITY CASCADE;
+    `);
+  } finally {
+    await pool.end();
+  }
+  clearSyntheticOutbox();
+}
+
+export function extractCookieHeaderFromSetCookie(
+  headers: Headers | undefined,
+): string {
+  if (!headers) return "";
+  const setCookies =
+    typeof headers.getSetCookie === "function"
+      ? headers.getSetCookie()
+      : [headers.get("set-cookie") ?? ""].filter(Boolean);
+
+  return setCookies
+    .map((entry) => entry.split(";")[0]?.trim())
+    .filter(Boolean)
+    .join("; ");
+}

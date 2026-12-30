@@ -1,0 +1,65 @@
+import { z } from "zod";
+import type { AuditMetadata, AuditOutcome } from "@/db/schema";
+
+export const AUDIT_ACTIONS = [
+  "auth.login.succeeded",
+  "auth.login.failed",
+  "auth.logout",
+  "auth.session.revoked",
+  "auth.session.rejected_inactive_account",
+  "auth.password_reset.requested",
+  "auth.password_reset.delivery_unconfigured",
+  "auth.password_reset.completed",
+  "auth.password_reset.failed",
+  "auth.signup.blocked",
+  "bootstrap.completed",
+  "invitation.created",
+  "invitation.accepted",
+  "invitation.revoked",
+  "invitation.rejected",
+  "membership.revoked",
+  "authz.denied",
+] as const;
+
+export type AuditAction = (typeof AUDIT_ACTIONS)[number];
+
+const FORBIDDEN_METADATA_KEY_PATTERN =
+  /(password|senha|secret|segredo|token|cookie|authorization|cpf|rg|phone|telefone|celular|email)/i;
+
+export function sanitizeAuditMetadata(
+  raw?: Record<string, unknown>,
+): AuditMetadata {
+  if (!raw) return {};
+
+  const sanitized: AuditMetadata = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (FORBIDDEN_METADATA_KEY_PATTERN.test(key)) {
+      continue;
+    }
+    if (
+      value === null ||
+      typeof value === "string" ||
+      typeof value === "number" ||
+      typeof value === "boolean"
+    ) {
+      sanitized[key] =
+        typeof value === "string" ? value.slice(0, 200) : value;
+    }
+  }
+  return sanitized;
+}
+
+export const recordAuditEventInputSchema = z.object({
+  organizationId: z.string().uuid().nullable().optional(),
+  locationId: z.string().uuid().nullable().optional(),
+  actorUserId: z.string().min(1).nullable().optional(),
+  action: z.enum(AUDIT_ACTIONS),
+  targetType: z.string().min(1).max(80),
+  targetId: z.string().max(120).nullable().optional(),
+  outcome: z.enum(["succeeded", "allowed", "denied", "failed"] as const satisfies readonly AuditOutcome[]),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  ipAddress: z.string().max(120).nullable().optional(),
+  userAgent: z.string().max(240).nullable().optional(),
+});
+
+export type RecordAuditEventInput = z.infer<typeof recordAuditEventInputSchema>;

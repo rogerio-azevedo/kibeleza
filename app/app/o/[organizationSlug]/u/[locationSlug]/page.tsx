@@ -1,0 +1,304 @@
+import {
+  ArrowRight,
+  Building2,
+  CheckCircle2,
+  Clock,
+  KeyRound,
+  MapPin,
+  ShieldCheck,
+  Users,
+} from "lucide-react";
+import type { Metadata } from "next";
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { Suspense } from "react";
+import { AccessDeniedView } from "@/components/ui/access-denied";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { buttonVariants } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Skeleton } from "@/components/ui/skeleton";
+import { getServerSession } from "@/modules/auth/session";
+import {
+  ROLE_DESCRIPTIONS,
+  ROLE_LABELS,
+  type PermissionCode,
+} from "@/modules/authorization/permissions";
+import { checkLocationAccess } from "@/modules/authorization/service";
+
+export const instant = false;
+
+export const metadata: Metadata = {
+  title: "Início da unidade",
+};
+
+const permissionFriendlyLabels: Record<PermissionCode, string> = {
+  "org:view": "Visão geral da organização",
+  "org:manage": "Administração da organização",
+  "locations:view": "Visualizar unidades autorizadas",
+  "locations:manage": "Administrar unidades da organização",
+  "operations:view": "Acesso operacional da unidade",
+  "memberships:view": "Visualizar equipe e vínculos",
+  "memberships:manage": "Revogar vínculos autorizados",
+  "invitations:view": "Consultar convites da unidade",
+  "invitations:manage": "Emitir e revogar convites dentro da delegação",
+  "audit:view": "Consultar eventos de auditoria",
+  "clients:view": "Clientes (próxima etapa)",
+  "clients:manage": "Cadastro de clientes (próxima etapa)",
+  "team:view": "Equipe operacional (próxima etapa)",
+  "team:manage": "Gestão de equipe (próxima etapa)",
+  "compensation:view": "Remuneração e comissões (restrito)",
+  "schedule:view": "Agenda da unidade (etapa futura)",
+  "schedule:manage": "Operação de agenda (etapa futura)",
+  "schedule:view_own": "Própria agenda operacional (etapa futura)",
+  "profile:view_own": "Próprio perfil operacional",
+};
+
+async function UnitHomeContent({
+  params,
+}: {
+  params: Promise<{ organizationSlug: string; locationSlug: string }>;
+}) {
+  const { organizationSlug, locationSlug } = await params;
+  const actor = await getServerSession();
+  if (!actor) {
+    redirect(
+      `/entrar?retorno=${encodeURIComponent(
+        `/app/o/${organizationSlug}/u/${locationSlug}`,
+      )}`,
+    );
+  }
+
+  const scope = await checkLocationAccess({
+    userId: actor.userId,
+    organizationSlug,
+    locationSlug,
+    requiredPermission: "operations:view",
+  });
+
+  if (!scope) {
+    return <AccessDeniedView />;
+  }
+
+  const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
+  const canSeeAccess =
+    scope.permissions.includes("memberships:view") ||
+    scope.permissions.includes("invitations:view");
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Badge variant="secondary">
+            <Building2 className="h-3 w-3" aria-hidden="true" />
+            {scope.organizationName}
+          </Badge>
+          <Badge variant="outline">
+            <MapPin className="h-3 w-3 text-primary" aria-hidden="true" />
+            {scope.locationName}
+          </Badge>
+          <Badge variant="outline">
+            <Clock className="h-3 w-3" aria-hidden="true" />
+            {scope.locationTimezone}
+          </Badge>
+        </div>
+
+        <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+          Olá, {actor.name}
+        </h1>
+        <p className="text-sm text-muted-foreground leading-relaxed">
+          Você está operando na unidade{" "}
+          <strong className="font-medium text-foreground">
+            {scope.locationName}
+          </strong>{" "}
+          de{" "}
+          <strong className="font-medium text-foreground">
+            {scope.organizationName}
+          </strong>
+          . Todos os acessos exibidos abaixo são validados no servidor para este
+          contexto.
+        </p>
+      </div>
+
+      {/* Destinos reais permitidos nesta fundação */}
+      <section aria-labelledby="destinos-heading" className="space-y-3">
+        <h2
+          id="destinos-heading"
+          className="text-sm font-semibold uppercase tracking-wider text-muted-foreground"
+        >
+          Destinos disponíveis para seu perfil
+        </h2>
+
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {canSeeAccess ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <Users className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Acessos e convites</CardTitle>
+                <CardDescription>
+                  Consulte vínculos ativos desta unidade, emita convites
+                  controlados e revogue acessos quando necessário.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/acessos`}
+                  className={buttonVariants({
+                    variant: "primary",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Gerenciar acessos</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {scope.canViewOrganization ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <Building2 className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Visão da organização</CardTitle>
+                <CardDescription>
+                  Acompanhe todas as unidades de {scope.organizationName} e a
+                  trilha recente de auditoria.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`/app/o/${scope.organizationSlug}`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir organização</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          <Card className="flex flex-col justify-between">
+            <CardHeader>
+              <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <CardTitle className="text-base">Minha conta e sessões</CardTitle>
+              <CardDescription>
+                Consulte seus dados de identidade e encerre sessões ativas em
+                outros dispositivos.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              <Link
+                href="/app/conta"
+                className={buttonVariants({
+                  variant: "outline",
+                  size: "sm",
+                  className: "w-full justify-between",
+                })}
+              >
+                <span>Ver sessões</span>
+                <ArrowRight className="h-4 w-4" aria-hidden="true" />
+              </Link>
+            </CardContent>
+          </Card>
+        </div>
+      </section>
+
+      {/* Papéis e capacidades efetivas no contexto */}
+      <Card>
+        <CardHeader>
+          <CardTitle className="flex items-center gap-2 text-base">
+            <ShieldCheck className="h-4 w-4 text-primary" aria-hidden="true" />
+            Papéis e permissões nesta unidade
+          </CardTitle>
+          <CardDescription>
+            Atribuições válidas exclusivamente para {scope.locationName}. A
+            troca de unidade carrega um novo conjunto de autorizações no
+            servidor.
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="space-y-2">
+            {scope.roles.map((role) => (
+              <div
+                key={role}
+                className="rounded-[10px] border border-border bg-muted/50 p-3.5 space-y-1"
+              >
+                <div className="flex items-center gap-2">
+                  <Badge variant="accent">{ROLE_LABELS[role]}</Badge>
+                </div>
+                <p className="text-xs text-muted-foreground leading-relaxed">
+                  {ROLE_DESCRIPTIONS[role]}
+                </p>
+              </div>
+            ))}
+          </div>
+
+          <div className="space-y-2">
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Capacidades autorizadas
+            </p>
+            <ul className="grid gap-2 sm:grid-cols-2">
+              {scope.permissions.map((perm) => (
+                <li
+                  key={perm}
+                  className="flex items-center gap-2 text-xs text-foreground"
+                >
+                  <CheckCircle2
+                    className="h-3.5 w-3.5 shrink-0 text-success"
+                    aria-hidden="true"
+                  />
+                  <span>{permissionFriendlyLabels[perm] ?? perm}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </CardContent>
+      </Card>
+
+      <Alert variant="info" title="Fundação operacional concluída (Etapa 01)">
+        Os módulos de cadastros de pessoas, serviços e agenda serão habilitados
+        nas próximas etapas sobre esta mesma base autenticada e isolada por
+        unidade.
+      </Alert>
+    </div>
+  );
+}
+
+export default function UnitHomePage({
+  params,
+}: {
+  params: Promise<{ organizationSlug: string; locationSlug: string }>;
+}) {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-4">
+          <Skeleton className="h-10 w-64" />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Skeleton className="h-40 w-full" />
+            <Skeleton className="h-40 w-full" />
+          </div>
+        </div>
+      }
+    >
+      <UnitHomeContent params={params} />
+    </Suspense>
+  );
+}

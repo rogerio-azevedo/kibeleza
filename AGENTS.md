@@ -36,3 +36,10 @@ Retain qualifying friction even if it is later fixed or worked around; record th
 Before the final response, run one reporting pass. If candidates remain, run `npx --no-install next internal agent-feedback-instructions` once from the directory whose `package.json` declares `next` without piping or truncating its output. Follow its output or error guidance. If a network sandbox blocks it, retry with network access; if it still returns no output, continue normally.
 
 <!-- END:nextjs-agent-feedback -->
+
+
+## Que Beleza — diretrizes do projeto
+
+- Antes de implementar, leia [Stack e diretrizes técnicas](docs/stack-tecnologica.md), [Design System](docs/design-system.md) e [ordem dos planos](docs/plans/README.md).
+- Next.js App Router, TypeScript, PostgreSQL no Neon, Drizzle ORM/Kit, Better Auth, Zod, Tailwind e Vercel são padrões do projeto. Português do Brasil somente; não criar internacionalização.
+- Respeite autorização contextual no servidor, segredos e dados pessoais; não migre banco real nem publique sem autorização. Valide lint, typecheck, teste, build e fluxos desktop/mobile.

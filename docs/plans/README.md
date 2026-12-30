@@ -11,10 +11,13 @@
 - Face2Go: identidade e autorização contextual, sidebar, contexto na URL e UI semântica foram referências. Não importar regras de acesso físico, clientes de outro produto ou configurações de produção.
 
 ## Sequência e gates
+
+Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../stack-tecnologica.md).
 | Etapa | Documento | Dependência | Entrega |
 |---|---|---|---|
 | 0 | [Design System](../design-system.md) | nenhuma | tokens, shell e componentes base |
 | 1 | [Fundação: autenticação e contexto](01-fundacao-autenticacao-contextos.md) | 0 (pode começar em paralelo no domínio) | sessão, fluxo de convite, organização/unidade, vínculos e autorização |
+| 1B | [Administração da plataforma e provisionamento](01b-superadmin-provisionamento-saloes.md) | 1 | superadmin cria salões e convida proprietários, gestão delegada por tenant |
 | 2 | [Cadastros de pessoas](02-cadastros-pessoas.md) | 1 | equipe, profissionais, clientes e vínculo contextual |
 | 3 | [Serviços e disponibilidade](03-servicos-disponibilidade.md) | 2 | serviço, habilitação por profissional, agenda de trabalho e exceções |
 | 4 | [Migração assistida](04-migracao-legado.md) | 2 e 3 estáveis | importação controlada, preview e auditoria |
@@ -23,6 +26,6 @@ Cada plano deve ser implementado em fatias revisáveis, testes unitários e de i
 
 ## Decisões a confirmar antes do código
 - Nome e logotipo finais, paleta proposta no design system.
-- Provedor de autenticação e banco/hospedagem; recomendação de arquitetura no plano 01. Não presumir credenciais do Face2Go.
+- Driver compatível; Better Auth, PostgreSQL/Neon, Drizzle e Vercel já decididos. Não presumir credenciais do Face2Go.
 - Definir se gestores do Escovato podem operar mais de uma unidade e quais funções precisam ver remuneração/comissão; o modelo deve suportar expansão sem criar permissões desnecessárias.
 - Regras realistas de agendamento (encaixes autorizados, intervalos e serviços simultâneos), a confirmar na próxima fase, não antecipar a implementação.

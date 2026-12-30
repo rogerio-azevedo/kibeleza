@@ -1,0 +1,126 @@
+import { readFile } from "node:fs/promises";
+import path from "node:path";
+import { Pool } from "pg";
+import { afterAll, describe, expect, it } from "vitest";
+import { runMigrations } from "@/db/migrate";
+import { assertIsolatedLocalDatabase } from "@/lib/db-url";
+import { TEST_DATABASE_URL } from "@/tests/helpers/test-db";
+
+const MIGRATION_TEST_DB_URL = TEST_DATABASE_URL;
+
+describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
+  afterAll(async () => {
+    // Deixa o banco de teste migrado e limpo para as próximas suítes.
+    await runMigrations(MIGRATION_TEST_DB_URL, { allowRemote: false });
+  });
+
+  it("aplica migrações, valida constraints multi-tenant, executa rollback limpo e reaplica", async () => {
+    assertIsolatedLocalDatabase(MIGRATION_TEST_DB_URL, "migrations.test");
+
+    const pool = new Pool({
+      connectionString: MIGRATION_TEST_DB_URL,
+      max: 1,
+      ssl: false,
+    });
+
+    try {
+      await pool.query("DROP SCHEMA IF EXISTS public CASCADE;");
+      await pool.query("DROP SCHEMA IF EXISTS drizzle CASCADE;");
+      await pool.query("CREATE SCHEMA public;");
+
+      // 1) Aplica migrações versionadas
+      await runMigrations(MIGRATION_TEST_DB_URL, { allowRemote: false });
+
+      const tablesResult = await pool.query<{ tablename: string }>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public' ORDER BY tablename;",
+      );
+      expect(tablesResult.rows.map((r) => r.tablename)).toEqual([
+        "account",
+        "audit_events",
+        "invitations",
+        "locations",
+        "memberships",
+        "organizations",
+        "permissions",
+        "rate_limit",
+        "role_assignments",
+        "role_permissions",
+        "roles",
+        "session",
+        "user",
+        "verification",
+      ]);
+
+      // 2) Verifica catálogo RBAC semeado pela migration 0001
+      const rolesCount = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM roles;",
+      );
+      expect(Number(rolesCount.rows[0]?.count)).toBe(4);
+
+      // 3) Valida constraint de e-mail canônico no banco (rejeita maiúsculas/espaços)
+      await expect(
+        pool.query(
+          `INSERT INTO "user" (id, name, email) VALUES ('u-bad-email', 'Teste', 'UPPER@EXEMPLO.LOCAL');`,
+        ),
+      ).rejects.toThrow(/user_email_canonical_chk/);
+
+      // 4) Valida FK composta multi-tenant: não permite vincular location da Org B em membership da Org A
+      await pool.query(
+        `INSERT INTO "user" (id, name, email) VALUES ('u-fk-test', 'Teste FK', 'fk@exemplo.local');`,
+      );
+      const orgA = await pool.query<{ id: string }>(
+        `INSERT INTO organizations (slug, name) VALUES ('org-fk-a', 'Org A') RETURNING id;`,
+      );
+      const orgB = await pool.query<{ id: string }>(
+        `INSERT INTO organizations (slug, name) VALUES ('org-fk-b', 'Org B') RETURNING id;`,
+      );
+      const locB = await pool.query<{ id: string }>(
+        `INSERT INTO locations (organization_id, slug, name) VALUES ($1, 'loc-b', 'Loc B') RETURNING id;`,
+        [orgB.rows[0]!.id],
+      );
+
+      await expect(
+        pool.query(
+          `INSERT INTO memberships (user_id, organization_id, location_id, scope_type) VALUES ('u-fk-test', $1, $2, 'location');`,
+          [orgA.rows[0]!.id, locB.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/memberships_org_location_fk/);
+
+      // Remove dados de teste para validar rollback limpo
+      await pool.query("DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";");
+
+      // 5) Executa rollback SQL revisado na ordem reversa
+      const down0001 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0001_seed_rbac_catalog_down.sql",
+        ),
+        "utf8",
+      );
+      const down0000 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0000_fundacao_autenticacao_contextos_down.sql",
+        ),
+        "utf8",
+      );
+
+      await pool.query(down0001);
+      await pool.query(down0000);
+
+      const afterRollback = await pool.query<{ tablename: string }>(
+        "SELECT tablename FROM pg_tables WHERE schemaname = 'public';",
+      );
+      expect(afterRollback.rows).toHaveLength(0);
+
+      // 6) Reaplica migrações e confirma integridade
+      await runMigrations(MIGRATION_TEST_DB_URL, { allowRemote: false });
+      const afterReapply = await pool.query<{ count: string }>(
+        "SELECT count(*)::text AS count FROM roles;",
+      );
+      expect(Number(afterReapply.rows[0]?.count)).toBe(4);
+    } finally {
+      await pool.end();
+    }
+  });
+});
