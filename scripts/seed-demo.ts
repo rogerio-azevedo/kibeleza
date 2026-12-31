@@ -1858,11 +1858,12 @@ async function ensureDemoDashboardShowcase(
         .where(eq(schema.persons.id, target.personId));
     }
 
-    // Ajusta createdAt para que apenas as 4 últimas pareçam novas nos últimos 10 dias (base histórica realista)
+    // Ajusta createdAt para que 4 clientes sem histórico antigo apareçam em "Novos 10d"
+    const newRecentIndices = new Set([0, 1, customers.length - 2, customers.length - 1]);
+    let newSlot = 1;
     for (let i = 0; i < customers.length; i++) {
       const c = customers[i]!;
-      const daysBack =
-        i >= customers.length - 4 ? (customers.length - i) * 2 : 35 + i * 3;
+      const daysBack = newRecentIndices.has(i) ? newSlot++ * 2 : 35 + i * 3;
       const dt = zonedDateMinuteToUtc(
         addDaysToIsoDate(todayIso, -daysBack),
         600,
@@ -1906,6 +1907,14 @@ async function ensureDemoDashboardShowcase(
     profNorm: string;
     daysAgo: number;
   }> = [
+    // Aniversariante de hoje que não aparece há 75 dias — demonstra gancho emocional no bolinho 🎂!
+    {
+      key: "demo-hist-bday-absent-75",
+      custIdx: 4, // Eduarda Bastos
+      svcNorm: "retoque de raiz",
+      profNorm: "renata",
+      daysAgo: 75,
+    },
     // Manutenções vencidas (retornos na hora certa!)
     {
       key: "demo-hist-ret-manicure",

@@ -131,8 +131,14 @@ export async function getUnitHomeDashboard(params: {
   );
   const monthStartIso = `${todayIso.slice(0, 7)}-01`;
   const startOfMonthUtc = zonedDateMinuteToUtc(monthStartIso, 0, tz);
+  const thirtyDaysAgoUtc = zonedDateMinuteToUtc(
+    addDaysToIsoDate(todayIso, -30),
+    0,
+    tz,
+  );
   const tenDaysAgoIso = addDaysToIsoDate(todayIso, -10);
   const next7DaysIso = addDaysToIsoDate(todayIso, 7);
+  const aiSuggestionsConfigured = Boolean(process.env.GEMINI_API_KEY?.trim());
 
   const db = getDb();
 
@@ -290,6 +296,7 @@ export async function getUnitHomeDashboard(params: {
       locationName: scope.locationName,
       organizationName: scope.organizationName,
       locationTimezone: tz,
+      aiSuggestionsConfigured: false,
       capabilities: {
         canSchedule,
         canManageCommands,
@@ -492,6 +499,7 @@ export async function getUnitHomeDashboard(params: {
             customerProfileId: customerProfiles.id,
             fullName: persons.fullName,
             phoneRaw: persons.phoneRaw,
+            phoneE164: persons.phoneE164,
             birthDate: persons.birthDate,
             acquisitionOrigin: customerProfiles.acquisitionOrigin,
             createdAt: customerProfiles.createdAt,
@@ -620,16 +628,18 @@ export async function getUnitHomeDashboard(params: {
   for (const c of openCommandsRows) {
     const openedDateIso = toIsoDateInTz(c.openedAt, tz);
     if (c.openedAt < startOfTodayUtc) {
-      previousDayOpenCommands.push({
-        commandId: c.id,
-        commandNumber: c.commandNumber,
-        customerProfileId: c.customerProfileId,
-        customerName: c.customerName,
-        openedDateIso,
-        daysOpen: Math.max(1, isoDateDiffDays(todayIso, openedDateIso)),
-        status: c.status as "open" | "ready_for_payment",
-        netTotalCents: c.netTotalCents,
-      });
+      if (c.openedAt >= thirtyDaysAgoUtc) {
+        previousDayOpenCommands.push({
+          commandId: c.id,
+          commandNumber: c.commandNumber,
+          customerProfileId: c.customerProfileId,
+          customerName: c.customerName,
+          openedDateIso,
+          daysOpen: Math.max(1, isoDateDiffDays(todayIso, openedDateIso)),
+          status: c.status as "open" | "ready_for_payment",
+          netTotalCents: c.netTotalCents,
+        });
+      }
     } else {
       openCommandsTodayCount += 1;
       openCommandsTodayTotalCents += c.netTotalCents;
@@ -693,6 +703,7 @@ export async function getUnitHomeDashboard(params: {
     string,
     { dateIso: string; serviceName: string | null }
   >();
+  const visitDatesByCustomer = new Map<string, Set<string>>();
   const lastVisitByCustomerService = new Map<
     string,
     { dateIso: string; professionalName: string | null }
@@ -705,6 +716,13 @@ export async function getUnitHomeDashboard(params: {
     professionalName: string | null,
     dateIso: string,
   ) => {
+    let dateSet = visitDatesByCustomer.get(customerProfileId);
+    if (!dateSet) {
+      dateSet = new Set<string>();
+      visitDatesByCustomer.set(customerProfileId, dateSet);
+    }
+    dateSet.add(dateIso);
+
     const prev = lastVisitByCustomer.get(customerProfileId);
     if (!prev || dateIso > prev.dateIso) {
       lastVisitByCustomer.set(customerProfileId, { dateIso, serviceName });
@@ -752,6 +770,10 @@ export async function getUnitHomeDashboard(params: {
 
   for (const c of activeCustomersRows) {
     const lastVisit = lastVisitByCustomer.get(c.customerProfileId);
+    const totalVisits = visitDatesByCustomer.get(c.customerProfileId)?.size ?? 0;
+    const daysSinceLastVisit = lastVisit
+      ? Math.max(0, isoDateDiffDays(todayIso, lastVisit.dateIso))
+      : null;
 
     // Aniversariantes
     if (c.birthDate) {
@@ -762,9 +784,13 @@ export async function getUnitHomeDashboard(params: {
           customerProfileId: c.customerProfileId,
           fullName: c.fullName,
           phoneDisplay: c.phoneRaw,
+          phoneE164: c.phoneE164,
           dayMonthLabel: `${dd}/${mm}`,
           daysUntil,
           lastVisitDateIso: lastVisit?.dateIso ?? null,
+          daysSinceLastVisit,
+          totalVisits,
+          lastServiceName: lastVisit?.serviceName ?? null,
         };
         if (daysUntil === 0) birthdaysToday.push(dto);
         else birthdaysNext7Days.push(dto);
@@ -778,9 +804,12 @@ export async function getUnitHomeDashboard(params: {
         customerProfileId: c.customerProfileId,
         fullName: c.fullName,
         phoneDisplay: c.phoneRaw,
+        phoneE164: c.phoneE164,
         createdDateIso: createdIso,
         daysAgo: Math.max(0, isoDateDiffDays(todayIso, createdIso)),
         acquisitionOrigin: c.acquisitionOrigin ?? null,
+        totalVisits,
+        lastServiceName: lastVisit?.serviceName ?? null,
       });
     }
 
@@ -792,9 +821,11 @@ export async function getUnitHomeDashboard(params: {
           customerProfileId: c.customerProfileId,
           fullName: c.fullName,
           phoneDisplay: c.phoneRaw,
+          phoneE164: c.phoneE164,
           lastVisitDateIso: lastVisit.dateIso,
           daysSince,
           lastServiceName: lastVisit.serviceName,
+          totalVisits,
         };
         if (daysSince < 60) days30All.push(row);
         else if (daysSince < 90) days60All.push(row);
@@ -842,6 +873,7 @@ export async function getUnitHomeDashboard(params: {
         customerProfileId,
         customerName: customer.fullName,
         phoneDisplay: customer.phoneRaw,
+        phoneE164: customer.phoneE164,
         serviceId: svc.id,
         serviceName: svc.name,
         suggestedReturnDays: svc.suggestedReturnDays,
@@ -850,6 +882,7 @@ export async function getUnitHomeDashboard(params: {
         daysOverdue,
         estimatedPriceCents: svc.priceCents,
         lastProfessionalName: visit.professionalName,
+        totalVisits: visitDatesByCustomer.get(customerProfileId)?.size ?? 1,
       });
     }
   }
@@ -992,6 +1025,7 @@ export async function getUnitHomeDashboard(params: {
     locationName: scope.locationName,
     organizationName: scope.organizationName,
     locationTimezone: tz,
+    aiSuggestionsConfigured,
     capabilities: {
       canSchedule,
       canManageCommands,

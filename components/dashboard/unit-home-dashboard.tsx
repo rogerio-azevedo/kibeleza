@@ -11,6 +11,7 @@ import {
   Copy,
   Flame,
   Landmark,
+  MessageCircle,
   Percent,
   ReceiptText,
   RefreshCw,
@@ -18,9 +19,14 @@ import {
   TrendingUp,
   UserPlus,
   Users,
+  X,
 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
+import {
+  MessageComposerSheet,
+  type MessageComposerTarget,
+} from "@/components/dashboard/message-composer-sheet";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import {
@@ -30,6 +36,7 @@ import {
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
+import { Sheet } from "@/components/ui/sheet";
 import { cn } from "@/lib/cn";
 import { formatCurrencyCentsPtBr } from "@/lib/money";
 import type {
@@ -66,15 +73,7 @@ function firstName(fullName: string): string {
   return fullName.trim().split(/\s+/)[0] ?? fullName;
 }
 
-function buildBirthdayMessage(
-  customer: BirthdayCustomerDTO,
-  salonName: string,
-): string {
-  const nome = firstName(customer.fullName);
-  return `Olá, ${nome}! Parabéns pelo seu dia! A equipe do ${salonName} deseja um novo ciclo maravilhoso. Quando quiser passar para se cuidar com a gente, estamos por aqui!`;
-}
-
-function buildReturnMessage(
+function buildQuickReturnMessage(
   item: OverdueServiceReturnDTO,
   salonName: string,
 ): string {
@@ -86,7 +85,7 @@ function buildReturnMessage(
   return `Oi, ${nome}! Tudo bem? Aqui é do ${salonName}. Passando para lembrar que ${when}. Quer que eu já reserve um horário bom para você?`;
 }
 
-function buildReactivationMessage(
+function buildQuickReactivationMessage(
   customer: InactiveCustomerDTO,
   salonName: string,
   tier: "30" | "60" | "90",
@@ -96,12 +95,12 @@ function buildReactivationMessage(
     ? ` (${customer.lastServiceName})`
     : "";
   if (tier === "90") {
-    return `Oi, ${nome}! Faz um tempinho que não te vemos aqui no ${salonName} e estamos com saudade! Que tal agendar um horário para voltar a se cuidar${svcPart}? Me conta qual dia fica melhor para você.`;
+    return `Oi, ${nome}! Faz um tempinho que não te vemos aqui no ${salonName} e estamos com saudade! Que tal agendar um horário para voltar a se cuidar${svcPart}?`;
   }
   return `Oi, ${nome}! Tudo bem? Aqui é do ${salonName}. Faz ${customer.daysSince} dias da sua última visita${svcPart} e lembramos de você! Vamos reservar um horário essa semana?`;
 }
 
-function buildWelcomeMessage(
+function buildQuickWelcomeMessage(
   customer: NewCustomerBriefDTO,
   salonName: string,
 ): string {
@@ -133,9 +132,22 @@ export function UnitHomeDashboard({
   dashboard: UnitHomeDashboardDTO;
 }) {
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
+
+  // Bolinho de aniversariantes (drawer)
+  const [birthdaysOpen, setBirthdaysOpen] = useState(false);
   const [birthdayTab, setBirthdayTab] = useState<"today" | "week">(
     dashboard.birthdaysToday.length > 0 ? "today" : "week",
   );
+
+  // Banner flutuante de pendências (fechável temporariamente; reaparece até ser concluído!)
+  const [floatingDismissed, setFloatingDismissed] = useState(false);
+  const [pendingSheetOpen, setPendingSheetOpen] = useState(false);
+
+  // Composer unificado de mensagem WhatsApp + Gemini
+  const [composerTarget, setComposerTarget] =
+    useState<MessageComposerTarget | null>(null);
+
+  // Radar de clientes
   const [radarTab, setRadarTab] = useState<"30" | "60" | "90" | "new10">(() => {
     if (dashboard.reactivation.days30Count > 0) return "30";
     if (dashboard.reactivation.days60Count > 0) return "60";
@@ -150,10 +162,111 @@ export function UnitHomeDashboard({
       setCopiedId(key);
       window.setTimeout(() => {
         setCopiedId((prev) => (prev === key ? null : prev));
-      }, 2200);
+      }, 2000);
     } catch {
-      // Fallback silencioso caso o navegador bloqueie clipboard em contexto restrito
+      // Fallback silencioso
     }
+  }
+
+  function openBirthdayComposer(b: BirthdayCustomerDTO) {
+    const isAbsentLong =
+      b.daysSinceLastVisit !== null && b.daysSinceLastVisit >= 45;
+    const badges: string[] = [
+      b.daysUntil === 0
+        ? `Aniversário hoje (${b.dayMonthLabel})`
+        : `Aniversário em ${b.daysUntil}d (${b.dayMonthLabel})`,
+    ];
+    if (b.daysSinceLastVisit !== null) {
+      badges.push(`Última visita há ${b.daysSinceLastVisit} dias`);
+    }
+    if (b.totalVisits > 0) {
+      badges.push(`${b.totalVisits} visita(s) no salão`);
+    }
+    if (b.lastServiceName) {
+      badges.push(`Último serviço: ${b.lastServiceName}`);
+    }
+
+    setBirthdaysOpen(false);
+    setComposerTarget({
+      customerProfileId: b.customerProfileId,
+      customerName: b.fullName,
+      phoneDisplay: b.phoneDisplay,
+      phoneE164: b.phoneE164,
+      occasion: "birthday",
+      defaultTone: isAbsentLong ? "miss_you" : "warm",
+      serviceName: b.lastServiceName,
+      daysSinceLastVisit: b.daysSinceLastVisit,
+      totalVisits: b.totalVisits,
+      contextBadges: badges,
+    });
+  }
+
+  function openReturnComposer(item: OverdueServiceReturnDTO) {
+    const badges = [
+      `${item.serviceName} (retorno ${item.suggestedReturnDays}d)`,
+      item.daysOverdue > 0
+        ? `Venceu há ${item.daysOverdue} dias`
+        : item.daysOverdue === 0
+          ? "Vence hoje"
+          : `Vence em ${Math.abs(item.daysOverdue)} dias`,
+    ];
+    if (item.totalVisits > 0) {
+      badges.push(`${item.totalVisits} visita(s)`);
+    }
+    setComposerTarget({
+      customerProfileId: item.customerProfileId,
+      customerName: item.customerName,
+      phoneDisplay: item.phoneDisplay,
+      phoneE164: item.phoneE164,
+      occasion: "overdue_return",
+      defaultTone: item.daysOverdue >= 30 ? "miss_you" : "warm",
+      serviceName: item.serviceName,
+      daysSinceLastVisit: item.daysSince,
+      daysOverdue: item.daysOverdue,
+      suggestedReturnDays: item.suggestedReturnDays,
+      totalVisits: item.totalVisits,
+      contextBadges: badges,
+    });
+  }
+
+  function openReactivationComposer(
+    c: InactiveCustomerDTO,
+    tier: "30" | "60" | "90",
+  ) {
+    const badges = [`Sem retorno há ${c.daysSince} dias`];
+    if (c.lastServiceName) badges.push(`Último: ${c.lastServiceName}`);
+    if (c.totalVisits > 0) badges.push(`${c.totalVisits} visita(s)`);
+    setComposerTarget({
+      customerProfileId: c.customerProfileId,
+      customerName: c.fullName,
+      phoneDisplay: c.phoneDisplay,
+      phoneE164: c.phoneE164,
+      occasion: "reactivation",
+      defaultTone: tier === "30" ? "warm" : "miss_you",
+      serviceName: c.lastServiceName,
+      daysSinceLastVisit: c.daysSince,
+      totalVisits: c.totalVisits,
+      contextBadges: badges,
+    });
+  }
+
+  function openWelcomeComposer(c: NewCustomerBriefDTO) {
+    const badges = [
+      c.daysAgo === 0 ? "Cadastrada hoje" : `Cadastrada há ${c.daysAgo}d`,
+    ];
+    if (c.lastServiceName) badges.push(`Serviço: ${c.lastServiceName}`);
+    setComposerTarget({
+      customerProfileId: c.customerProfileId,
+      customerName: c.fullName,
+      phoneDisplay: c.phoneDisplay,
+      phoneE164: c.phoneE164,
+      occasion: "welcome",
+      defaultTone: "warm",
+      serviceName: c.lastServiceName,
+      daysSinceLastVisit: c.daysAgo,
+      totalVisits: c.totalVisits,
+      contextBadges: badges,
+    });
   }
 
   const todayHeader = formatTodayHeaderPtBr(
@@ -270,22 +383,24 @@ export function UnitHomeDashboard({
               appts.map((a) => (
                 <div
                   key={a.appointmentId}
-                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3.5 text-sm"
+                  className="flex items-center justify-between gap-2 px-5 py-3.5 text-sm"
                 >
-                  <div className="flex items-center gap-3">
-                    <span className="inline-flex min-w-14 justify-center rounded-[8px] bg-secondary px-2 py-1 text-xs font-bold text-foreground">
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    <span className="inline-flex min-w-14 shrink-0 justify-center rounded-[8px] bg-secondary px-2 py-1 text-xs font-bold text-foreground">
                       {a.startTimeLabel}
                     </span>
-                    <div>
-                      <p className="font-semibold text-foreground">
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate font-semibold text-foreground">
                         {a.customerName}
                       </p>
-                      <p className="text-xs text-muted-foreground">
+                      <p className="truncate text-xs text-muted-foreground">
                         {a.serviceName}
                       </p>
                     </div>
                   </div>
-                  {appointmentStatusBadge(a.status)}
+                  <div className="shrink-0">
+                    {appointmentStatusBadge(a.status)}
+                  </div>
                 </div>
               ))
             )}
@@ -298,13 +413,16 @@ export function UnitHomeDashboard({
   // =========================================================================
   // VISÃO RECEPÇÃO & GESTÃO ("ALÔ, TEM DINHEIRO AQUI!")
   // =========================================================================
-  const hasPrevDayCommands = dashboard.alerts.previousDayOpenCommands.length > 0;
-  const hasUnbilledCompleted =
-    dashboard.alerts.completedTodayWithoutCommand.length > 0;
-  const showCashClosedAlert =
-    dashboard.alerts.cashSession.checked &&
-    !dashboard.alerts.cashSession.isOpen;
+  const prevCmdCount = dashboard.alerts.previousDayOpenCommands.length;
+  const prevCmdTotalCents = dashboard.alerts.previousDayOpenCommands.reduce(
+    (acc, c) => acc + c.netTotalCents,
+    0,
+  );
+  const unbilledCount = dashboard.alerts.completedTodayWithoutCommand.length;
+  const totalPendingAlerts = prevCmdCount + unbilledCount;
 
+  const birthdaysTodayCount = dashboard.birthdaysToday.length;
+  const birthdaysWeekCount = dashboard.birthdaysNext7Days.length;
   const displayedBirthdays =
     birthdayTab === "today"
       ? dashboard.birthdaysToday
@@ -318,8 +436,8 @@ export function UnitHomeDashboard({
         : dashboard.reactivation.days90Plus;
 
   return (
-    <div className="space-y-6">
-      {/* Cabeçalho limpo e orientado à ação imediata */}
+    <div className="space-y-6 pb-20 sm:pb-6">
+      {/* Cabeçalho limpo com Bolinho 🎂 de aniversariantes + Caixa + CTAs */}
       <header className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-xs font-medium uppercase tracking-wider text-muted-foreground">
@@ -331,6 +449,56 @@ export function UnitHomeDashboard({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {/* Chip discreto de pendências caso a recepcionista tenha fechado o banner flutuante */}
+          {totalPendingAlerts > 0 && floatingDismissed ? (
+            <button
+              type="button"
+              onClick={() => setPendingSheetOpen(true)}
+              className="inline-flex min-h-10 cursor-pointer items-center gap-1.5 rounded-[10px] border border-destructive/35 bg-destructive/10 px-3 py-1.5 text-xs font-semibold text-destructive transition-colors hover:bg-destructive/15"
+            >
+              <AlertTriangle className="h-3.5 w-3.5" aria-hidden="true" />
+              {totalPendingAlerts} pendência{totalPendingAlerts > 1 ? "s" : ""}
+            </button>
+          ) : null}
+
+          {/* BOLINHO 🎂 DE ANIVERSARIANTES COM BADGE DE NOTIFICAÇÃO */}
+          {dashboard.capabilities.canViewClients ? (
+            <button
+              type="button"
+              onClick={() => {
+                setBirthdayTab(birthdaysTodayCount > 0 ? "today" : "week");
+                setBirthdaysOpen(true);
+              }}
+              aria-label={
+                birthdaysTodayCount > 0
+                  ? `Aniversariantes: ${birthdaysTodayCount} hoje`
+                  : `Aniversariantes: ${birthdaysWeekCount} nos próximos 7 dias`
+              }
+              title={
+                birthdaysTodayCount > 0
+                  ? `${birthdaysTodayCount} aniversariante(s) hoje`
+                  : `${birthdaysWeekCount} aniversariante(s) nos próximos 7 dias`
+              }
+              className={cn(
+                "relative inline-flex min-h-10 min-w-10 cursor-pointer items-center justify-center rounded-[10px] border px-2.5 transition-colors",
+                birthdaysTodayCount > 0
+                  ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/15"
+                  : "border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground",
+              )}
+            >
+              <Cake className="h-4 w-4" aria-hidden="true" />
+              {birthdaysTodayCount > 0 ? (
+                <span className="absolute -right-1.5 -top-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-primary px-1 text-[11px] font-bold leading-none text-primary-foreground shadow-xs">
+                  {birthdaysTodayCount}
+                </span>
+              ) : birthdaysWeekCount > 0 ? (
+                <span className="absolute -right-1.5 -top-1.5 inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-secondary px-1 text-[10px] font-bold leading-none text-foreground ring-1 ring-border">
+                  {birthdaysWeekCount}
+                </span>
+              ) : null}
+            </button>
+          ) : null}
+
           {dashboard.alerts.cashSession.checked ? (
             <Link
               href={`${unitBase}/caixa`}
@@ -382,10 +550,10 @@ export function UnitHomeDashboard({
                 href={`${unitBase}/caixa`}
                 className="group rounded-[14px] border border-border bg-card p-4 transition-colors hover:border-primary/40"
               >
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>Vendas líquidas hoje</span>
                   <TrendingUp
-                    className="h-4 w-4 text-primary"
+                    className="h-4 w-4 shrink-0 text-primary"
                     aria-hidden="true"
                   />
                 </div>
@@ -408,10 +576,10 @@ export function UnitHomeDashboard({
                 href={`${unitBase}/caixa`}
                 className="group rounded-[14px] border border-border bg-card p-4 transition-colors hover:border-primary/40"
               >
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>A receber em aberto</span>
                   <Landmark
-                    className="h-4 w-4 text-info"
+                    className="h-4 w-4 shrink-0 text-info"
                     aria-hidden="true"
                   />
                 </div>
@@ -436,10 +604,10 @@ export function UnitHomeDashboard({
                 href={`${unitBase}/comissoes`}
                 className="group rounded-[14px] border border-border bg-card p-4 transition-colors hover:border-primary/40"
               >
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>Comissões devidas</span>
                   <Percent
-                    className="h-4 w-4 text-warning"
+                    className="h-4 w-4 shrink-0 text-warning"
                     aria-hidden="true"
                   />
                 </div>
@@ -460,10 +628,10 @@ export function UnitHomeDashboard({
                 href={`${unitBase}/comissoes`}
                 className="group rounded-[14px] border border-border bg-card p-4 transition-colors hover:border-primary/40"
               >
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>Gorjetas a repassar</span>
                   <Sparkles
-                    className="h-4 w-4 text-success"
+                    className="h-4 w-4 shrink-0 text-success"
                     aria-hidden="true"
                   />
                 </div>
@@ -481,119 +649,7 @@ export function UnitHomeDashboard({
         </section>
       ) : null}
 
-      {/* ALERTAS IMEDIATOS: DINHEIRO PARADO / PENDÊNCIAS OPERACIONAIS */}
-      {hasPrevDayCommands || hasUnbilledCompleted || showCashClosedAlert ? (
-        <section aria-label="Pendências imediatas" className="space-y-3">
-          {hasPrevDayCommands ? (
-            <Card className="border-destructive/40 bg-destructive/5">
-              <CardHeader className="pb-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <CardTitle className="flex items-center gap-2 text-base text-destructive">
-                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
-                    {dashboard.alerts.previousDayOpenCommands.length} comanda(s)
-                    aberta(s) de dias anteriores
-                  </CardTitle>
-                  <Badge variant="destructive">
-                    {formatCurrencyCentsPtBr(
-                      dashboard.alerts.previousDayOpenCommands.reduce(
-                        (acc, c) => acc + c.netTotalCents,
-                        0,
-                      ),
-                    )}{" "}
-                    em aberto
-                  </Badge>
-                </div>
-                <CardDescription>
-                  Comandas que ficaram sem fechar nos dias anteriores — confira
-                  e finalize para não perder receita nem furar o caixa.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2 pt-1">
-                {dashboard.alerts.previousDayOpenCommands.map((cmd) => (
-                  <div
-                    key={cmd.commandId}
-                    className="flex flex-col gap-2 rounded-[10px] border border-destructive/20 bg-card px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div className="space-y-0.5">
-                      <p className="font-semibold text-foreground">
-                        Comanda #{cmd.commandNumber} · {cmd.customerName}
-                      </p>
-                      <p className="text-muted-foreground">
-                        Aberta em {formatShortDatePtBr(cmd.openedDateIso)} (há{" "}
-                        {cmd.daysOpen} dia{cmd.daysOpen > 1 ? "s" : ""}) ·{" "}
-                        <strong>
-                          {formatCurrencyCentsPtBr(cmd.netTotalCents)}
-                        </strong>
-                      </p>
-                    </div>
-                    <Link
-                      href={`${unitBase}/comandas/${cmd.commandId}`}
-                      className={buttonVariants({
-                        variant: "primary",
-                        size: "sm",
-                      })}
-                    >
-                      Abrir e finalizar
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          ) : null}
-
-          {hasUnbilledCompleted ? (
-            <Card className="border-warning/40 bg-warning/5">
-              <CardHeader className="pb-2">
-                <CardTitle className="flex items-center gap-2 text-base text-foreground">
-                  <ReceiptText
-                    className="h-4 w-4 text-warning"
-                    aria-hidden="true"
-                  />
-                  {dashboard.alerts.completedTodayWithoutCommand.length}{" "}
-                  atendimento(s) concluído(s) hoje ainda sem comanda
-                </CardTitle>
-                <CardDescription>
-                  Serviço já realizado — abra a comanda para registrar o
-                  pagamento.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="space-y-2 pt-1">
-                {dashboard.alerts.completedTodayWithoutCommand.map((a) => (
-                  <div
-                    key={a.appointmentId}
-                    className="flex flex-col gap-2 rounded-[10px] border border-warning/25 bg-card px-3.5 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-                  >
-                    <div>
-                      <p className="font-semibold text-foreground">
-                        {a.startTimeLabel} · {a.customerName} — {a.serviceName}
-                      </p>
-                      <p className="text-muted-foreground">
-                        Profissional: {a.professionalName}
-                        {a.priceCents !== null
-                          ? ` · ${formatCurrencyCentsPtBr(a.priceCents)}`
-                          : ""}
-                      </p>
-                    </div>
-                    <Link
-                      href={`${unitBase}/agenda`}
-                      className={buttonVariants({
-                        variant: "outline",
-                        size: "sm",
-                      })}
-                    >
-                      Abrir na agenda
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Link>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          ) : null}
-        </section>
-      ) : null}
-
-      {/* PULSO DO DIA E DA BASE (4 KPIs COMPACTOS E ÚTEIS) */}
+      {/* PULSO DO DIA E DA BASE — LOGO NA PRIMEIRA DOBRA! */}
       <section
         aria-label="Indicadores comerciais do dia"
         className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4"
@@ -602,13 +658,30 @@ export function UnitHomeDashboard({
           <CardContent className="p-4">
             <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>Oportunidades para chamar hoje</span>
-              <Flame className="h-4 w-4 shrink-0 text-primary" aria-hidden="true" />
+              <Flame
+                className="h-4 w-4 shrink-0 text-primary"
+                aria-hidden="true"
+              />
             </div>
             <p className="mt-1.5 text-2xl font-bold text-primary">
               {dashboard.pulse.opportunitiesTodayCount}
             </p>
             <p className="mt-0.5 text-[11px] text-muted-foreground">
-              {dashboard.birthdaysToday.length} aniversariante(s) ·{" "}
+              {birthdaysTodayCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBirthdayTab("today");
+                    setBirthdaysOpen(true);
+                  }}
+                  className="cursor-pointer font-semibold text-primary hover:underline"
+                >
+                  {birthdaysTodayCount} aniversariante(s)
+                </button>
+              ) : (
+                "0 aniversariante"
+              )}
+              {" · "}
               {dashboard.overdueReturnsTotalCount} manutenção(ões)
               {dashboard.pulse.potentialReturnRevenueCents > 0
                 ? ` (~${formatCurrencyCentsPtBr(dashboard.pulse.potentialReturnRevenueCents)})`
@@ -619,10 +692,10 @@ export function UnitHomeDashboard({
 
         <Card>
           <CardContent className="p-4">
-            <div className="flex items-center justify-between text-xs text-muted-foreground">
+            <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
               <span>Agenda de hoje</span>
               <CalendarClock
-                className="h-4 w-4 text-primary"
+                className="h-4 w-4 shrink-0 text-primary"
                 aria-hidden="true"
               />
             </div>
@@ -647,9 +720,12 @@ export function UnitHomeDashboard({
           href={`${unitBase}/clientes`}
           className="rounded-[14px] border border-border bg-card p-4 transition-colors hover:border-primary/40"
         >
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>Clientes cadastradas</span>
-            <Users className="h-4 w-4 text-primary" aria-hidden="true" />
+            <Users
+              className="h-4 w-4 shrink-0 text-primary"
+              aria-hidden="true"
+            />
           </div>
           <p className="mt-1.5 text-2xl font-bold text-foreground">
             {dashboard.pulse.totalActiveCustomersCount}
@@ -666,7 +742,10 @@ export function UnitHomeDashboard({
         >
           <div className="flex w-full items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>Novas clientes (10 dias)</span>
-            <UserPlus className="h-4 w-4 shrink-0 text-success" aria-hidden="true" />
+            <UserPlus
+              className="h-4 w-4 shrink-0 text-success"
+              aria-hidden="true"
+            />
           </div>
           <p className="mt-1.5 text-2xl font-bold text-success">
             {dashboard.pulse.newCustomersLast10DaysCount}
@@ -678,10 +757,9 @@ export function UnitHomeDashboard({
       </section>
 
       {/* ÁREA NOBRE DE VENDAS E RETENÇÃO: 2 COLUNAS */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        {/* COLUNA ESQUERDA (7/12): MANUTENÇÕES VENCIDAS + ANIVERSARIANTES */}
-        <div className="space-y-6 lg:col-span-7">
-          {/* MANUTENÇÕES / RETORNOS VENCIDOS POR SERVIÇO */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        {/* COLUNA ESQUERDA (7/12): MANUTENÇÕES E RETORNOS VENCIDOS POR SERVIÇO */}
+        <div className="min-w-0 space-y-6 lg:col-span-7">
           <Card>
             <CardHeader>
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -710,7 +788,7 @@ export function UnitHomeDashboard({
             </CardHeader>
             <CardContent className="p-0">
               {dashboard.overdueReturns.length === 0 ? (
-                <div className="px-5 py-6 text-sm text-muted-foreground space-y-2">
+                <div className="space-y-2 px-5 py-6 text-sm text-muted-foreground">
                   <p>
                     {dashboard.hasServicesWithReturnConfigured
                       ? "Nenhuma cliente com manutenção vencida sem agendamento futuro no momento."
@@ -774,14 +852,28 @@ export function UnitHomeDashboard({
                           </p>
                         </div>
 
-                        <div className="flex shrink-0 flex-wrap gap-1.5">
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                           <Button
                             variant="outline"
                             size="sm"
+                            onClick={() => openReturnComposer(item)}
+                            className="border-success/35 text-success hover:bg-success/10"
+                          >
+                            <MessageCircle
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            WhatsApp
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Copiar mensagem para ${item.customerName}`}
+                            title="Copiar mensagem rápida"
                             onClick={() =>
                               copyMessage(
                                 copyKey,
-                                buildReturnMessage(
+                                buildQuickReturnMessage(
                                   item,
                                   dashboard.organizationName,
                                 ),
@@ -789,21 +881,12 @@ export function UnitHomeDashboard({
                             }
                           >
                             {copiedId === copyKey ? (
-                              <>
-                                <Check
-                                  className="h-3.5 w-3.5 text-success"
-                                  aria-hidden="true"
-                                />
-                                Copiado!
-                              </>
+                              <Check
+                                className="h-3.5 w-3.5 text-success"
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <>
-                                <Copy
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                                Copiar msg
-                              </>
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
                           </Button>
                           {dashboard.capabilities.canSchedule ? (
@@ -825,147 +908,10 @@ export function UnitHomeDashboard({
               )}
             </CardContent>
           </Card>
-
-          {/* ANIVERSARIANTES DO DIA / PRÓXIMOS 7 DIAS */}
-          <Card>
-            <CardHeader>
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <CardTitle className="flex items-center gap-2 text-base">
-                    <Cake
-                      className="h-4 w-4 text-primary"
-                      aria-hidden="true"
-                    />
-                    Aniversariantes
-                  </CardTitle>
-                  <CardDescription>
-                    Ótimo gancho para enviar um carinho e oferecer um horário
-                    especial.
-                  </CardDescription>
-                </div>
-                <div className="flex shrink-0 gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => setBirthdayTab("today")}
-                    className={cn(
-                      "min-h-9 shrink-0 cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-xs font-semibold transition-colors",
-                      birthdayTab === "today"
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-muted text-foreground hover:bg-secondary",
-                    )}
-                  >
-                    Hoje ({dashboard.birthdaysToday.length})
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setBirthdayTab("week")}
-                    className={cn(
-                      "min-h-9 shrink-0 cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-xs font-semibold transition-colors",
-                      birthdayTab === "week"
-                        ? "bg-primary text-primary-foreground"
-                        : "bg-muted text-foreground hover:bg-secondary",
-                    )}
-                  >
-                    Próx. 7 dias ({dashboard.birthdaysNext7Days.length})
-                  </button>
-                </div>
-              </div>
-            </CardHeader>
-            <CardContent className="p-0">
-              {displayedBirthdays.length === 0 ? (
-                <p className="px-5 py-6 text-sm text-muted-foreground">
-                  {birthdayTab === "today"
-                    ? "Nenhuma cliente cadastrada faz aniversário hoje."
-                    : "Nenhuma aniversariante nos próximos 7 dias."}
-                </p>
-              ) : (
-                <div className="divide-y divide-border">
-                  {displayedBirthdays.map((b) => {
-                    const copyKey = `bday:${b.customerProfileId}`;
-                    return (
-                      <div
-                        key={copyKey}
-                        className="flex flex-col gap-2.5 px-5 py-3.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-                      >
-                        <div className="space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <Link
-                              href={`${unitBase}/clientes/${b.customerProfileId}`}
-                              className="text-sm font-semibold text-foreground hover:text-primary hover:underline"
-                            >
-                              {b.fullName}
-                            </Link>
-                            <Badge
-                              variant={b.daysUntil === 0 ? "success" : "info"}
-                            >
-                              {b.daysUntil === 0
-                                ? `Hoje · ${b.dayMonthLabel}`
-                                : `Em ${b.daysUntil}d · ${b.dayMonthLabel}`}
-                            </Badge>
-                          </div>
-                          <p className="text-muted-foreground">
-                            {b.phoneDisplay}
-                            {b.lastVisitDateIso
-                              ? ` · Última visita: ${formatShortDatePtBr(b.lastVisitDateIso)}`
-                              : ""}
-                          </p>
-                        </div>
-
-                        <div className="flex shrink-0 flex-wrap gap-1.5">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              copyMessage(
-                                copyKey,
-                                buildBirthdayMessage(
-                                  b,
-                                  dashboard.organizationName,
-                                ),
-                              )
-                            }
-                          >
-                            {copiedId === copyKey ? (
-                              <>
-                                <Check
-                                  className="h-3.5 w-3.5 text-success"
-                                  aria-hidden="true"
-                                />
-                                Copiado!
-                              </>
-                            ) : (
-                              <>
-                                <Copy
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                                Copiar parabéns
-                              </>
-                            )}
-                          </Button>
-                          {dashboard.capabilities.canSchedule ? (
-                            <Link
-                              href={`${unitBase}/agenda`}
-                              className={buttonVariants({
-                                variant: "secondary",
-                                size: "sm",
-                              })}
-                            >
-                              Agendar
-                            </Link>
-                          ) : null}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
         </div>
 
-        {/* COLUNA DIREITA (5/12): RADAR DE REATIVAÇÃO (30 / 60 / 90+ DIAS) E NOVOS (10D) */}
-        <div className="space-y-6 lg:col-span-5">
+        {/* COLUNA DIREITA (5/12): RADAR DE REATIVAÇÃO (30 / 60 / 90+ DIAS) + AGENDA DE HOJE */}
+        <div className="min-w-0 space-y-6 lg:col-span-5">
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
@@ -988,7 +934,7 @@ export function UnitHomeDashboard({
                   aria-selected={radarTab === "30"}
                   onClick={() => setRadarTab("30")}
                   className={cn(
-                    "min-h-9 cursor-pointer rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
+                    "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
                     radarTab === "30"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-foreground hover:bg-secondary",
@@ -1002,7 +948,7 @@ export function UnitHomeDashboard({
                   aria-selected={radarTab === "60"}
                   onClick={() => setRadarTab("60")}
                   className={cn(
-                    "min-h-9 cursor-pointer rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
+                    "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
                     radarTab === "60"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-foreground hover:bg-secondary",
@@ -1016,7 +962,7 @@ export function UnitHomeDashboard({
                   aria-selected={radarTab === "90"}
                   onClick={() => setRadarTab("90")}
                   className={cn(
-                    "min-h-9 cursor-pointer rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
+                    "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
                     radarTab === "90"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-foreground hover:bg-secondary",
@@ -1030,7 +976,7 @@ export function UnitHomeDashboard({
                   aria-selected={radarTab === "new10"}
                   onClick={() => setRadarTab("new10")}
                   className={cn(
-                    "min-h-9 cursor-pointer rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
+                    "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-2.5 text-xs font-semibold transition-colors",
                     radarTab === "new10"
                       ? "bg-primary text-primary-foreground"
                       : "bg-muted text-foreground hover:bg-secondary",
@@ -1056,7 +1002,7 @@ export function UnitHomeDashboard({
                           key={copyKey}
                           className="flex flex-col gap-2 px-5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
                         >
-                          <div className="space-y-0.5">
+                          <div className="min-w-0 space-y-0.5">
                             <div className="flex flex-wrap items-center gap-1.5">
                               <Link
                                 href={`${unitBase}/clientes/${c.customerProfileId}`}
@@ -1065,46 +1011,53 @@ export function UnitHomeDashboard({
                                 {c.fullName}
                               </Link>
                               <Badge variant="success">
-                                {c.daysAgo === 0
-                                  ? "Hoje"
-                                  : `Há ${c.daysAgo}d`}
+                                {c.daysAgo === 0 ? "Hoje" : `Há ${c.daysAgo}d`}
                               </Badge>
                             </div>
                             <p className="text-muted-foreground">
                               {c.phoneDisplay}
                             </p>
                           </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              copyMessage(
-                                copyKey,
-                                buildWelcomeMessage(
-                                  c,
-                                  dashboard.organizationName,
-                                ),
-                              )
-                            }
-                          >
-                            {copiedId === copyKey ? (
-                              <>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              onClick={() => openWelcomeComposer(c)}
+                              className="border-success/35 text-success hover:bg-success/10"
+                            >
+                              <MessageCircle
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              WhatsApp
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              aria-label={`Copiar boas-vindas para ${c.fullName}`}
+                              onClick={() =>
+                                copyMessage(
+                                  copyKey,
+                                  buildQuickWelcomeMessage(
+                                    c,
+                                    dashboard.organizationName,
+                                  ),
+                                )
+                              }
+                            >
+                              {copiedId === copyKey ? (
                                 <Check
                                   className="h-3.5 w-3.5 text-success"
                                   aria-hidden="true"
                                 />
-                                Copiado!
-                              </>
-                            ) : (
-                              <>
+                              ) : (
                                 <Copy
                                   className="h-3.5 w-3.5"
                                   aria-hidden="true"
                                 />
-                                Boas-vindas
-                              </>
-                            )}
-                          </Button>
+                              )}
+                            </Button>
+                          </div>
                         </div>
                       );
                     })}
@@ -1150,38 +1103,44 @@ export function UnitHomeDashboard({
                               : ""}
                           </p>
                         </div>
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            copyMessage(
-                              copyKey,
-                              buildReactivationMessage(
-                                c,
-                                dashboard.organizationName,
-                                radarTab,
-                              ),
-                            )
-                          }
-                        >
-                          {copiedId === copyKey ? (
-                            <>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => openReactivationComposer(c, radarTab)}
+                            className="border-success/35 text-success hover:bg-success/10"
+                          >
+                            <MessageCircle
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            WhatsApp
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            aria-label={`Copiar mensagem para ${c.fullName}`}
+                            onClick={() =>
+                              copyMessage(
+                                copyKey,
+                                buildQuickReactivationMessage(
+                                  c,
+                                  dashboard.organizationName,
+                                  radarTab,
+                                ),
+                              )
+                            }
+                          >
+                            {copiedId === copyKey ? (
                               <Check
                                 className="h-3.5 w-3.5 text-success"
                                 aria-hidden="true"
                               />
-                              Copiado!
-                            </>
-                          ) : (
-                            <>
-                              <Copy
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                              Copiar msg
-                            </>
-                          )}
-                        </Button>
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+                            )}
+                          </Button>
+                        </div>
                       </div>
                     );
                   })}
@@ -1242,6 +1201,288 @@ export function UnitHomeDashboard({
           </Card>
         </div>
       </div>
+
+      {/* BANNER FLUTUANTE FECHÁVEL: COMANDAS ABERTAS (ÚLTIMOS 30 DIAS) + EVENTUAL PENDÊNCIA */}
+      {totalPendingAlerts > 0 && !floatingDismissed ? (
+        <aside
+          role="region"
+          aria-label="Alerta flutuante de pendências financeiras"
+          className="fixed bottom-4 left-4 right-4 z-40 sm:left-auto sm:right-6 sm:w-[400px]"
+        >
+          <div className="flex items-start gap-3 rounded-[14px] border border-destructive/35 bg-card p-3.5 shadow-lg ring-1 ring-destructive/15">
+            <div className="mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-destructive/10 text-destructive">
+              <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1 text-xs">
+              <p className="font-semibold text-foreground">
+                {prevCmdCount > 0
+                  ? `${prevCmdCount} comanda${prevCmdCount > 1 ? "s" : ""} aberta${prevCmdCount > 1 ? "s" : ""} (últimos 30 dias)`
+                  : `${unbilledCount} atendimento${unbilledCount > 1 ? "s" : ""} concluído${unbilledCount > 1 ? "s" : ""} sem comanda`}
+              </p>
+              <p className="text-muted-foreground">
+                {prevCmdCount > 0 ? (
+                  <>
+                    Total em aberto:{" "}
+                    <strong className="text-destructive">
+                      {formatCurrencyCentsPtBr(prevCmdTotalCents)}
+                    </strong>
+                    {unbilledCount > 0
+                      ? ` · +${unbilledCount} serviço concluído sem comanda`
+                      : ""}
+                  </>
+                ) : (
+                  "Serviço já marcado como concluído aguardando faturamento."
+                )}
+              </p>
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setPendingSheetOpen(true)}
+                >
+                  Ver pendências
+                  <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setFloatingDismissed(true)}
+                  className="cursor-pointer text-[11px] font-medium text-muted-foreground hover:text-foreground"
+                >
+                  Lembrar depois
+                </button>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFloatingDismissed(true)}
+              aria-label="Fechar alerta flutuante temporariamente"
+              className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <X className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+        </aside>
+      ) : null}
+
+      {/* SHEET DO BOLINHO 🎂: ANIVERSARIANTES (HOJE / PRÓX. 7 DIAS) COM BOTÃO DE WHATSAPP + IA */}
+      <Sheet
+        open={birthdaysOpen}
+        onOpenChange={setBirthdaysOpen}
+        size="md"
+        title="Aniversariantes do salão"
+        description="Envie parabéns personalizados pelo WhatsApp usando o histórico real da cliente."
+      >
+        <div className="space-y-4">
+          <div className="flex gap-1.5">
+            <button
+              type="button"
+              onClick={() => setBirthdayTab("today")}
+              className={cn(
+                "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-xs font-semibold transition-colors",
+                birthdayTab === "today"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-foreground hover:bg-secondary",
+              )}
+            >
+              Hoje ({birthdaysTodayCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setBirthdayTab("week")}
+              className={cn(
+                "min-h-9 cursor-pointer whitespace-nowrap rounded-[8px] px-3 text-xs font-semibold transition-colors",
+                birthdayTab === "week"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-foreground hover:bg-secondary",
+              )}
+            >
+              Próximos 7 dias ({birthdaysWeekCount})
+            </button>
+          </div>
+
+          {displayedBirthdays.length === 0 ? (
+            <p className="rounded-[10px] border border-border bg-muted/30 px-4 py-6 text-sm text-muted-foreground">
+              {birthdayTab === "today"
+                ? "Nenhuma cliente cadastrada faz aniversário hoje."
+                : "Nenhuma aniversariante nos próximos 7 dias."}
+            </p>
+          ) : (
+            <div className="space-y-3">
+              {displayedBirthdays.map((b) => {
+                const isAbsentLong =
+                  b.daysSinceLastVisit !== null && b.daysSinceLastVisit >= 45;
+                return (
+                  <div
+                    key={b.customerProfileId}
+                    className="space-y-2.5 rounded-[12px] border border-border bg-card p-3.5 text-xs"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Link
+                            href={`${unitBase}/clientes/${b.customerProfileId}`}
+                            onClick={() => setBirthdaysOpen(false)}
+                            className="text-sm font-semibold text-foreground hover:text-primary hover:underline"
+                          >
+                            {b.fullName}
+                          </Link>
+                          <Badge
+                            variant={b.daysUntil === 0 ? "success" : "info"}
+                          >
+                            {b.daysUntil === 0
+                              ? `Hoje · ${b.dayMonthLabel}`
+                              : `Em ${b.daysUntil}d · ${b.dayMonthLabel}`}
+                          </Badge>
+                          {isAbsentLong ? (
+                            <Badge variant="warning">
+                              Sumida há {b.daysSinceLastVisit}d — ótimo gancho!
+                            </Badge>
+                          ) : b.totalVisits >= 2 ? (
+                            <Badge variant="secondary">
+                              Cliente fiel ({b.totalVisits} visitas)
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <p className="text-muted-foreground">
+                          {b.phoneDisplay}
+                          {b.lastVisitDateIso
+                            ? ` · Última visita: ${formatShortDatePtBr(b.lastVisitDateIso)}`
+                            : " · Ainda sem visita concluída"}
+                          {b.lastServiceName ? ` (${b.lastServiceName})` : ""}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        onClick={() => openBirthdayComposer(b)}
+                        className="bg-success text-white hover:bg-success/90"
+                      >
+                        <MessageCircle
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                        {dashboard.aiSuggestionsConfigured
+                          ? "Mensagem IA + WhatsApp"
+                          : "WhatsApp personalizado"}
+                      </Button>
+                      {dashboard.capabilities.canSchedule ? (
+                        <Link
+                          href={`${unitBase}/agenda`}
+                          onClick={() => setBirthdaysOpen(false)}
+                          className={buttonVariants({
+                            variant: "outline",
+                            size: "sm",
+                          })}
+                        >
+                          Agendar horário
+                        </Link>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </Sheet>
+
+      {/* SHEET DE PENDÊNCIAS (COMANDAS ABERTAS DOS ÚLTIMOS 30 DIAS + SERVIÇOS SEM COMANDA) */}
+      <Sheet
+        open={pendingSheetOpen}
+        onOpenChange={setPendingSheetOpen}
+        size="md"
+        title="Pendências financeiras da unidade"
+        description="Comandas abertas nos últimos 30 dias que ainda precisam ser encerradas."
+      >
+        <div className="space-y-5">
+          {prevCmdCount > 0 ? (
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-destructive">
+                Comandas abertas de dias anteriores ({prevCmdCount})
+              </p>
+              {dashboard.alerts.previousDayOpenCommands.map((cmd) => (
+                <div
+                  key={cmd.commandId}
+                  className="flex flex-col gap-2 rounded-[10px] border border-destructive/25 bg-destructive/5 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-foreground">
+                      Comanda #{cmd.commandNumber} · {cmd.customerName}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Aberta em {formatShortDatePtBr(cmd.openedDateIso)} (há{" "}
+                      {cmd.daysOpen} dia{cmd.daysOpen > 1 ? "s" : ""}) ·{" "}
+                      <strong className="text-foreground">
+                        {formatCurrencyCentsPtBr(cmd.netTotalCents)}
+                      </strong>
+                    </p>
+                  </div>
+                  <Link
+                    href={`${unitBase}/comandas/${cmd.commandId}`}
+                    onClick={() => setPendingSheetOpen(false)}
+                    className={buttonVariants({
+                      variant: "primary",
+                      size: "sm",
+                    })}
+                  >
+                    Abrir e finalizar
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              ))}
+            </div>
+          ) : null}
+
+          {unbilledCount > 0 ? (
+            <div className="space-y-2.5">
+              <p className="text-xs font-semibold uppercase tracking-wider text-warning">
+                Atendimentos concluídos hoje sem comanda ({unbilledCount})
+              </p>
+              {dashboard.alerts.completedTodayWithoutCommand.map((a) => (
+                <div
+                  key={a.appointmentId}
+                  className="flex flex-col gap-2 rounded-[10px] border border-warning/30 bg-warning/5 p-3 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="space-y-0.5">
+                    <p className="font-semibold text-foreground">
+                      {a.startTimeLabel} · {a.customerName} — {a.serviceName}
+                    </p>
+                    <p className="text-muted-foreground">
+                      Profissional: {a.professionalName}
+                      {a.priceCents !== null
+                        ? ` · ${formatCurrencyCentsPtBr(a.priceCents)}`
+                        : ""}
+                    </p>
+                  </div>
+                  <Link
+                    href={`${unitBase}/agenda`}
+                    onClick={() => setPendingSheetOpen(false)}
+                    className={buttonVariants({
+                      variant: "outline",
+                      size: "sm",
+                    })}
+                  >
+                    Abrir na agenda
+                    <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                  </Link>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      </Sheet>
+
+      {/* COMPOSER UNIFICADO DE WHATSAPP + GOOGLE GEMINI (SEM PII) */}
+      <MessageComposerSheet
+        organizationSlug={organizationSlug}
+        locationSlug={locationSlug}
+        aiConfigured={dashboard.aiSuggestionsConfigured}
+        target={composerTarget}
+        onClose={() => setComposerTarget(null)}
+      />
     </div>
   );
 }

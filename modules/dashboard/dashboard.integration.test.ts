@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { GET as getDashboardRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/dashboard/route";
+import { POST as postMessageSuggestionRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/dashboard/message-suggestion/route";
 import { POST as createServiceRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/route";
 import { closeDb, getDb } from "@/db";
 import {
@@ -332,6 +333,7 @@ describe("Painel Pós-Login Comercial & Operacional (Recepção, Gestão e Profi
     await addAppt(cInact105, svcEscova!.id, "Escova", -105, "completed");
 
     // 1 agendamento concluído HOJE ainda sem comanda + 1 comanda aberta de ONTEM
+    // + 1 comanda aberta de 35 DIAS ATRÁS (deve ser EXCLUÍDA da janela de 30 dias!)
     await addAppt(cBdaySoon, svcEscova!.id, "Escova", 0, "completed");
 
     const [prevCmd] = await db
@@ -366,6 +368,19 @@ describe("Painel Pós-Login Comercial & Operacional (Recepção, Gestão e Profi
       discountCents: 0,
       netAmountCents: 8000,
       servicePerformed: true,
+    });
+
+    await db.insert(commands).values({
+      organizationId: orgA!.id,
+      locationId: locA!.id,
+      commandNumber: 2,
+      customerProfileId: cInact35,
+      originType: "walk_in",
+      status: "open",
+      openedAt: zonedDateMinuteToUtc(addDaysToIsoDate(todayIso, -35), 900, TZ),
+      subtotalServicesCents: 5000,
+      grossSubtotalCents: 5000,
+      netTotalCents: 5000,
     });
 
     // 1) Consulta como RECEPCIONISTA
@@ -432,5 +447,55 @@ describe("Painel Pós-Login Comercial & Operacional (Recepção, Gestão e Profi
       { params: Promise.resolve(unitParams) },
     );
     expect(crossRes.status).toBe(403);
+
+    // 5) Gerador de mensagem WhatsApp + IA (sem PII): Recepção/Proprietária ok, Profissional e Org B -> 403
+    const msgPayload = JSON.stringify({
+      customerProfileId: cBdayToday,
+      occasion: "birthday",
+      tone: "miss_you",
+      variation: 0,
+    });
+    const recMsgRes = await postMessageSuggestionRoute(
+      new Request(`${baseUrl}/dashboard/message-suggestion`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: recep.cookie },
+        body: msgPayload,
+      }),
+      { params: Promise.resolve(unitParams) },
+    );
+    expect(recMsgRes.status).toBe(200);
+    const recMsg = (await recMsgRes.json()) as {
+      message: string;
+      source: string;
+      whatsappUrl: string;
+    };
+    expect(recMsg.message).toContain("Aniversariante");
+    expect(recMsg.message).toContain("Salão Dash A");
+    expect(recMsg.message).not.toContain("{{CLIENTE}}");
+    expect(recMsg.message).not.toContain("{{SALAO}}");
+    expect(recMsg.whatsappUrl).toMatch(/^https:\/\/wa\.me\/5565990000101\?text=/);
+
+    const profMsgRes = await postMessageSuggestionRoute(
+      new Request(`${baseUrl}/dashboard/message-suggestion`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: profU.cookie },
+        body: msgPayload,
+      }),
+      { params: Promise.resolve(unitParams) },
+    );
+    expect(profMsgRes.status).toBe(403);
+
+    const crossMsgRes = await postMessageSuggestionRoute(
+      new Request(`${baseUrl}/dashboard/message-suggestion`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: otherOwner.cookie,
+        },
+        body: msgPayload,
+      }),
+      { params: Promise.resolve(unitParams) },
+    );
+    expect(crossMsgRes.status).toBe(403);
   });
 });

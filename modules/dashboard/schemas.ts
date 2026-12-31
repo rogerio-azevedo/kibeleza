@@ -1,5 +1,13 @@
 export type DashboardViewMode = "management" | "reception" | "professional";
 
+export type MessageOccasion =
+  | "birthday"
+  | "overdue_return"
+  | "reactivation"
+  | "welcome";
+
+export type MessageTone = "warm" | "miss_you" | "special_invite" | "direct";
+
 export type PreviousDayOpenCommandDTO = {
   commandId: string;
   commandNumber: number;
@@ -37,15 +45,20 @@ export type BirthdayCustomerDTO = {
   customerProfileId: string;
   fullName: string;
   phoneDisplay: string;
+  phoneE164: string;
   dayMonthLabel: string;
   daysUntil: number;
   lastVisitDateIso: string | null;
+  daysSinceLastVisit: number | null;
+  totalVisits: number;
+  lastServiceName: string | null;
 };
 
 export type OverdueServiceReturnDTO = {
   customerProfileId: string;
   customerName: string;
   phoneDisplay: string;
+  phoneE164: string;
   serviceId: string;
   serviceName: string;
   suggestedReturnDays: number;
@@ -54,24 +67,30 @@ export type OverdueServiceReturnDTO = {
   daysOverdue: number; // <0 vence em breve, 0 vence hoje, >0 vencido há X dias
   estimatedPriceCents: number | null;
   lastProfessionalName: string | null;
+  totalVisits: number;
 };
 
 export type InactiveCustomerDTO = {
   customerProfileId: string;
   fullName: string;
   phoneDisplay: string;
+  phoneE164: string;
   lastVisitDateIso: string;
   daysSince: number;
   lastServiceName: string | null;
+  totalVisits: number;
 };
 
 export type NewCustomerBriefDTO = {
   customerProfileId: string;
   fullName: string;
   phoneDisplay: string;
+  phoneE164: string;
   createdDateIso: string;
   daysAgo: number;
   acquisitionOrigin: string | null;
+  totalVisits: number;
+  lastServiceName: string | null;
 };
 
 export type ExecutiveFinancePulseDTO = {
@@ -102,6 +121,7 @@ export type UnitHomeDashboardDTO = {
   locationName: string;
   organizationName: string;
   locationTimezone: string;
+  aiSuggestionsConfigured: boolean;
   capabilities: {
     canSchedule: boolean;
     canManageCommands: boolean;
@@ -152,4 +172,11 @@ export type UnitHomeDashboardDTO = {
   executiveFinance: ExecutiveFinancePulseDTO | null;
   executiveCommissions: ExecutiveCommissionsPulseDTO | null;
   professionalDay: OwnProfessionalPulseDTO | null;
+};
+
+export type GeneratedCustomerMessageDTO = {
+  message: string;
+  source: "gemini" | "contextual_fallback";
+  model: string | null;
+  whatsappUrl: string;
 };
