@@ -1,0 +1,4 @@
+ALTER TABLE "invitations" ADD COLUMN "professional_profile_id" uuid;--> statement-breakpoint
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_org_professional_fk" FOREIGN KEY ("organization_id","professional_profile_id") REFERENCES "public"."professional_profiles"("organization_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
+CREATE UNIQUE INDEX "invitations_pending_professional_uidx" ON "invitations" USING btree ("organization_id","professional_profile_id") WHERE "invitations"."professional_profile_id" IS NOT NULL AND "invitations"."status" = 'pending';--> statement-breakpoint
+ALTER TABLE "invitations" ADD CONSTRAINT "invitations_professional_scope_chk" CHECK ("invitations"."professional_profile_id" IS NULL OR ("invitations"."role_code" = 'profissional' AND "invitations"."scope_type" = 'location' AND "invitations"."location_id" IS NOT NULL));

@@ -190,6 +190,13 @@
       "when": 1798760000000,
       "tag": "0026_professional_consumption_settlement_04j",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1798760514821,
+      "tag": "0027_professional_invitation_link",
+      "breakpoints": true
     }
   ]
 }
