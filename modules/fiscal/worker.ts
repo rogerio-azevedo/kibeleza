@@ -23,6 +23,7 @@ import {
   type FiscalDocumentRecordForAdapter,
   type FiscalGeneratedArtifact,
 } from "./adapter-contract";
+import { ensureFiscalAdaptersRegistered } from "./adapters/register-all";
 import { decryptFiscalSecret, sha256Hex } from "./crypto";
 import { resolveActiveCertificateForSigningServerOnly } from "./issuers-service";
 import {
@@ -121,6 +122,7 @@ function buildFallbackSimulatorAdapter(
 }
 
 function resolveAdapter(documentType: FiscalDocumentType): FiscalDocumentAdapter {
+  ensureFiscalAdaptersRegistered();
   return (
     getRegisteredFiscalAdapter(documentType) ??
     buildFallbackSimulatorAdapter(documentType)
