@@ -9,10 +9,15 @@ import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isDomainError } from "@/lib/errors";
+import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CommandDetailDTO } from "@/modules/commands/schemas";
 import { getCommandDetail, listProducts } from "@/modules/commands/service";
+import {
+  getCommandPaymentsSummary,
+  listPaymentMethods,
+} from "@/modules/payments/service";
 import { listLocationServicesCatalog } from "@/modules/services/service";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 
@@ -98,36 +103,52 @@ async function CommandDetailContent({
     );
   }
 
-  const [servicesCatalog, products, professionals] = await Promise.all([
-    scope.permissions.includes("services:view")
-      ? listLocationServicesCatalog({
-          actor,
-          organizationSlug,
-          locationSlug,
-          includeInactive: false,
-        })
-      : Promise.resolve({
-          categories: [],
-          services: [],
-          professionalLinks: [],
-        }),
-    listProducts({
-      actor,
-      organizationSlug,
-      locationSlug,
-      includeInactive: false,
-    }),
-    listEligibleProfessionalsForLocation({
-      organizationId: scope.organizationId,
-      locationId: scope.locationId,
-    }),
-  ]);
+  const [servicesCatalog, products, professionals, paymentsSummary, paymentMethods] =
+    await Promise.all([
+      scope.permissions.includes("services:view")
+        ? listLocationServicesCatalog({
+            actor,
+            organizationSlug,
+            locationSlug,
+            includeInactive: false,
+          })
+        : Promise.resolve({
+            categories: [],
+            services: [],
+            professionalLinks: [],
+          }),
+      listProducts({
+        actor,
+        organizationSlug,
+        locationSlug,
+        includeInactive: false,
+      }),
+      listEligibleProfessionalsForLocation({
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+      }),
+      getCommandPaymentsSummary({
+        actor,
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+      }),
+      listPaymentMethods({
+        actor,
+        organizationSlug,
+        locationSlug,
+        includeInactive: false,
+      }),
+    ]);
 
   return (
     <CommandDetailManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
+      todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
       initialCommand={command}
+      initialPaymentsSummary={paymentsSummary}
+      paymentMethods={paymentMethods}
       servicesCatalog={servicesCatalog}
       products={products}
       professionals={professionals}

@@ -71,6 +71,13 @@
       "when": 1798676224309,
       "tag": "0009_comandas_atendimento",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798677421893,
+      "tag": "0010_configuracao_pagamentos",
+      "breakpoints": true
     }
   ]
 }

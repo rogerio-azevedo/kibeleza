@@ -40,6 +40,8 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "audit_events",
         "command_history_events",
         "command_items",
+        "command_payment_installments",
+        "command_payments",
         "commands",
         "customer_communication_consents",
         "customer_profiles",
@@ -50,6 +52,8 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "membership_access_profiles",
         "memberships",
         "organizations",
+        "payment_method_rules",
+        "payment_methods",
         "permissions",
         "persons",
         "platform_admins",
@@ -162,10 +166,17 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
 
       // Remove dados de teste para validar rollback limpo
       await pool.query(
-        "DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        "DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0009 -> ... -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0010 -> ... -> 0000)
+      const down0010 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0010_configuracao_pagamentos_down.sql",
+        ),
+        "utf8",
+      );
       const down0009 = await readFile(
         path.resolve(
           process.cwd(),
@@ -237,6 +248,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0010);
       await pool.query(down0009);
       await pool.query(down0008);
       await pool.query(down0007);

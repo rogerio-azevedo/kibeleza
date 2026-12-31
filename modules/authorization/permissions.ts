@@ -35,6 +35,11 @@ export const PERMISSION_CODES = [
   "commands:cancel",
   "products:view",
   "products:manage",
+  "payments:config_view",
+  "payments:config_manage",
+  "payments:record",
+  "payments:credit_sale",
+  "payments:reverse",
   "profile:view_own",
 ] as const;
 
@@ -92,6 +97,11 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:cancel",
     "products:view",
     "products:manage",
+    "payments:config_view",
+    "payments:config_manage",
+    "payments:record",
+    "payments:credit_sale",
+    "payments:reverse",
     "profile:view_own",
   ],
   gestor: [
@@ -116,6 +126,11 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:cancel",
     "products:view",
     "products:manage",
+    "payments:config_view",
+    "payments:config_manage",
+    "payments:record",
+    "payments:credit_sale",
+    "payments:reverse",
     "profile:view_own",
   ],
   recepcionista: [
@@ -130,6 +145,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:discount",
     "commands:cancel",
     "products:view",
+    "payments:record",
     "profile:view_own",
   ],
   profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
@@ -175,6 +191,11 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "commands:cancel",
     "products:view",
     "products:manage",
+    "payments:config_view",
+    "payments:config_manage",
+    "payments:record",
+    "payments:credit_sale",
+    "payments:reverse",
     "profile:view_own",
   ]);
 
@@ -429,6 +450,44 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Gerenciar produtos de venda",
           description:
             "Permite cadastrar, editar e inativar produtos vendidos na recepção.",
+        },
+      ],
+    },
+    {
+      id: "pagamentos",
+      label: "Pagamentos e meios aceitos",
+      description:
+        "Separação entre configuração gerencial de meios/taxas e lançamento operacional na comanda.",
+      permissions: [
+        {
+          code: "payments:record",
+          label: "Registrar pagamentos na comanda",
+          description:
+            "Permite lançar pagamentos divididos, calcular troco em dinheiro e remover lançamentos pendentes.",
+        },
+        {
+          code: "payments:credit_sale",
+          label: "Autorizar pagamento a prazo",
+          description:
+            "Permite registrar saldo a prazo / conta a receber com vencimento explícito.",
+        },
+        {
+          code: "payments:reverse",
+          label: "Estornar pagamentos lançados",
+          description:
+            "Permite estornar lançamentos de pagamento com motivo auditado preservando histórico.",
+        },
+        {
+          code: "payments:config_view",
+          label: "Consultar configuração de meios e taxas",
+          description:
+            "Permite consultar meios aceitos, bandeiras, prazos e regras de taxa da unidade.",
+        },
+        {
+          code: "payments:config_manage",
+          label: "Gerenciar meios, bandeiras e taxas",
+          description:
+            "Permite criar, alterar e inativar meios de pagamento e regras de taxa/parcelamento.",
         },
       ],
     },

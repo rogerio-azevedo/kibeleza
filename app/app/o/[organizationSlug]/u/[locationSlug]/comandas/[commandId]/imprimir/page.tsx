@@ -8,7 +8,7 @@ import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isDomainError } from "@/lib/errors";
 import { formatDateTimePtBr } from "@/lib/format";
-import { formatCurrencyCentsPtBr } from "@/lib/money";
+import { formatBpsPercentPtBr, formatCurrencyCentsPtBr } from "@/lib/money";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
@@ -17,6 +17,8 @@ import {
   type CommandDetailDTO,
 } from "@/modules/commands/schemas";
 import { getCommandDetail } from "@/modules/commands/service";
+import { COMMAND_PAYMENT_STATUS_LABELS } from "@/modules/payments/schemas";
+import { getCommandPaymentsSummary } from "@/modules/payments/service";
 
 export const instant = false;
 
@@ -81,6 +83,16 @@ async function CommandPrintContent({
       />
     );
   }
+
+  const paymentsSummary = await getCommandPaymentsSummary({
+    actor,
+    organizationSlug,
+    locationSlug,
+    commandId: command.id,
+  });
+  const activePayments = paymentsSummary.payments.filter(
+    (p) => p.status === "staged" || p.status === "confirmed",
+  );
 
   const backHref = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/comandas/${command.id}`;
 
@@ -201,6 +213,62 @@ async function CommandPrintContent({
             <span>{formatCurrencyCentsPtBr(command.netTotalCents)}</span>
           </div>
         </section>
+
+        {activePayments.length > 0 ? (
+          <section className="border-t border-border pt-4 space-y-2 text-sm">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Pagamentos discriminados (conferência interna)
+            </h2>
+            <div className="space-y-1.5 text-xs">
+              {activePayments.map((pay) => (
+                <div
+                  key={pay.id}
+                  className="flex items-start justify-between gap-2 border-b border-border/50 pb-1.5"
+                >
+                  <div>
+                    <p className="font-medium text-foreground">
+                      {pay.methodNameSnapshot}
+                      {pay.cardBrand ? ` · ${pay.cardBrand}` : ""}
+                      {pay.installmentsCount > 1
+                        ? ` · ${pay.installmentsCount}x`
+                        : ""}
+                    </p>
+                    <p className="text-[11px] text-muted-foreground">
+                      {COMMAND_PAYMENT_STATUS_LABELS[pay.status]} · Destino:{" "}
+                      {pay.destinationLabelSnapshot}
+                      {pay.feeBpsSnapshot > 0
+                        ? ` · Taxa ${formatBpsPercentPtBr(pay.feeBpsSnapshot)} (${formatCurrencyCentsPtBr(pay.feeAmountCents)})`
+                        : ""}
+                      {pay.changeCents > 0
+                        ? ` · Recebido ${formatCurrencyCentsPtBr(pay.tenderedAmountCents)} · Troco ${formatCurrencyCentsPtBr(pay.changeCents)}`
+                        : ""}
+                      {pay.dueDate
+                        ? ` · Vencimento ${pay.dueDate.split("-").reverse().join("/")}`
+                        : ""}
+                    </p>
+                  </div>
+                  <span className="font-semibold text-foreground shrink-0">
+                    {formatCurrencyCentsPtBr(pay.appliedAmountCents)}
+                  </span>
+                </div>
+              ))}
+              <div className="flex justify-between pt-1">
+                <span className="text-muted-foreground">Total lançado</span>
+                <span className="font-semibold">
+                  {formatCurrencyCentsPtBr(paymentsSummary.totalAppliedCents)}
+                </span>
+              </div>
+              {paymentsSummary.remainingCents > 0 ? (
+                <div className="flex justify-between text-warning font-semibold">
+                  <span>Saldo restante</span>
+                  <span>
+                    {formatCurrencyCentsPtBr(paymentsSummary.remainingCents)}
+                  </span>
+                </div>
+              ) : null}
+            </div>
+          </section>
+        ) : null}
 
         <footer className="border-t border-border pt-3 text-[11px] text-muted-foreground">
           Recibo interno de conferência operacional — não substitui documento

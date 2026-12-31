@@ -5,6 +5,8 @@ import {
   appointments,
   commandHistoryEvents,
   commandItems,
+  commandPaymentInstallments,
+  commandPayments,
   commands,
   customerProfiles,
   locationCommandCounters,
@@ -163,6 +165,27 @@ async function recomputeAndPersistCommandTotals(params: {
       err instanceof Error
         ? err.message
         : "Não foi possível recalcular os totais da comanda.",
+    );
+  }
+
+  // Garante que a comanda nunca fique com total líquido inferior aos pagamentos ativos já lançados (04B)
+  const existingPayRows = await params.tx
+    .select({
+      total: sql<string>`COALESCE(SUM(${commandPayments.appliedAmountCents}), 0)::text`,
+    })
+    .from(commandPayments)
+    .where(
+      and(
+        eq(commandPayments.organizationId, params.organizationId),
+        eq(commandPayments.commandId, params.commandId),
+        inArray(commandPayments.status, ["staged", "confirmed"]),
+      ),
+    );
+  const existingPaymentsTotal = Number(existingPayRows[0]?.total ?? 0);
+  if (totals.netTotalCents < existingPaymentsTotal) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      `Os pagamentos já lançados (${formatCurrencyCentsPtBr(existingPaymentsTotal)}) superam o novo total líquido (${formatCurrencyCentsPtBr(totals.netTotalCents)}). Remova ou ajuste os pagamentos antes de reduzir o valor da comanda.`,
     );
   }
 
@@ -3266,6 +3289,41 @@ export async function transitionCommandStatus(params: {
             eq(commandItems.appointmentLinkActive, true),
           ),
         );
+
+      // Invalida lançamentos de pagamento pendentes (`staged`) desta comanda cancelada
+      const stagedPays = await tx
+        .update(commandPayments)
+        .set({
+          status: "voided",
+          reversalReason: `Comanda cancelada: ${parsed.data.reason}`,
+          reversedAt: now,
+          reversedByUserId: params.actor.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commandPayments.organizationId, scope.organizationId),
+            eq(commandPayments.locationId, scope.locationId),
+            eq(commandPayments.commandId, cmd.id),
+            eq(commandPayments.status, "staged"),
+          ),
+        )
+        .returning({ id: commandPayments.id });
+
+      if (stagedPays.length > 0) {
+        await tx
+          .update(commandPaymentInstallments)
+          .set({ status: "reversed", updatedAt: now })
+          .where(
+            and(
+              eq(commandPaymentInstallments.organizationId, scope.organizationId),
+              inArray(
+                commandPaymentInstallments.commandPaymentId,
+                stagedPays.map((p) => p.id),
+              ),
+            ),
+          );
+      }
 
       await tx
         .update(commands)

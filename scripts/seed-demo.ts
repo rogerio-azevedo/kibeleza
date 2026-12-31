@@ -39,15 +39,17 @@ async function main() {
       .where(eq(schema.organizations.slug, "escovato-demo"))
       .limit(1);
 
+    const tz = "America/Cuiaba";
+    const todayIso = getTodayIsoInTimeZone(tz);
+
     if (existing.length > 0) {
+      await ensureDemoPaymentMethods(db, existing[0]!.id, todayIso);
       console.log(
-        "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Nenhuma alteração duplicada.",
+        "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
       return;
     }
 
-    const tz = "America/Cuiaba";
-    const todayIso = getTodayIsoInTimeZone(tz);
     const yesterdayIso = addDaysToIsoDate(todayIso, -1);
     const tomorrowIso = addDaysToIsoDate(todayIso, 1);
 
@@ -1085,11 +1087,175 @@ async function main() {
       });
     });
 
+    const [orgRow] = await db
+      .select({ id: schema.organizations.id })
+      .from(schema.organizations)
+      .where(eq(schema.organizations.slug, "escovato-demo"))
+      .limit(1);
+    if (orgRow) {
+      await ensureDemoPaymentMethods(db, orgRow.id, todayIso);
+    }
+
     console.log(
-      "Seed Escovato Demo aplicado com sucesso em banco local isolado (20 clientes, 5 profissionais, 10 serviços, bloqueios, reservas e segundo tenant Ateliê Brisa Demo).",
+      "Seed Escovato Demo aplicado com sucesso em banco local isolado (20 clientes, 5 profissionais, 10 serviços, produtos, meios de pagamento, bloqueios, reservas e segundo tenant Ateliê Brisa Demo).",
     );
   } finally {
     await pool.end();
+  }
+}
+
+async function ensureDemoPaymentMethods(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+  todayIso: string,
+) {
+  const locs = await db
+    .select({ id: schema.locations.id })
+    .from(schema.locations)
+    .where(eq(schema.locations.organizationId, organizationId));
+
+  for (const loc of locs) {
+    const existingMethods = await db
+      .select({ id: schema.paymentMethods.id })
+      .from(schema.paymentMethods)
+      .where(eq(schema.paymentMethods.locationId, loc.id))
+      .limit(1);
+    if (existingMethods.length > 0) continue;
+
+    await db.transaction(async (tx) => {
+      await tx.insert(schema.paymentMethods).values([
+        {
+          organizationId,
+          locationId: loc.id,
+          name: "Dinheiro",
+          methodType: "cash",
+          destinationLabel: "Caixa físico da recepção",
+          requiresOpenCashSession: true,
+          acceptsCardBrand: false,
+          allowedBrands: [],
+          maxInstallments: 1,
+          defaultSettlementDays: 0,
+          defaultFeeBps: 0,
+          sortOrder: 1,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          name: "PIX",
+          methodType: "pix",
+          destinationLabel: "Conta bancária PIX",
+          requiresOpenCashSession: false,
+          acceptsCardBrand: false,
+          allowedBrands: [],
+          maxInstallments: 1,
+          defaultSettlementDays: 0,
+          defaultFeeBps: 0,
+          sortOrder: 2,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          name: "Cartão de Débito",
+          methodType: "debit_card",
+          destinationLabel: "Carteira adquirente (Débito/Crédito)",
+          requiresOpenCashSession: false,
+          acceptsCardBrand: true,
+          allowedBrands: ["Visa", "Mastercard", "Elo"],
+          maxInstallments: 1,
+          defaultSettlementDays: 1,
+          defaultFeeBps: 149,
+          sortOrder: 3,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          name: "Transferência Bancária",
+          methodType: "bank_transfer",
+          destinationLabel: "Conta bancária principal",
+          requiresOpenCashSession: false,
+          acceptsCardBrand: false,
+          allowedBrands: [],
+          maxInstallments: 1,
+          defaultSettlementDays: 0,
+          defaultFeeBps: 0,
+          sortOrder: 5,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          name: "Pagamento a Prazo",
+          methodType: "credit_receivable",
+          destinationLabel: "Carteira de contas a receber",
+          requiresOpenCashSession: false,
+          acceptsCardBrand: false,
+          allowedBrands: [],
+          maxInstallments: 3,
+          defaultSettlementDays: 30,
+          defaultFeeBps: 0,
+          sortOrder: 6,
+          effectiveFrom: todayIso,
+        },
+      ]);
+
+      const [creditMethod] = await tx
+        .insert(schema.paymentMethods)
+        .values({
+          organizationId,
+          locationId: loc.id,
+          name: "Cartão de Crédito",
+          methodType: "credit_card",
+          destinationLabel: "Carteira adquirente (Débito/Crédito)",
+          requiresOpenCashSession: false,
+          acceptsCardBrand: true,
+          allowedBrands: ["Visa", "Mastercard", "Elo", "Amex"],
+          maxInstallments: 6,
+          defaultSettlementDays: 30,
+          defaultFeeBps: 319,
+          sortOrder: 4,
+          effectiveFrom: todayIso,
+        })
+        .returning();
+
+      await tx.insert(schema.paymentMethodRules).values([
+        {
+          organizationId,
+          locationId: loc.id,
+          paymentMethodId: creditMethod!.id,
+          cardBrand: null,
+          minInstallments: 1,
+          maxInstallments: 1,
+          feeBps: 299,
+          settlementDays: 30,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          paymentMethodId: creditMethod!.id,
+          cardBrand: null,
+          minInstallments: 2,
+          maxInstallments: 3,
+          feeBps: 449,
+          settlementDays: 30,
+          effectiveFrom: todayIso,
+        },
+        {
+          organizationId,
+          locationId: loc.id,
+          paymentMethodId: creditMethod!.id,
+          cardBrand: null,
+          minInstallments: 4,
+          maxInstallments: 6,
+          feeBps: 599,
+          settlementDays: 30,
+          effectiveFrom: todayIso,
+        },
+      ]);
+    });
   }
 }
 

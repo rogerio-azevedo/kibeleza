@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Clock,
   ContactRound,
+  CreditCard,
   KeyRound,
   MapPin,
   ReceiptText,
@@ -71,6 +72,11 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "commands:cancel": "Cancelar comandas abertas com motivo",
   "products:view": "Consultar catálogo de produtos vendidos",
   "products:manage": "Gerenciar produtos vendidos na recepção",
+  "payments:config_view": "Consultar meios de pagamento e taxas da unidade",
+  "payments:config_manage": "Configurar meios, bandeiras, parcelas e taxas",
+  "payments:record": "Lançar pagamentos divididos e troco na comanda",
+  "payments:credit_sale": "Autorizar venda a prazo (conta a receber)",
+  "payments:reverse": "Estornar lançamentos de pagamento com motivo",
   "profile:view_own": "Próprio perfil operacional",
 };
 
@@ -107,6 +113,9 @@ async function UnitHomeContent({
   const canSeeCommands =
     scope.permissions.includes("commands:view") ||
     scope.permissions.includes("commands:view_own");
+  const canSeePaymentConfig = scope.permissions.includes(
+    "payments:config_view",
+  );
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -211,6 +220,34 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Abrir comandas</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeePaymentConfig ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <CreditCard className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Meios de pagamento</CardTitle>
+                <CardDescription>
+                  Configure meios aceitos, bandeiras, limites de parcelas,
+                  prazos de liquidação e taxas de referência.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/pagamentos`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Configurar pagamentos</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>

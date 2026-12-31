@@ -30,6 +30,7 @@ import {
   updateCommandGlobalDiscountAction,
   updateCommandItemAction,
 } from "@/app/actions/commands";
+import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -57,6 +58,10 @@ import {
   type CommandItemDTO,
   type ProductDTO,
 } from "@/modules/commands/schemas";
+import type {
+  CommandPaymentsSummaryDTO,
+  PaymentMethodDTO,
+} from "@/modules/payments/schemas";
 import type { LocationServicesCatalogDTO } from "@/modules/services/schemas";
 import type { EligibleProfessionalDTO } from "@/modules/team/schemas";
 
@@ -86,14 +91,20 @@ function centsToInputReais(cents: number | null): string {
 export function CommandDetailManager({
   organizationSlug,
   locationSlug,
+  todayIso,
   initialCommand,
+  initialPaymentsSummary,
+  paymentMethods,
   servicesCatalog,
   products,
   professionals,
 }: {
   organizationSlug: string;
   locationSlug: string;
+  todayIso: string;
   initialCommand: CommandDetailDTO;
+  initialPaymentsSummary: CommandPaymentsSummaryDTO;
+  paymentMethods: PaymentMethodDTO[];
   servicesCatalog: LocationServicesCatalogDTO;
   products: ProductDTO[];
   professionals: EligibleProfessionalDTO[];
@@ -101,7 +112,19 @@ export function CommandDetailManager({
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
 
-  const [command, setCommand] = useState<CommandDetailDTO>(initialCommand);
+  const [localCommand, setCommand] = useState<CommandDetailDTO>(initialCommand);
+  const command =
+    initialCommand.version > localCommand.version ||
+    initialCommand.history.length > localCommand.history.length
+      ? initialCommand
+      : localCommand;
+  const [localPaymentsSummary, setPaymentsSummary] =
+    useState<CommandPaymentsSummaryDTO>(initialPaymentsSummary);
+  const paymentsSummary =
+    initialPaymentsSummary.payments.length > localPaymentsSummary.payments.length ||
+    initialCommand.version > localCommand.version
+      ? initialPaymentsSummary
+      : localPaymentsSummary;
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -610,6 +633,22 @@ export function CommandDetailManager({
     });
   }
 
+  // Sincroniza saldo restante quando o total líquido da comanda mudar (itens/descontos)
+  const effectivePaymentsSummary = useMemo<CommandPaymentsSummaryDTO>(() => {
+    const remaining = Math.max(
+      0,
+      command.netTotalCents - paymentsSummary.totalAppliedCents,
+    );
+    return {
+      ...paymentsSummary,
+      commandNetTotalCents: command.netTotalCents,
+      remainingCents: remaining,
+      isFullyAllocated:
+        command.netTotalCents > 0 &&
+        paymentsSummary.totalAppliedCents === command.netTotalCents,
+    };
+  }, [command.netTotalCents, paymentsSummary]);
+
   function renderSummaryBody() {
     return (
       <div className="space-y-4">
@@ -698,6 +737,45 @@ export function CommandDetailManager({
           <p className="text-2xl font-bold text-foreground">
             {formatCurrencyCentsPtBr(command.netTotalCents)}
           </p>
+        </div>
+
+        {/* Resumo de pagamentos preparados (04B) */}
+        <div className="space-y-1.5 rounded-[10px] border border-border bg-card px-3.5 py-2.5 text-xs">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Pagamentos lançados</span>
+            <span className="font-semibold text-foreground">
+              {formatCurrencyCentsPtBr(effectivePaymentsSummary.totalAppliedCents)}
+            </span>
+          </div>
+          {effectivePaymentsSummary.totalFeeCents > 0 ? (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-muted-foreground">Taxa prevista</span>
+              <span className="text-muted-foreground">
+                − {formatCurrencyCentsPtBr(effectivePaymentsSummary.totalFeeCents)}
+              </span>
+            </div>
+          ) : null}
+          {effectivePaymentsSummary.totalChangeCents > 0 ? (
+            <div className="flex items-center justify-between gap-2 text-info">
+              <span>Troco em dinheiro</span>
+              <span className="font-semibold">
+                {formatCurrencyCentsPtBr(effectivePaymentsSummary.totalChangeCents)}
+              </span>
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-1.5">
+            <span className="font-medium text-foreground">Restante a destinar</span>
+            <span
+              className={cn(
+                "font-bold",
+                effectivePaymentsSummary.remainingCents > 0
+                  ? "text-warning"
+                  : "text-success",
+              )}
+            >
+              {formatCurrencyCentsPtBr(effectivePaymentsSummary.remainingCents)}
+            </span>
+          </div>
         </div>
 
         {command.unperformedServicesCount > 0 && isMutable ? (
@@ -1115,6 +1193,22 @@ export function CommandDetailManager({
               )}
             </CardContent>
           </Card>
+
+          {/* Painel de pagamentos divididos, troco e parcelas (04B) */}
+          <CommandPaymentsPanel
+            organizationSlug={organizationSlug}
+            locationSlug={locationSlug}
+            commandId={command.id}
+            commandStatus={command.status}
+            commandVersion={command.version}
+            todayIso={todayIso}
+            summary={effectivePaymentsSummary}
+            methods={paymentMethods}
+            onPaymentsUpdated={(nextSummary, nextVersion) => {
+              setPaymentsSummary(nextSummary);
+              setCommand((prev) => ({ ...prev, version: nextVersion }));
+            }}
+          />
 
           {/* Itens removidos preservados */}
           {command.removedItems.length > 0 ? (
