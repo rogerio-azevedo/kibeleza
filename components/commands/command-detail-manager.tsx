@@ -34,8 +34,10 @@ import {
   closeCommandCheckoutAction,
   refundClosedCommandAction,
 } from "@/app/actions/finance";
+import { CommandFiscalPanel } from "@/components/commands/command-fiscal-panel";
 import { CommandInventoryPanel } from "@/components/commands/command-inventory-panel";
 import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
+import { triggerFiscalNotificationsPoll } from "@/components/fiscal/fiscal-toast-center";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -64,6 +66,7 @@ import {
   type CommandItemDTO,
   type ProductDTO,
 } from "@/modules/commands/schemas";
+import type { CommandFiscalStatusDTO } from "@/modules/fiscal/operations-service";
 import type { CommandInventoryContextDTO } from "@/modules/inventory/schemas";
 import {
   QUANTITY_SCALE,
@@ -111,6 +114,7 @@ export function CommandDetailManager({
   products,
   professionals,
   inventoryContext,
+  fiscalStatus,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -122,6 +126,7 @@ export function CommandDetailManager({
   products: ProductDTO[];
   professionals: EligibleProfessionalDTO[];
   inventoryContext?: CommandInventoryContextDTO;
+  fiscalStatus?: CommandFiscalStatusDTO;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -733,8 +738,9 @@ export function CommandDetailManager({
       });
       setFeedback({
         type: "success",
-        message: `Comanda #${res.data.commandNumber} encerrada com sucesso! Movimentações de caixa e contas a receber geradas atomicamente.`,
+        message: `Comanda #${res.data.commandNumber} encerrada! Caixa, baixa de estoque e fila fiscal enfileirados — acompanhe o retorno dos documentos fiscais abaixo e pelos avisos.`,
       });
+      triggerFiscalNotificationsPoll();
       router.refresh();
     });
   }
@@ -1409,6 +1415,18 @@ export function CommandDetailManager({
               setCommand((prev) => ({ ...prev, version: nextVersion }));
             }}
           />
+
+          {/* Painel 04G: documentos fiscais vinculados (NFS-e, NFC-e 65, NF-e 55) */}
+          {fiscalStatus ? (
+            <CommandFiscalPanel
+              organizationSlug={organizationSlug}
+              locationSlug={locationSlug}
+              commandId={command.id}
+              commandStatus={command.status}
+              financialStatus={command.financialStatus}
+              initialFiscalStatus={fiscalStatus}
+            />
+          ) : null}
 
           {/* Painel 04F: consumo interno não faturável + reconciliação/devolução física */}
           {inventoryContext ? (

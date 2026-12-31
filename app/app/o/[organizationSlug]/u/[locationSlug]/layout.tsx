@@ -1,5 +1,6 @@
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
+import { FiscalToastCenter } from "@/components/fiscal/fiscal-toast-center";
 import { AppShell, type ShellNavItem } from "@/components/shell/app-shell";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { AppShellSkeleton } from "@/components/ui/loading-skeletons";
@@ -68,6 +69,10 @@ async function UnitShellGuard({
     scope.permissions.includes("products:view") ||
     scope.permissions.includes("inventory:view") ||
     scope.permissions.includes("inventory:manage");
+  const canSeeFiscal =
+    scope.permissions.includes("fiscal:view") ||
+    scope.permissions.includes("fiscal:issuers_manage") ||
+    scope.permissions.includes("fiscal:tax_config_manage");
   const canSeeAccessMenu =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -188,6 +193,17 @@ async function UnitShellGuard({
           },
         ]
       : []),
+    ...(canSeeFiscal
+      ? [
+          {
+            href: `${unitBase}/fiscal`,
+            label: "Central fiscal",
+            group: "operacao" as const,
+            icon: "fiscal" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
     ...(canSeeAccessMenu
       ? [
           {
@@ -252,6 +268,10 @@ async function UnitShellGuard({
       availableOrganizations={contexts.organizations}
     >
       {children}
+      <FiscalToastCenter
+        organizationSlug={scope.organizationSlug}
+        locationSlug={scope.locationSlug}
+      />
     </AppShell>
   );
 }

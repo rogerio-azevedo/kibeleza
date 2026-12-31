@@ -11,6 +11,14 @@ import {
   getTodayIsoInTimeZone,
   zonedDateMinuteToUtc,
 } from "../lib/time-slots";
+import {
+  generateSyntheticA1Pfx,
+  parseAndValidateA1Pfx,
+} from "../modules/fiscal/certificate-parser";
+import {
+  encryptFiscalBuffer,
+  encryptFiscalSecret,
+} from "../modules/fiscal/crypto-core";
 
 /**
  * Seed fictício e idempotente EXCLUSIVO para ambiente local/dev (Escovato Demo + Ateliê Brisa Demo).
@@ -47,6 +55,7 @@ async function main() {
       await ensureDemoFinanceSetup(db, existing[0]!.id, todayIso);
       await ensureDemoCommissionsSetup(db, existing[0]!.id, todayIso);
       await ensureDemoInventorySetup(db, existing[0]!.id);
+      await ensureDemoFiscalSetup(db, existing[0]!.id);
       console.log(
         "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
@@ -1100,6 +1109,7 @@ async function main() {
       await ensureDemoFinanceSetup(db, orgRow.id, todayIso);
       await ensureDemoCommissionsSetup(db, orgRow.id, todayIso);
       await ensureDemoInventorySetup(db, orgRow.id);
+      await ensureDemoFiscalSetup(db, orgRow.id);
     }
 
     console.log(
@@ -2139,6 +2149,237 @@ async function ensureDemoInventorySetup(
         })
         .onConflictDoNothing();
     }
+  }
+}
+
+/**
+ * Configura emissor fiscal fictício e certificado A1 100% SINTÉTICO para demonstração
+ * em modo simulador/homologação exclusivamente no ambiente local isolado.
+ * - `nfce65Homologated = false` garante que produção permanece bloqueada.
+ * - Nenhuma transmissão fiscal externa é executada.
+ */
+async function ensureDemoFiscalSetup(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+) {
+  const orgLocations = await db
+    .select({ id: schema.locations.id, slug: schema.locations.slug })
+    .from(schema.locations)
+    .where(eq(schema.locations.organizationId, organizationId));
+
+  const locMatriz = orgLocations.find((l) => l.slug === "matriz");
+  if (!locMatriz) return;
+
+  const [ownerUser] = await db
+    .select({ id: schema.user.id })
+    .from(schema.user)
+    .where(eq(schema.user.email, "proprietaria@escovato-demo.test"))
+    .limit(1);
+  const actorId = ownerUser?.id ?? null;
+
+  const demoCnpj = "19876543000188"; // Fictício apenas para demo local
+  let [issuer] = await db
+    .select({ id: schema.fiscalIssuers.id })
+    .from(schema.fiscalIssuers)
+    .where(
+      and(
+        eq(schema.fiscalIssuers.organizationId, organizationId),
+        eq(schema.fiscalIssuers.cnpj, demoCnpj),
+      ),
+    )
+    .limit(1);
+
+  if (!issuer) {
+    const cscEnc = encryptFiscalSecret("DEMO-CSC-SIMULADOR-HOMOLOGACAO-MT-65");
+    const [inserted] = await db
+      .insert(schema.fiscalIssuers)
+      .values({
+        organizationId,
+        cnpj: demoCnpj,
+        legalName: "ESCOVATO DEMO BELEZA E ESTETICA LTDA",
+        tradeName: "Escovato Demo — Matriz Cuiabá",
+        email: "fiscal@escovato-demo.test",
+        phone: "(65) 99000-0100",
+        postalCode: "78005100",
+        street: "Av. Getúlio Vargas",
+        number: "450",
+        neighborhood: "Centro",
+        city: "Cuiabá",
+        uf: "MT",
+        ibgeMunicipalityCode: "5103403",
+        municipalRegistration: "99001122",
+        stateRegistration: "139900112",
+        cnae: "9602501",
+        taxRegime: "simples_nacional",
+        crt: 1,
+        emissionEnabled: true,
+        nfseEnabled: true,
+        nfseEnvironment: "homologacao",
+        nfseLayoutVersion: "nt009",
+        nfseProviderMode: "simulator",
+        merchandiseModel: "65",
+        nfe55Enabled: false,
+        nfce65Enabled: true,
+        nfce65Homologated: false, // Produção permanece estritamente travada!
+        merchandiseEnvironment: "homologacao",
+        merchandiseProviderMode: "simulator",
+        nfceCscId: "000001",
+        nfceCscTokenEncrypted: cscEnc.ciphertext,
+        nfceCscKeyVersion: cscEnc.keyVersion,
+        defaultNfseSeries: "1",
+        defaultNfe55Series: 1,
+        defaultNfce65Series: 1,
+        status: "active",
+        version: 1,
+        createdByUserId: actorId,
+        updatedByUserId: actorId,
+      })
+      .returning({ id: schema.fiscalIssuers.id });
+    issuer = inserted!;
+
+    await db
+      .insert(schema.fiscalIssuerLocations)
+      .values({
+        organizationId,
+        issuerId: issuer.id,
+        locationId: locMatriz.id,
+        isDefaultForServices: true,
+        isDefaultForMerchandise: true,
+        status: "active",
+      })
+      .onConflictDoNothing();
+  }
+
+  // Certificado A1 sintético autoassinado para assinatura XMLDSig em homologação simulada
+  const existingCert = await db
+    .select({ id: schema.fiscalCertificates.id })
+    .from(schema.fiscalCertificates)
+    .where(
+      and(
+        eq(schema.fiscalCertificates.organizationId, organizationId),
+        eq(schema.fiscalCertificates.issuerId, issuer.id),
+        eq(schema.fiscalCertificates.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (existingCert.length === 0) {
+    const certPwd = "DemoSinteticoA1#2026";
+    const synth = generateSyntheticA1Pfx({
+      cnpj: demoCnpj,
+      legalName: "ESCOVATO DEMO BELEZA E ESTETICA LTDA",
+      password: certPwd,
+      validDays: 365,
+    });
+    const validated = parseAndValidateA1Pfx({
+      pfxBuffer: synth.pfxBuffer,
+      password: certPwd,
+      expectedIssuerCnpj: demoCnpj,
+    });
+    if (!validated.ok) {
+      throw new Error(`Falha ao validar certificado sintético demo: ${validated.error}`);
+    }
+    const cert = validated.data;
+    const pfxEnc = encryptFiscalBuffer(synth.pfxBuffer);
+    const pwdEnc = encryptFiscalSecret(certPwd);
+
+    await db.insert(schema.fiscalCertificates).values({
+      organizationId,
+      issuerId: issuer.id,
+      status: "active",
+      sha256Fingerprint: cert.sha256Fingerprint,
+      subjectCnMasked: cert.subjectCnMasked,
+      holderCnpj: cert.holderCnpj,
+      issuerAuthority: cert.issuerAuthority,
+      serialNumber: cert.serialNumber,
+      validFrom: cert.validFrom,
+      validUntil: cert.validUntil,
+      pfxCiphertextBase64: pfxEnc.ciphertextBase64,
+      passwordCiphertext: pwdEnc.ciphertext,
+      encryptionKeyVersion: pfxEnc.keyVersion,
+      storageKey: `kibeleza-private/fiscal-certs/${organizationId}/${issuer.id}/${cert.sha256Fingerprint.slice(0, 16)}.pfx.enc`,
+      isSynthetic: true,
+      lastTestedAt: new Date(),
+      lastTestOutcome: "ok_homologacao_simulada",
+      lastTestMessage:
+        "Certificado A1 sintético validado em homologação simulada (sem transmissão externa).",
+      uploadedByUserId: actorId,
+    });
+  }
+
+  // Perfil padrão de serviços de beleza (06.01.01) para a Matriz
+  const existingSvcProf = await db
+    .select({ id: schema.fiscalServiceProfiles.id })
+    .from(schema.fiscalServiceProfiles)
+    .where(
+      and(
+        eq(schema.fiscalServiceProfiles.organizationId, organizationId),
+        eq(schema.fiscalServiceProfiles.issuerId, issuer.id),
+      ),
+    )
+    .limit(1);
+
+  if (existingSvcProf.length === 0) {
+    await db.insert(schema.fiscalServiceProfiles).values({
+      organizationId,
+      issuerId: issuer.id,
+      serviceId: null,
+      name: "Cabeleireiro e Beleza Padrão (06.01.01)",
+      catalogVersion: "LC116-2026 / NBS-2.0 / NT009-2026",
+      catalogSource: "Portal Nacional NFS-e (gov.br/nfse) — vigência 2026",
+      effectiveFrom: "2026-01-01",
+      cnae: "9602501",
+      cTribNac: "060101",
+      nbsCode: "122021000",
+      issRateBps: 200,
+      issRetained: false,
+      issExigibility: "1",
+      ibsCbsCst: "000",
+      ibsCbsClassTrib: "000001",
+      cIndOp: "050101",
+      finNfse: "0",
+      indFinal: "1",
+      indDest: "0",
+      groupingKey: "060101:200:std:000",
+      status: "active",
+      version: 1,
+      createdByUserId: actorId,
+    });
+  }
+
+  // Classificação fiscal (NCM/CFOP/CSOSN) para produtos de revenda do catálogo 04F
+  const resaleProducts = await db
+    .select({
+      id: schema.products.id,
+      name: schema.products.name,
+      purpose: schema.products.purpose,
+    })
+    .from(schema.products)
+    .where(eq(schema.products.organizationId, organizationId));
+
+  for (const prod of resaleProducts) {
+    if (prod.purpose === "internal_consumption") continue;
+    const isShampoo = prod.name.toLowerCase().includes("shampoo");
+    await db
+      .insert(schema.fiscalProductProfiles)
+      .values({
+        organizationId,
+        productId: prod.id,
+        ncm: isShampoo ? "33051000" : "33059000",
+        origin: 0,
+        commercialUnit: "UN",
+        cfopInternal: "5102",
+        cfopInterstate: "6102",
+        csosn: "102",
+        pisCst: "49",
+        cofinsCst: "49",
+        catalogVersion: "TIPI-NCM-2026 / MOC-NF-e-4.00",
+        effectiveFrom: "2026-01-01",
+        status: "active",
+        version: 1,
+        updatedByUserId: actorId,
+      })
+      .onConflictDoNothing();
   }
 }
 

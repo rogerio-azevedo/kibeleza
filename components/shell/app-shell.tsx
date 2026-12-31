@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ContactRound,
   CreditCard,
+  FileCheck2,
   Home,
   KeyRound,
   Landmark,
@@ -63,6 +64,7 @@ export type ShellNavItem = {
     | "team"
     | "services"
     | "products"
+    | "fiscal"
     | "users"
     | "profiles"
     | "building"
@@ -91,6 +93,7 @@ const iconMap = {
   team: UserCog,
   services: Scissors,
   products: Package,
+  fiscal: FileCheck2,
   users: Users,
   profiles: ShieldCheck,
   building: Building2,

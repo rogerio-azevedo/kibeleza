@@ -14,6 +14,7 @@ import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CommandDetailDTO } from "@/modules/commands/schemas";
 import { getCommandDetail, listProducts } from "@/modules/commands/service";
+import { getCommandFiscalStatus } from "@/modules/fiscal/operations-service";
 import { getCommandInventoryContext } from "@/modules/inventory/service";
 import {
   getCommandPaymentsSummary,
@@ -111,6 +112,7 @@ async function CommandDetailContent({
     paymentsSummary,
     paymentMethods,
     inventoryContext,
+    fiscalStatus,
   ] = await Promise.all([
     scope.permissions.includes("services:view")
       ? listLocationServicesCatalog({
@@ -152,6 +154,12 @@ async function CommandDetailContent({
       locationSlug,
       commandId: command.id,
     }),
+    getCommandFiscalStatus({
+      actor,
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+    }),
   ]);
 
   return (
@@ -166,6 +174,7 @@ async function CommandDetailContent({
       products={products}
       professionals={professionals}
       inventoryContext={inventoryContext}
+      fiscalStatus={fiscalStatus}
     />
   );
 }
