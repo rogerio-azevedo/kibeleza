@@ -37,6 +37,8 @@ import {
 } from "@/app/actions/finance";
 import { CommandFiscalPanel } from "@/components/commands/command-fiscal-panel";
 import { CommandInventoryPanel } from "@/components/commands/command-inventory-panel";
+import { RepairMissingCommissionButton } from "@/components/commands/repair-missing-commission-button";
+import type { MirrorRepairCandidate } from "@/modules/commissions/repair-candidate";
 import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
 import { triggerFiscalNotificationsPoll } from "@/components/fiscal/fiscal-toast-center";
 import { Alert } from "@/components/ui/alert";
@@ -116,6 +118,7 @@ export function CommandDetailManager({
   inventoryContext,
   fiscalStatus,
   initialPackageContext,
+  repairCandidate,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -130,6 +133,7 @@ export function CommandDetailManager({
   inventoryContext?: CommandInventoryContextDTO;
   fiscalStatus?: CommandFiscalStatusDTO;
   initialPackageContext?:PackageCommandContext;
+  repairCandidate?: MirrorRepairCandidate | null;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -175,7 +179,7 @@ export function CommandDetailManager({
     if(!mutable||!initialPackageContext?.enabled)return [];
     return command.items.flatMap(item=>{
       const choice=initialPackageContext.options[item.id]?.find(o=>o.eligibilityId===packageChoices[item.id]&&o.serviceId===item.serviceId);
-      if(!choice||item.status!=="active"||!item.servicePerformed||item.discountCents!==0||item.quantity%choice.serviceUnits!==0||item.quantity/choice.serviceUnits*choice.sessionsPerRedemption>Math.min(choice.availableSessions,choice.availableServiceSessions))return [];
+      if(!choice||item.status!=="active"||item.discountCents!==0||item.quantity%choice.serviceUnits!==0||item.quantity/choice.serviceUnits*choice.sessionsPerRedemption>Math.min(choice.availableSessions,choice.availableServiceSessions))return [];
       const required=initialPackageContext.required[item.id];
       if(required&&required.eligibilityId!==choice.eligibilityId)return [];
       return [{commandItemId:item.id,eligibilityId:choice.eligibilityId,expectedItemQuantity:item.quantity,expectedLegacyPackageRef:required?.marker??null,reason:"Sessão escolhida pela recepção no fechamento"}];
@@ -934,9 +938,8 @@ export function CommandDetailManager({
 
         {command.unperformedServicesCount > 0 && isMutable ? (
           <Alert variant="warning">
-            Há {command.unperformedServicesCount} serviço(s) ainda marcado(s)
-            como não realizado(s). Conclusão do agendamento é separada da
-            quitação.
+            Ao fechar, {command.unperformedServicesCount} serviço(s) ativo(s)
+            será(ão) marcado(s) como realizado(s). Remova os que não foram executados.
           </Alert>
         ) : null}
 
@@ -1081,6 +1084,13 @@ export function CommandDetailManager({
               · Versão {command.version}
             </p>
           </div>
+          {repairCandidate && command.status === "closed" && command.items.some(item => item.id === repairCandidate.commandItemId && !item.servicePerformed) ? (
+            <RepairMissingCommissionButton
+              organizationSlug={organizationSlug}
+              locationSlug={locationSlug}
+              candidate={repairCandidate}
+            />
+          ) : null}
         </div>
       </div>
 
@@ -1391,11 +1401,11 @@ export function CommandDetailManager({
             <CardContent className="space-y-2 px-3 pb-3">
               {mutable&&initialPackageContext?.enabled?command.items.filter(i=>i.itemType==="service"&&initialPackageContext.options[i.id]?.length).map(i=><div key={i.id} className="space-y-1 border-b pb-2 last:border-b-0">
                 <p className="text-xs font-semibold">{i.descriptionSnapshot} · {i.professionalNameSnapshot}</p>
-                <select className="min-h-10 w-full rounded-md border bg-card px-2 text-sm" aria-label={`Pacote para ${i.descriptionSnapshot}`} value={packageChoices[i.id]??""} disabled={pending||!i.servicePerformed||i.discountCents>0} onChange={e=>setPackageChoices(p=>({...p,[i.id]:e.target.value}))}>
+                <select className="min-h-10 w-full rounded-md border bg-card px-2 text-sm" aria-label={`Pacote para ${i.descriptionSnapshot}`} value={packageChoices[i.id]??""} disabled={pending||i.discountCents>0} onChange={e=>setPackageChoices(p=>({...p,[i.id]:e.target.value}))}>
                   <option value="">{initialPackageContext.required[i.id]?"Confirme a sessão autorizada":"Avulso (sem pacote)"}</option>
                   {initialPackageContext.options[i.id]!.map(o=><option key={o.eligibilityId} value={o.eligibilityId}>{o.description} · {o.saleReference} · {Math.min(o.availableSessions,o.availableServiceSessions)} disponíveis</option>)}
                 </select>
-                {!i.servicePerformed?<p className="text-xs text-muted-foreground">Marque o serviço realizado para usar sessão.</p>:null}
+                {!i.servicePerformed?<p className="text-xs text-muted-foreground">A sessão será consumida e o serviço marcado como realizado ao finalizar.</p>:null}
                 {selectedItems.has(i.id)?<Badge variant="secondary">Coberto sem cobrança</Badge>:null}
               </div>):null}
               {receiptRows.map(r=><div key={r.redemptionId} className="text-xs"><Badge variant="secondary">{r.reversed?"Estornada":"Consumida"}</Badge> {r.description} · {r.sessions} sessão(ões)</div>)}

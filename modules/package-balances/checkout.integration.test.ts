@@ -51,8 +51,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Pacote pré-pago no checkout re
     const make=async(profs:string[],avulso=0)=>{
       const gross=profs.length*7900+avulso;
       const [command]=await db.insert(s.commands).values({organizationId,locationId,commandNumber:++number,customerProfileId:customer,originType:"walk_in",status:"open",subtotalServicesCents:gross,grossSubtotalCents:gross,netTotalCents:gross}).returning();
-      const items=await db.insert(s.commandItems).values(profs.map(p=>({organizationId,locationId,commandId:command!.id,itemType:"service" as const,originType:"manual" as const,serviceId:service,professionalProfileId:p,descriptionSnapshot:"Escova sintética",professionalNameSnapshot:p===prof1?"Profissional A":"Profissional B",catalogUnitPriceCents:7900,unitPriceCents:7900,grossAmountCents:7900,netAmountCents:7900}))).returning();
-      if(avulso)await db.insert(s.commandItems).values({organizationId,locationId,commandId:command!.id,itemType:"service",originType:"manual",serviceId:otherService,professionalProfileId:prof1,descriptionSnapshot:"Avulso sintético",professionalNameSnapshot:"Profissional A",unitPriceCents:avulso,grossAmountCents:avulso,netAmountCents:avulso});
+      const items=await db.insert(s.commandItems).values(profs.map(p=>({organizationId,locationId,commandId:command!.id,itemType:"service" as const,originType:"manual" as const,servicePerformed:false,serviceId:service,professionalProfileId:p,descriptionSnapshot:"Escova sintética",professionalNameSnapshot:p===prof1?"Profissional A":"Profissional B",catalogUnitPriceCents:7900,unitPriceCents:7900,grossAmountCents:7900,netAmountCents:7900}))).returning();
+      if(avulso)await db.insert(s.commandItems).values({organizationId,locationId,commandId:command!.id,itemType:"service",originType:"manual",servicePerformed:false,serviceId:otherService,professionalProfileId:prof1,descriptionSnapshot:"Avulso sintético",professionalNameSnapshot:"Profissional A",unitPriceCents:avulso,grossAmountCents:avulso,netAmountCents:avulso});
       return {command:command!,items};
     };
     const input=(cmd:Awaited<ReturnType<typeof make>>,eligibilityId:string,payable:number)=>({expectedCommandVersion:cmd.command.version,checkoutIdempotencyKey:"pkg-checkout-"+cmd.command.id,expectedPayableCents:payable,packageSelections:cmd.items.map(i=>({commandItemId:i.id,eligibilityId,expectedItemQuantity:1,reason:"Sessão selecionada na comanda"}))});
@@ -60,8 +60,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Pacote pré-pago no checkout re
     const zero=await make([prof1]);
     vi.stubEnv("KB_PACKAGE_REDEMPTION_PILOT","off");
     await expect(close(zero,e.id,0)).rejects.toThrow("Piloto");
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.commandId,zero.command.id)))[0]?.servicePerformed).toBe(false);
     vi.stubEnv("KB_PACKAGE_REDEMPTION_PILOT","on");
     const done=await close(zero,e.id,0);expect(done.command.status).toBe("closed");
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.commandId,zero.command.id)))[0]?.servicePerformed).toBe(true);
     expect((await db.select().from(s.commands).where(eq(s.commands.id,zero.command.id)))[0]).toMatchObject({netTotalCents:0,financialStatus:"settled"});
     expect(await db.select().from(s.commandPayments).where(eq(s.commandPayments.commandId,zero.command.id))).toHaveLength(0);
     expect(await db.select().from(s.ledgerEntries).where(eq(s.ledgerEntries.commandId,zero.command.id))).toHaveLength(0);
@@ -71,12 +73,13 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Pacote pré-pago no checkout re
     const [heteroSnapshot]=await db.select().from(s.packageSessionValueSnapshots).where(eq(s.packageSessionValueSnapshots.commandId,hetero.command.id));expect(heteroSnapshot).toMatchObject({baseCents:3333,ordinals:[2]});
     const wrongHetero=await make([prof1]);await expect(close(wrongHetero,he.id,0)).rejects.toThrow("deste serviço");
     const bad=await make([prof1]);await expect(close(bad,badE.id,0)).rejects.toThrow("base líquida");
-    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,bad.items[0]!.id)))[0]?.netAmountCents).toBe(7900);
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,bad.items[0]!.id)))[0]).toMatchObject({netAmountCents:7900,servicePerformed:false});
     const mixed=await make([prof1,prof2],9000);
     const [account]=await db.insert(s.financialAccounts).values({organizationId,locationId,name:"Banco fictício",accountType:"bank_account"}).returning();
     const [pix]=await db.insert(s.paymentMethods).values({organizationId,locationId,name:"PIX fictício",methodType:"pix",destinationLabel:"Banco fictício",destinationAccountId:account!.id}).returning();
     for(const amount of [5000,4000])await db.insert(s.commandPayments).values({organizationId,locationId,commandId:mixed.command.id,paymentMethodId:pix!.id,methodNameSnapshot:"PIX fictício",methodTypeSnapshot:"pix",destinationLabelSnapshot:"Banco fictício",appliedAmountCents:amount,tenderedAmountCents:amount,netAmountCents:amount,expectedSettlementDate:"2026-12-31"});
     await close(mixed,e.id,9000);
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.commandId,mixed.command.id))).every(i=>i.servicePerformed)).toBe(true);
     const c=await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,mixed.command.id));
     expect(c.find(r=>r.commandItemId===mixed.items[0]!.id)).toMatchObject({calculationBaseCents:6900,commissionCents:3450,professionalProfileId:prof1});
     expect(c.find(r=>r.commandItemId===mixed.items[1]!.id)).toMatchObject({calculationBaseCents:6900,commissionCents:3450,professionalProfileId:prof2});
@@ -92,7 +95,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Pacote pré-pago no checkout re
     await expect(close(aborted,e.id,0)).rejects.toThrow("synthetic checkout abort");
     expect(await db.select().from(s.packageSessionLedger).where(eq(s.packageSessionLedger.commandId,aborted.command.id))).toHaveLength(0);
     expect(await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,aborted.command.id))).toHaveLength(0);
-    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,aborted.items[0]!.id)))[0]?.netAmountCents).toBe(7900);
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,aborted.items[0]!.id)))[0]).toMatchObject({netAmountCents:7900,servicePerformed:false});
     registerFinanceLifecycleHooks({onCommandClosed:async()=>{}});
     const [pureRedemption]=await db.select().from(s.packageSessionLedger).where(eq(s.packageSessionLedger.commandId,zero.command.id));
     const [closed]=await db.select().from(s.commands).where(eq(s.commands.id,zero.command.id));

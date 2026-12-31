@@ -106,6 +106,8 @@ export const AUDIT_ACTIONS = [
   "cash_session.movement",
   "cash_session.closed",
   "command.closed",
+  "command_item.auto_realized_on_checkout",
+  "commission.repaired_missing_mirror",
   "command.refunded",
   "receivable.settled",
   "payable.created",

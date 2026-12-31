@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
+  appointments,
   cashSessions,
   commandHistoryEvents,
   commandItems,
@@ -982,10 +983,9 @@ export async function closeCommandCheckout(params: {
         );
       }
 
-      const packageResult=await applyPackageCheckoutTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey??undefined,parsed.data.expectedPayableCents,todayIso,new Date());
-      cmd=packageResult.command;
       const activeItems = await tx
-        .select({ id: commandItems.id })
+        .select({ id: commandItems.id, itemType: commandItems.itemType,
+          servicePerformed: commandItems.servicePerformed, appointmentId: commandItems.appointmentId })
         .from(commandItems)
         .where(
           and(
@@ -996,6 +996,44 @@ export async function closeCommandCheckout(params: {
           ),
         );
 
+      // Pagar/encerrar é a confirmação explícita da recepção de que os
+      // serviços ativos foram realizados. Nunca ressuscite agendamento
+      // cancelado/ausente; ajuste/remova o item antes de fechar.
+      const serviceItems = activeItems.filter(item => item.itemType === "service");
+      const appointmentIds = [...new Set(serviceItems.flatMap(item => item.appointmentId ? [item.appointmentId] : []))];
+      if (appointmentIds.length) {
+        const linked = await tx.select({id:appointments.id,status:appointments.status})
+          .from(appointments).where(and(eq(appointments.organizationId,scope.organizationId),
+            eq(appointments.locationId,scope.locationId),inArray(appointments.id,appointmentIds)))
+          .orderBy(asc(appointments.id)).for("share");
+        if (linked.length !== appointmentIds.length || linked.some(a=>a.status==="cancelled"||a.status==="no_show")) {
+          throw new DomainError("CONFLICT","Remova da comanda os serviços de agendamentos cancelados ou ausentes antes de fechar.");
+        }
+      }
+
+      // A sessão pré-paga exige item realizado no seu guard/trigger. A intenção
+      // explícita de fechar autoriza marcar antes do resgate, no mesmo TX:
+      // qualquer falha de saldo/pagamento/fiscal desfaz também a realização.
+      const now = new Date();
+      const autoRealized = serviceItems.filter(item => !item.servicePerformed);
+      if (autoRealized.length) {
+        const updated = await tx.update(commandItems).set({
+          servicePerformed: true, updatedAt: now, updatedByUserId: params.actor.userId,
+        }).where(and(eq(commandItems.organizationId,scope.organizationId),eq(commandItems.locationId,scope.locationId),
+          eq(commandItems.commandId,cmd.id),eq(commandItems.itemType,"service"),eq(commandItems.status,"active"),
+          inArray(commandItems.id,autoRealized.map(item=>item.id)),eq(commandItems.servicePerformed,false)))
+          .returning({id:commandItems.id});
+        if(updated.length!==autoRealized.length)throw new DomainError("CONFLICT","A realização dos serviços mudou; confira a comanda novamente.");
+        for(const item of updated)await recordAuditEvent({
+          organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId,
+          action:"command_item.auto_realized_on_checkout",targetType:"command_item",targetId:item.id,
+          outcome:"succeeded",metadata:{commandId:cmd.id,before:false,after:true},
+          ipAddress:params.ipAddress,userAgent:params.userAgent,
+        },tx);
+      }
+
+      const packageResult=await applyPackageCheckoutTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey??undefined,parsed.data.expectedPayableCents,todayIso,now);
+      cmd=packageResult.command;
       if (activeItems.length === 0 || (cmd.netTotalCents <= 0 && packageResult.coveredCount===0)) {
         throw new DomainError(
           "VALIDATION_ERROR",
@@ -1124,7 +1162,6 @@ export async function closeCommandCheckout(params: {
         instByPaymentId.set(inst.commandPaymentId, arr);
       }
 
-      const now = new Date();
       let immediateAppliedTotal = 0;
       let receivableCount = 0;
 
@@ -1301,6 +1338,7 @@ export async function closeCommandCheckout(params: {
           financialStatus,
           netTotalCents: cmd.netTotalCents,
           receivablesGenerated: receivableCount,
+          servicesAutoRealized: autoRealized.length,
         },
       });
 

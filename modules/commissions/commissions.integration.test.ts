@@ -547,7 +547,7 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
               unitPriceCents: 10000,
               discountCents: 1000,
               discountReason: "Desconto fidelidade",
-              servicePerformed: true,
+              servicePerformed: false,
             }),
           }),
           cmd1Params,
@@ -624,7 +624,8 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
       cmd1Params,
     );
     expect(close1Res.status).toBe(200);
-
+    const closedItems=await getDb().select().from(commandItems).where(eq(commandItems.commandId,cmd1.id));
+    expect(closedItems.find(i=>i.itemType==="service")?.servicePerformed).toBe(true);
     // Verifica comissão da Comanda 1 = R$ 36,00 e Gorjeta separada = R$ 15,00
     const rep1Res = await getReportRoute(
       new Request(`${f.baseUrl}/commissions/report`, {

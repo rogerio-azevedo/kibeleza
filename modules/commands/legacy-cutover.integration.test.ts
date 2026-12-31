@@ -7,13 +7,16 @@ import { resetAndMigrateTestDatabase,TEST_DATABASE_URL } from "@/tests/helpers/t
 import { seedSynthetic05ABaseFor05C } from "@/modules/migration-05c/synthetic-fixtures";
 import { getTodayIsoInTimeZone,zonedDateMinuteToUtc } from "@/lib/time-slots";
 import type { AuthenticatedActor } from "@/modules/auth/session";
-import { openCommand } from "./service";
+import { getMissingMirrorRepairCandidate } from "@/modules/commissions/repair-candidate";
+import { requireLocationAccess } from "@/modules/authorization/service";
+import { openCommand, getCommandDetail } from "./service";
 import { inspectLegacyCutoverGroup } from "./legacy-cutover";
 import { assertNoOperationalCutoverOverlap } from "@/modules/migration-05b/cutover-guard";
 import type { Analyzed05BPlan } from "@/modules/migration-05b/types";
 import { createFinancialAccount,closeCommandCheckout,openCashSession } from "@/modules/finance/service";
 import { createPaymentMethod,recordCommandPayment } from "@/modules/payments/service";
 import { getDayAgendaBoard } from "@/modules/appointments/service";
+import { repairMissingMirrorCommission } from "@/modules/commissions/repair-missing-mirror";
 
 describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da agenda importada",()=>{
   beforeAll(()=>resetAndMigrateTestDatabase(TEST_DATABASE_URL),30000);
@@ -28,7 +31,7 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da a
     await db.insert(s.roleAssignments).values({organizationId:base.organizationId,locationId:base.locationId,membershipId:mem!.id,roleCode:"proprietario",status:"active"});
     const actor:AuthenticatedActor={userId:uid,email,name:"Recepção de teste",accountStatus:"active",sessionId:crypto.randomUUID(),sessionExpiresAt:new Date(Date.now()+3600000)};
     const context={actor,organizationSlug:org,locationSlug:location},scope={organizationId:base.organizationId,locationId:base.locationId,locationTimezone:timezone};
-    vi.stubEnv("KB_CUTOVER_LEGACY_APPROVAL",JSON.stringify({organizationId:base.organizationId,locationId:base.locationId,dateIso:today,snapshotSha256:"a".repeat(64),commands:[{code:"50001",status:"closed"},{code:"50002",status:"open"},{code:"50003",status:"open"},{code:"50004",status:"open"},{code:"50005",status:"open"},{code:"50006",status:"cancelled"}]}));
+    vi.stubEnv("KB_CUTOVER_LEGACY_APPROVAL",JSON.stringify({organizationId:base.organizationId,locationId:base.locationId,dateIso:today,snapshotSha256:"a".repeat(64),commands:[{code:"50001",status:"closed"},{code:"50002",status:"open"},{code:"50003",status:"open"},{code:"50004",status:"open"},{code:"50005",status:"open"},{code:"50006",status:"cancelled"},{code:"50008",status:"closed"}]}));
     const add=async(code:string,item:string,id:string,minute:number,pack:string|null=null)=>{
       const [a]=await db.insert(s.appointments).values({organizationId:base.organizationId,locationId:base.locationId,customerProfileId:customer,professionalProfileId:prof,serviceId:service,startsAt:zonedDateMinuteToUtc(today,minute,timezone),endsAt:zonedDateMinuteToUtc(today,minute+30,timezone),timezone,serviceNameSnapshot:"Serviço fictício",durationMinutesSnapshot:30,priceCentsSnapshot:1000,status:"completed",isLegacyImport:true,legacyAppointmentId:id,legacyCommandCode:code,legacyCommandItemId:item,legacyPackageRef:pack}).returning();
       return a!.id;
@@ -71,6 +74,10 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da a
     await openCashSession({...context,input:{openingFloatCents:0}});
     const method=await createPaymentMethod({...context,input:{name:"PIX",methodType:"pix",destinationLabel:"Conta PIX"}});
     await db.update(s.paymentMethods).set({destinationAccountId:account.id}).where(eq(s.paymentMethods.id,method.id));
+    // Reproduz flag antiga false apesar de atendimento concluído.
+    const [autoItem]=await db.update(s.commandItems).set({servicePerformed:false}).where(and(eq(s.commandItems.commandId,cmd.id),eq(s.commandItems.appointmentId,a))).returning();
+    await expect(closeCommandCheckout({...context,commandId:cmd.id,input:{expectedCommandVersion:cmd.version,checkoutIdempotencyKey:"failed-no-payment"}})).rejects.toMatchObject({code:"VALIDATION_ERROR"});
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,autoItem!.id)))[0]?.servicePerformed).toBe(false);
     const pay=await recordCommandPayment({...context,commandId:cmd.id,input:{expectedCommandVersion:cmd.version,paymentMethodId:method.id,appliedAmountCents:2000}});
     // Even if fiscal emission is intentionally enabled, no document/job may be
     // enqueued by the mirror operation. Two eligible non-default issuers would
@@ -82,12 +89,70 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da a
     const checkoutInput={expectedCommandVersion:pay.commandVersion,checkoutIdempotencyKey:"cutover-checkout-sintetico"};
     const closed=await closeCommandCheckout({...context,commandId:cmd.id,input:checkoutInput});
     expect(closed.command.status).toBe("closed");
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,autoItem!.id)))[0]?.servicePerformed).toBe(true);
+    expect(await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,cmd.id))).toHaveLength(2);
+    expect(await db.select().from(s.auditEvents).where(and(eq(s.auditEvents.action,"command_item.auto_realized_on_checkout"),eq(s.auditEvents.targetId,autoItem!.id)))).toHaveLength(1);
     expect((await closeCommandCheckout({...context,commandId:cmd.id,input:checkoutInput})).deduplicated).toBe(true);
     expect(await db.select().from(s.commandPayments).where(eq(s.commandPayments.commandId,cmd.id))).toHaveLength(1);
     expect(await db.select().from(s.fiscalDocuments)).toHaveLength(0);
     expect(await db.select().from(s.fiscalJobs)).toHaveLength(0);
     expect((await opening([a,b])).command.id).toBe(cmd.id);
-    const unref=await add("50009","51009","52009",690);
+    // Teste da correção restrita de uma comanda espelhada já fechada antes
+    // do patch, com regra 50% comprovadamente existente antes do fechamento.
+    const [setting]=await db.insert(s.organizationCommissionSettings).values({
+      organizationId:base.organizationId,calculationBase:"net_service",recognitionPolicy:"on_close"
+    }).onConflictDoNothing().returning();
+    const [rule]=await db.insert(s.commissionRules).values({
+      organizationId:base.organizationId,scopeType:"service_default",serviceId:service,
+      ruleKind:"percentage",rateBps:5000,effectiveFrom:today,status:"active",
+    }).returning();
+    expect(rule).toBeDefined();
+    const repairAppt=await add("50008","51009","52009",680);
+    const target=(await opening([repairAppt])).command;
+    const [targetItem]=await db.update(s.commandItems).set({servicePerformed:false}).where(eq(s.commandItems.commandId,target.id)).returning();
+    const payRepair=await recordCommandPayment({...context,commandId:target.id,input:{expectedCommandVersion:target.version,paymentMethodId:method.id,appliedAmountCents:1000}});
+    await db.update(s.appointments).set({status:"no_show"}).where(eq(s.appointments.id,repairAppt));
+    const repairCheckout={expectedCommandVersion:payRepair.commandVersion,checkoutIdempotencyKey:"repair-test-checkout"};
+    await expect(closeCommandCheckout({...context,commandId:target.id,input:repairCheckout})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,targetItem!.id)))[0]?.servicePerformed).toBe(false);
+    await db.update(s.appointments).set({status:"completed"}).where(eq(s.appointments.id,repairAppt));
+    expect((await closeCommandCheckout({...context,commandId:target.id,input:repairCheckout})).command.status).toBe("closed");
+    const generated=await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,target.id));
+    expect(generated).toHaveLength(1);expect(generated[0]?.commissionCents).toBe(500);
+    // Apenas no banco de teste, simula o estado anterior defeituoso já fechado.
+    await db.delete(s.commissionEntries).where(eq(s.commissionEntries.commandId,target.id));
+    await db.update(s.commandItems).set({servicePerformed:false}).where(eq(s.commandItems.id,targetItem!.id));
+    const beforePayment=await db.select().from(s.commandPayments).where(eq(s.commandPayments.commandId,target.id));
+    const beforeLedger=await db.select().from(s.ledgerEntries).where(eq(s.ledgerEntries.commandId,target.id));
+    const fields={expectedLegacyCommandCode:"50008",expectedLegacyItemCode:"51009",expectedDate:today,expectedCents:500};
+    const run=(input:unknown)=>repairMissingMirrorCommission({...context,commandId:target.id,input});
+    const ownerScope=await requireLocationAccess({userId:actor.userId,organizationSlug:org,locationSlug:location,requiredPermission:"commands:view"});
+    const ownerDetail=await getCommandDetail({...context,commandId:target.id});
+    expect(await getMissingMirrorRepairCandidate(ownerScope,ownerDetail)).toEqual({
+      commandId:target.id,commandItemId:targetItem!.id,expectedLegacyCommandCode:"50008",expectedLegacyItemCode:"51009",expectedDate:today
+    });
+    expect(await getMissingMirrorRepairCandidate({...ownerScope,permissions:ownerScope.permissions.filter(p=>p!=="commissions:adjust")},ownerDetail)).toBeNull();
+    expect(await getMissingMirrorRepairCandidate({...ownerScope,locationId:crypto.randomUUID()},ownerDetail)).toBeNull();
+
+    await expect(run({operation:"preview",...fields,expectedCents:501})).rejects.toMatchObject({code:"CONFLICT"});
+    const pre=await run({operation:"preview",...fields});
+    expect(pre).toMatchObject({status:"preview",commissionCents:500});
+    expect(await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,target.id))).toHaveLength(0);
+    await expect(run({operation:"apply",...fields,previewDigest:"a".repeat(64),confirmation:"RECUPERAR_COMISSAO",reason:"Confirmação sintética"})).rejects.toMatchObject({code:"CONFLICT"});
+    if(pre.status!=="preview")throw Error("Expected preview");
+    const repairInput={operation:"apply",...fields,previewDigest:pre.previewDigest,confirmation:"RECUPERAR_COMISSAO",reason:"Confirmação sintética"};
+    const result=await run(repairInput);expect(result).toMatchObject({status:"applied",commissionCents:500});
+    expect(await run(repairInput)).toMatchObject({status:"already_applied",commissionCents:500});
+    expect(await getMissingMirrorRepairCandidate(ownerScope,await getCommandDetail({...context,commandId:target.id}))).toBeNull();
+
+    const healed=await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,target.id));
+    expect(healed).toHaveLength(1);expect(healed[0]).toMatchObject({status:"due",commissionCents:500,dueCents:500});
+    expect(await db.select().from(s.commandPayments).where(eq(s.commandPayments.commandId,target.id))).toEqual(beforePayment);
+    expect(await db.select().from(s.ledgerEntries).where(eq(s.ledgerEntries.commandId,target.id))).toEqual(beforeLedger);
+    expect(await db.select().from(s.fiscalDocuments)).toHaveLength(0);
+    expect(await db.select().from(s.auditEvents).where(and(eq(s.auditEvents.action,"commission.repaired_missing_mirror"),eq(s.auditEvents.targetId,target.id)))).toHaveLength(1);
+    expect(setting!==undefined||await db.select().from(s.organizationCommissionSettings).where(eq(s.organizationCommissionSettings.organizationId,base.organizationId))).toBeTruthy();
+    const unref=await add("50009","51010","52010",740);
     await db.update(s.appointments).set({legacyCommandCode:null,legacyCommandItemId:null}).where(eq(s.appointments.id,unref));
     await opening([unref],false);
     const ambiguous={commands:[{legacyCommandCode:"60001",legacyCustomerId:"7001",openedAtUtc:zonedDateMinuteToUtc(today,690,timezone).toISOString(),items:[]}],payments:[],commissions:[],fiscalDocuments:[]} as unknown as Analyzed05BPlan;
