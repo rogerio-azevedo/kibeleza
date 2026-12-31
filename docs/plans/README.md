@@ -27,7 +27,9 @@ Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../
 | 4C | [Caixa e contas](04c-caixa-contas.md) | 4A, 4B | checkout transacional, caixa diário, contas a receber/pagar e conciliação manual |
 | 4D | [Comissão padrão por serviço](04d-comissoes-servicos.md) | 4A, 4C | regras e apuração por item realizado |
 | 4E | [Segmentação de comissão](04e-segmentacao-comissoes.md) | 4D | exceções por profissional e serviço, homologação do ciclo completo |
-| 5 (adiado) | [Migração assistida (antigo Plano 04)](04-migracao-legado.md) | checkpoint 4A–4E estável | importação controlada, preview e auditoria |
+| 4F | [Produtos, estoque e integração com a comanda](04f-produtos-estoque.md) | 4A–4E (integração após checkpoint financeiro) | cadastro, entradas/saídas, venda/consumo, baixa e reconciliação |
+| 4G | [Emissores e faturamento fiscal](04g-emissores-faturamento-fiscal.md) | 4A–4F | certificado A1, NFS-e, NFC-e/NF-e conforme operação, fila fiscal e retorno em tempo real |
+| 5 (adiado) | [Migração assistida (antigo Plano 04)](04-migracao-legado.md) | checkpoint 4A–4G estável | importação controlada, preview e auditoria |
 
 Cada plano deve ser implementado em fatias revisáveis, testes unitários e de integração, PostgreSQL descartável, lint, typecheck, build e teste real desktop/mobile. Marcar concluído só após homologação da entrada real. Nada de publicar, migrar banco real, exportar planilhas pessoais ou criar contas reais sem autorização específica. Um aceite de plano não é aceite de produção.
 
