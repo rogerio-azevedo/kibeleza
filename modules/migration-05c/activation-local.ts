@@ -21,9 +21,9 @@ const selectionSchema = z.object({
     id: uuid, classification: z.enum(["customer_service", "internal", "hold"]),
   }).strict()).min(1).max(1000),
 }).strict();
-type Selection = z.infer<typeof selectionSchema>;
+export type ActivationSelection = z.infer<typeof selectionSchema>;
 
-function normalizeSelection(input: unknown): Selection {
+export function normalizeSelection(input: unknown): ActivationSelection {
   const parsed = selectionSchema.safeParse(input);
   if (!parsed.success) return fail("Seleção inválida: informar UUIDs e classificação explícita de cada serviço revisado.");
   const professionalIds = parsed.data.professionalIds.map(id => id.toLowerCase()).sort();
@@ -60,7 +60,7 @@ function parseActivationArgs(argv: readonly string[]) {
 }
 type Args = NonNullable<ReturnType<typeof parseActivationArgs>>;
 
-async function buildCatalog(db: Migration05CDb, args: Args) {
+export async function buildCatalog(db: Migration05CDb, args: Pick<Args,"org"|"location"|"organizationId"|"locationId"|"date">) {
   const target = await resolveTenantScopeFor05C({db, orgSlug:args.org, locationSlug:args.location});
   if(target.organizationId!==args.organizationId || target.locationId!==args.locationId) return fail("UUID do tenant/unidade divergente.");
   // Ambas flags são globais da organização. Não permitir efeito cruzado de unidades.
@@ -79,7 +79,7 @@ async function buildCatalog(db: Migration05CDb, args: Args) {
     .where(eq(schema.professionalProfiles.organizationId,args.organizationId));
   const services = await db.select({
     id:schema.services.id,name:schema.services.name,status:schema.services.status,bookable:schema.services.bookable,
-    duration:schema.services.durationMinutes,version:schema.services.version,
+    duration:schema.services.durationMinutes,priceCents:schema.services.priceCents,version:schema.services.version,
     category:schema.serviceCategories.name,categoryStatus:schema.serviceCategories.status,
   }).from(schema.services).leftJoin(schema.serviceCategories,and(eq(schema.serviceCategories.id,schema.services.categoryId),eq(schema.serviceCategories.organizationId,args.organizationId)))
     .where(eq(schema.services.organizationId,args.organizationId));
@@ -94,7 +94,7 @@ async function buildCatalog(db: Migration05CDb, args: Args) {
     startMinute:schema.professionalScheduleExceptions.startMinute,endMinute:schema.professionalScheduleExceptions.endMinute})
     .from(schema.professionalScheduleExceptions).where(eq(schema.professionalScheduleExceptions.organizationId,args.organizationId));
   const links = await db.select({professionalId:schema.professionalServices.professionalProfileId,serviceId:schema.professionalServices.serviceId,
-    status:schema.professionalServices.status,duration:schema.professionalServices.customDurationMinutes})
+    status:schema.professionalServices.status,duration:schema.professionalServices.customDurationMinutes,priceCents:schema.professionalServices.customPriceCents})
     .from(schema.professionalServices).where(and(eq(schema.professionalServices.organizationId,args.organizationId),eq(schema.professionalServices.locationId,args.locationId)));
   const sortRows = <T>(rows:T[]) => rows.sort((a,b)=>JSON.stringify(a).localeCompare(JSON.stringify(b)));
   sortRows(loc);sortRows(profs);sortRows(services);sortRows(hours);sortRows(weekly);sortRows(exceptions);sortRows(links);
@@ -131,7 +131,7 @@ async function buildCatalog(db: Migration05CDb, args: Args) {
 }
 type Catalog=Awaited<ReturnType<typeof buildCatalog>>;
 
-function planActivation(c:Catalog,s:Selection){
+export function planActivation(c:Catalog,s:ActivationSelection){
   const requestedProfs=new Set(s.professionalIds);
   const requestedServices=new Set(s.reviewedServices.filter(s=>s.classification==="customer_service").map(s=>s.id));
   const excludedIds=s.reviewedServices.filter(s=>s.classification==="internal"||s.classification==="hold").map(s=>s.id);

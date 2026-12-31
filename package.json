@@ -22,7 +22,8 @@
     "migrate:05c:prod": "tsx scripts/migrate-appbeleza-05c-prod.ts",
     "migrate:packages": "tsx scripts/migrate-appbeleza-packages.ts",
     "migrate:packages:prod": "tsx scripts/migrate-appbeleza-packages-prod.ts",
-    "activate:05c:local": "tsx scripts/activate-05c-local.ts"
+    "activate:05c:local": "tsx scripts/activate-05c-local.ts",
+    "activate:05c:prod": "tsx scripts/activate-05c-prod.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
