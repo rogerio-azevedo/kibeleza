@@ -30,6 +30,10 @@ import {
   updateCommandGlobalDiscountAction,
   updateCommandItemAction,
 } from "@/app/actions/commands";
+import {
+  closeCommandCheckoutAction,
+  refundClosedCommandAction,
+} from "@/app/actions/finance";
 import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -51,6 +55,7 @@ import { formatDateTimePtBr } from "@/lib/format";
 import { formatCurrencyCentsPtBr } from "@/lib/money";
 import { formatMinutesToHHMM } from "@/lib/time-slots";
 import {
+  COMMAND_FINANCIAL_STATUS_LABELS,
   COMMAND_ITEM_TYPE_LABELS,
   COMMAND_ORIGIN_LABELS,
   COMMAND_STATUS_LABELS,
@@ -112,19 +117,40 @@ export function CommandDetailManager({
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
 
-  const [localCommand, setCommand] = useState<CommandDetailDTO>(initialCommand);
+  const [overrideCommand, setOverrideCommand] = useState<{
+    baseProp: CommandDetailDTO;
+    value: CommandDetailDTO;
+  } | null>(null);
   const command =
-    initialCommand.version > localCommand.version ||
-    initialCommand.history.length > localCommand.history.length
-      ? initialCommand
-      : localCommand;
-  const [localPaymentsSummary, setPaymentsSummary] =
-    useState<CommandPaymentsSummaryDTO>(initialPaymentsSummary);
+    overrideCommand && overrideCommand.baseProp === initialCommand
+      ? overrideCommand.value
+      : initialCommand;
+  function setCommand(
+    next: CommandDetailDTO | ((prev: CommandDetailDTO) => CommandDetailDTO),
+  ) {
+    setOverrideCommand((prev) => {
+      const current =
+        prev && prev.baseProp === initialCommand ? prev.value : initialCommand;
+      const value = typeof next === "function" ? next(current) : next;
+      return { baseProp: initialCommand, value };
+    });
+  }
+
+  const [overridePaymentsSummary, setOverridePaymentsSummary] = useState<{
+    baseProp: CommandPaymentsSummaryDTO;
+    value: CommandPaymentsSummaryDTO;
+  } | null>(null);
   const paymentsSummary =
-    initialPaymentsSummary.payments.length > localPaymentsSummary.payments.length ||
-    initialCommand.version > localCommand.version
-      ? initialPaymentsSummary
-      : localPaymentsSummary;
+    overridePaymentsSummary &&
+    overridePaymentsSummary.baseProp === initialPaymentsSummary
+      ? overridePaymentsSummary.value
+      : initialPaymentsSummary;
+  function setPaymentsSummary(next: CommandPaymentsSummaryDTO) {
+    setOverridePaymentsSummary({
+      baseProp: initialPaymentsSummary,
+      value: next,
+    });
+  }
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -185,6 +211,16 @@ export function CommandDetailManager({
   const [cancelReason, setCancelReason] = useState("");
   const [cancelError, setCancelError] = useState<string | null>(null);
 
+  // Refund closed command dialog (04C)
+  const [refundDialogOpen, setRefundDialogOpen] = useState(false);
+  const [refundReason, setRefundReason] = useState("");
+  const [refundError, setRefundError] = useState<string | null>(null);
+  const [checkoutKey, setCheckoutKey] = useState(() =>
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? `chk-${crypto.randomUUID()}`
+      : `chk-${Date.now()}`,
+  );
+
   // Form field IDs
   const addSvcId = useId();
   const addProdId = useId();
@@ -208,6 +244,7 @@ export function CommandDetailManager({
   const globalDiscId = useId();
   const globalDiscReasonId = useId();
   const cancelReasonId = useId();
+  const refundReasonId = useId();
 
   const isMutable =
     command.status === "open" || command.status === "ready_for_payment";
@@ -633,6 +670,82 @@ export function CommandDetailManager({
     });
   }
 
+  function handleCloseCommandCheckout() {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await closeCommandCheckoutAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedCommandVersion: command.version,
+        checkoutIdempotencyKey: checkoutKey,
+      });
+      if (!res.ok || !res.data) {
+        setFeedback({
+          type: "error",
+          message:
+            res.error ?? "Não foi possível concluir o fechamento da comanda.",
+        });
+        setCheckoutKey(
+          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+            ? `chk-${crypto.randomUUID()}`
+            : `chk-${Date.now()}`,
+        );
+        return;
+      }
+      setCommand(res.data);
+      setPaymentsSummary({
+        ...paymentsSummary,
+        payments: paymentsSummary.payments.map((p) =>
+          p.status === "staged" ? { ...p, status: "confirmed" as const } : p,
+        ),
+      });
+      setFeedback({
+        type: "success",
+        message: `Comanda #${res.data.commandNumber} encerrada com sucesso! Movimentações de caixa e contas a receber geradas atomicamente.`,
+      });
+      router.refresh();
+    });
+  }
+
+  function handleConfirmRefundCommand() {
+    setRefundError(null);
+    if (refundReason.trim().length < 3) {
+      setRefundError("Informe o motivo do estorno (mínimo 3 caracteres).");
+      return;
+    }
+    startTransition(async () => {
+      const res = await refundClosedCommandAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedCommandVersion: command.version,
+        reason: refundReason.trim(),
+      });
+      if (!res.ok || !res.data) {
+        setRefundError(res.error ?? "Não foi possível estornar a comanda.");
+        return;
+      }
+      setCommand(res.data);
+      setPaymentsSummary({
+        ...paymentsSummary,
+        payments: paymentsSummary.payments.map((p) =>
+          p.status === "confirmed" || p.status === "staged"
+            ? { ...p, status: "reversed" as const }
+            : p,
+        ),
+      });
+      setRefundDialogOpen(false);
+      setRefundReason("");
+      setFeedback({
+        type: "success",
+        message:
+          "Estorno compensatório registrado. Os lançamentos originais foram preservados.",
+      });
+      router.refresh();
+    });
+  }
+
   // Sincroniza saldo restante quando o total líquido da comanda mudar (itens/descontos)
   const effectivePaymentsSummary = useMemo<CommandPaymentsSummaryDTO>(() => {
     const remaining = Math.max(
@@ -794,10 +907,24 @@ export function CommandDetailManager({
         ) : null}
 
         <div className="space-y-2 pt-1">
-          {canEdit && command.status === "open" ? (
+          {isMutable && command.permissions.canClose ? (
             <Button
               type="button"
               variant="primary"
+              size="md"
+              className="w-full"
+              disabled={pending || !effectivePaymentsSummary.isFullyAllocated}
+              onClick={handleCloseCommandCheckout}
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              {pending ? "Finalizando..." : "Finalizar comanda (fechar)"}
+            </Button>
+          ) : null}
+
+          {canEdit && command.status === "open" ? (
+            <Button
+              type="button"
+              variant="secondary"
               size="md"
               className="w-full"
               disabled={pending || command.items.length === 0}
@@ -811,7 +938,7 @@ export function CommandDetailManager({
           {canEdit && command.status === "ready_for_payment" ? (
             <Button
               type="button"
-              variant="secondary"
+              variant="outline"
               size="md"
               className="w-full"
               disabled={pending}
@@ -819,6 +946,26 @@ export function CommandDetailManager({
             >
               <RotateCcw className="h-4 w-4" aria-hidden="true" />
               Reabrir para ajustes
+            </Button>
+          ) : null}
+
+          {command.status === "closed" &&
+          command.financialStatus !== "refunded" &&
+          command.permissions.canRefund ? (
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              className="w-full"
+              disabled={pending}
+              onClick={() => {
+                setRefundReason("");
+                setRefundError(null);
+                setRefundDialogOpen(true);
+              }}
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              Estornar comanda encerrada
             </Button>
           ) : null}
 
@@ -877,6 +1024,20 @@ export function CommandDetailManager({
               <Badge variant={statusVariant(command.status)}>
                 {COMMAND_STATUS_LABELS[command.status]}
               </Badge>
+              {command.status === "closed" ? (
+                <Badge
+                  variant={
+                    command.financialStatus === "refunded"
+                      ? "destructive"
+                      : command.financialStatus === "settled"
+                        ? "success"
+                        : "info"
+                  }
+                >
+                  Financeiro:{" "}
+                  {COMMAND_FINANCIAL_STATUS_LABELS[command.financialStatus]}
+                </Badge>
+              ) : null}
               <Badge variant="outline">
                 {COMMAND_ORIGIN_LABELS[command.originType]}
               </Badge>
@@ -920,6 +1081,14 @@ export function CommandDetailManager({
         <Alert variant="destructive" title="Comanda cancelada">
           Motivo registrado: {command.cancellationReason}. Agendamentos já
           realizados na agenda foram preservados sem exclusão.
+        </Alert>
+      ) : null}
+
+      {command.financialStatus === "refunded" && command.refundReason ? (
+        <Alert variant="destructive" title="Comanda estornada (compensação registrada)">
+          Motivo do estorno: {command.refundReason}. Lançamentos originais foram
+          preservados e compensados; nenhuma devolução bancária/cartão foi
+          disparada externamente.
         </Alert>
       ) : null}
 
@@ -1883,6 +2052,35 @@ export function CommandDetailManager({
               placeholder="Ex.: Comanda aberta em duplicidade na recepção"
               value={cancelReason}
               onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </Field>
+        </div>
+      </ConfirmDialog>
+      {/* Dialog: Estornar comanda encerrada (04C) */}
+      <ConfirmDialog
+        open={refundDialogOpen}
+        onOpenChange={setRefundDialogOpen}
+        title={`Estornar Comanda #${command.commandNumber}?`}
+        description="Gera lançamentos compensatórios no razão financeiro e estorna recebíveis em aberto, sem apagar registros originais e sem realizar devolução bancária ou de cartão automaticamente."
+        confirmLabel="Confirmar estorno compensatório"
+        destructive
+        pending={pending}
+        onConfirm={handleConfirmRefundCommand}
+      >
+        <div className="space-y-3">
+          {refundError ? <Alert variant="destructive">{refundError}</Alert> : null}
+          <Field
+            label="Motivo obrigatório do estorno"
+            htmlFor={refundReasonId}
+            required
+          >
+            <Input
+              id={refundReasonId}
+              type="text"
+              autoComplete="off"
+              placeholder="Ex.: Erro de cobrança confirmado com a cliente"
+              value={refundReason}
+              onChange={(e) => setRefundReason(e.target.value)}
             />
           </Field>
         </div>

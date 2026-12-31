@@ -63,6 +63,7 @@ export const paymentMethods = pgTable(
     name: text("name").notNull(),
     methodType: text("method_type").$type<PaymentMethodType>().notNull(),
     destinationLabel: text("destination_label").notNull(),
+    destinationAccountId: uuid("destination_account_id"),
     requiresOpenCashSession: boolean("requires_open_cash_session")
       .notNull()
       .default(false),

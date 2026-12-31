@@ -787,6 +787,8 @@ async function loadCommandDetailInternal(params: {
     canManage: boolean;
     canDiscount: boolean;
     canCancel: boolean;
+    canClose: boolean;
+    canRefund: boolean;
   };
 }): Promise<CommandDetailDTO | null> {
   const [row] = await params.db
@@ -803,10 +805,12 @@ async function loadCommandDetailInternal(params: {
       customerPhoneE164: persons.phoneE164,
       originType: commands.originType,
       status: commands.status,
+      financialStatus: commands.financialStatus,
       openedAt: commands.openedAt,
       readyAt: commands.readyAt,
       closedAt: commands.closedAt,
       cancelledAt: commands.cancelledAt,
+      refundedAt: commands.refundedAt,
       attendantName: user.name,
       globalDiscountCents: commands.globalDiscountCents,
       globalDiscountReason: commands.globalDiscountReason,
@@ -819,6 +823,7 @@ async function loadCommandDetailInternal(params: {
       netTotalCents: commands.netTotalCents,
       notes: commands.notes,
       cancellationReason: commands.cancellationReason,
+      refundReason: commands.refundReason,
       version: commands.version,
     })
     .from(commands)
@@ -1027,10 +1032,12 @@ async function loadCommandDetailInternal(params: {
     customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
     originType: row.originType,
     status: row.status,
+    financialStatus: row.financialStatus,
     openedAt: row.openedAt.toISOString(),
     readyAt: row.readyAt ? row.readyAt.toISOString() : null,
     closedAt: row.closedAt ? row.closedAt.toISOString() : null,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    refundedAt: row.refundedAt ? row.refundedAt.toISOString() : null,
     attendantName: row.attendantName ?? null,
     activeItemsCount: activeItems.length,
     unperformedServicesCount,
@@ -1048,6 +1055,7 @@ async function loadCommandDetailInternal(params: {
     notes: row.notes,
     globalDiscountReason: row.globalDiscountReason,
     cancellationReason: row.cancellationReason,
+    refundReason: row.refundReason,
     items: activeItems,
     removedItems,
     history,
@@ -1082,6 +1090,8 @@ export async function getCommandDetail(params: {
       canManage: scope.permissions.includes("commands:manage"),
       canDiscount: scope.permissions.includes("commands:discount"),
       canCancel: scope.permissions.includes("commands:cancel"),
+      canClose: scope.permissions.includes("commands:close"),
+      canRefund: scope.permissions.includes("commands:refund"),
     },
   });
 
@@ -1150,6 +1160,7 @@ export async function listLocationCommands(params: {
       customerPhoneE164: persons.phoneE164,
       originType: commands.originType,
       status: commands.status,
+      financialStatus: commands.financialStatus,
       openedAt: commands.openedAt,
       readyAt: commands.readyAt,
       closedAt: commands.closedAt,
@@ -1263,6 +1274,7 @@ export async function listLocationCommands(params: {
         customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
         originType: row.originType,
         status: row.status,
+        financialStatus: row.financialStatus,
         openedAt: row.openedAt.toISOString(),
         readyAt: row.readyAt ? row.readyAt.toISOString() : null,
         closedAt: row.closedAt ? row.closedAt.toISOString() : null,
@@ -1321,6 +1333,7 @@ export async function listCustomerCommands(params: {
       customerPhoneE164: persons.phoneE164,
       originType: commands.originType,
       status: commands.status,
+      financialStatus: commands.financialStatus,
       openedAt: commands.openedAt,
       readyAt: commands.readyAt,
       closedAt: commands.closedAt,
@@ -1408,6 +1421,7 @@ export async function listCustomerCommands(params: {
       customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
       originType: row.originType,
       status: row.status,
+      financialStatus: row.financialStatus,
       openedAt: row.openedAt.toISOString(),
       readyAt: row.readyAt ? row.readyAt.toISOString() : null,
       closedAt: row.closedAt ? row.closedAt.toISOString() : null,
@@ -1573,6 +1587,8 @@ export async function openCommand(params: {
     canManage: scope.permissions.includes("commands:manage"),
     canDiscount: scope.permissions.includes("commands:discount"),
     canCancel: scope.permissions.includes("commands:cancel"),
+    canClose: scope.permissions.includes("commands:close"),
+    canRefund: scope.permissions.includes("commands:refund"),
   };
 
   const db = getDb();

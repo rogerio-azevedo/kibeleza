@@ -40,6 +40,13 @@ export const PERMISSION_CODES = [
   "payments:record",
   "payments:credit_sale",
   "payments:reverse",
+  "commands:close",
+  "commands:refund",
+  "cash:operate",
+  "cash:manage",
+  "finance:view",
+  "finance:manage",
+  "finance:transfer",
   "profile:view_own",
 ] as const;
 
@@ -102,6 +109,13 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "payments:record",
     "payments:credit_sale",
     "payments:reverse",
+    "commands:close",
+    "commands:refund",
+    "cash:operate",
+    "cash:manage",
+    "finance:view",
+    "finance:manage",
+    "finance:transfer",
     "profile:view_own",
   ],
   gestor: [
@@ -131,6 +145,13 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "payments:record",
     "payments:credit_sale",
     "payments:reverse",
+    "commands:close",
+    "commands:refund",
+    "cash:operate",
+    "cash:manage",
+    "finance:view",
+    "finance:manage",
+    "finance:transfer",
     "profile:view_own",
   ],
   recepcionista: [
@@ -146,6 +167,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:cancel",
     "products:view",
     "payments:record",
+    "commands:close",
+    "cash:operate",
     "profile:view_own",
   ],
   profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
@@ -196,6 +219,13 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "payments:record",
     "payments:credit_sale",
     "payments:reverse",
+    "commands:close",
+    "commands:refund",
+    "cash:operate",
+    "cash:manage",
+    "finance:view",
+    "finance:manage",
+    "finance:transfer",
     "profile:view_own",
   ]);
 
@@ -488,6 +518,56 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Gerenciar meios, bandeiras e taxas",
           description:
             "Permite criar, alterar e inativar meios de pagamento e regras de taxa/parcelamento.",
+        },
+      ],
+    },
+    {
+      id: "caixa_financeiro",
+      label: "Caixa, fechamento e contas financeiras",
+      description:
+        "Operação de turno de caixa, fechamento atômico de comandas, estornos, contas a receber/pagar e transferências.",
+      permissions: [
+        {
+          code: "commands:close",
+          label: "Fechar comandas (checkout atômico)",
+          description:
+            "Permite finalizar comandas com pagamentos integralmente destinados.",
+        },
+        {
+          code: "commands:refund",
+          label: "Estornar comandas encerradas",
+          description:
+            "Permite registrar estorno compensatório de comanda encerrada com motivo obrigatório.",
+        },
+        {
+          code: "cash:operate",
+          label: "Operar caixa da unidade",
+          description:
+            "Permite abrir/fechar turno de caixa, registrar sangrias e suprimentos do caixa físico.",
+        },
+        {
+          code: "cash:manage",
+          label: "Gerenciar turnos e divergências de caixa",
+          description:
+            "Permite consultar histórico completo de turnos, relatórios por meio e divergências.",
+        },
+        {
+          code: "finance:view",
+          label: "Visualizar contas financeiras, a receber e a pagar",
+          description:
+            "Permite consultar saldos bancários/carteiras, contas a receber e contas a pagar da unidade.",
+        },
+        {
+          code: "finance:manage",
+          label: "Gerenciar contas, despesas e liquidações manuais",
+          description:
+            "Permite criar contas financeiras, registrar despesas e dar baixa manual em títulos.",
+        },
+        {
+          code: "finance:transfer",
+          label: "Registrar transferências entre contas",
+          description:
+            "Permite transferir saldo entre contas com lançamentos espelhados (sem duplicar receita).",
         },
       ],
     },

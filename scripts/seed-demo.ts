@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "../db/schema";
@@ -44,6 +44,7 @@ async function main() {
 
     if (existing.length > 0) {
       await ensureDemoPaymentMethods(db, existing[0]!.id, todayIso);
+      await ensureDemoFinanceSetup(db, existing[0]!.id, todayIso);
       console.log(
         "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
@@ -1094,6 +1095,7 @@ async function main() {
       .limit(1);
     if (orgRow) {
       await ensureDemoPaymentMethods(db, orgRow.id, todayIso);
+      await ensureDemoFinanceSetup(db, orgRow.id, todayIso);
     }
 
     console.log(
@@ -1256,6 +1258,174 @@ async function ensureDemoPaymentMethods(
         },
       ]);
     });
+  }
+}
+
+async function ensureDemoFinanceSetup(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+  todayIso: string,
+) {
+  const existingCats = await db
+    .select({ id: schema.expenseCategories.id })
+    .from(schema.expenseCategories)
+    .where(eq(schema.expenseCategories.organizationId, organizationId))
+    .limit(1);
+
+  if (existingCats.length === 0) {
+    await db.insert(schema.expenseCategories).values([
+      {
+        organizationId,
+        name: "Produtos e insumos",
+        nameNormalized: normalizeSearchText("Produtos e insumos"),
+        kind: "expense",
+      },
+      {
+        organizationId,
+        name: "Energia e água",
+        nameNormalized: normalizeSearchText("Energia e água"),
+        kind: "expense",
+      },
+      {
+        organizationId,
+        name: "Aluguel e condomínio",
+        nameNormalized: normalizeSearchText("Aluguel e condomínio"),
+        kind: "expense",
+      },
+      {
+        organizationId,
+        name: "Sangria para cofre",
+        nameNormalized: normalizeSearchText("Sangria para cofre"),
+        kind: "withdrawal",
+      },
+      {
+        organizationId,
+        name: "Suprimento de troco",
+        nameNormalized: normalizeSearchText("Suprimento de troco"),
+        kind: "supply",
+      },
+    ]);
+  }
+
+  const locs = await db
+    .select({ id: schema.locations.id, slug: schema.locations.slug })
+    .from(schema.locations)
+    .where(eq(schema.locations.organizationId, organizationId));
+
+  for (const loc of locs) {
+    const existingAccs = await db
+      .select()
+      .from(schema.financialAccounts)
+      .where(eq(schema.financialAccounts.locationId, loc.id));
+
+    let cashAccId = existingAccs.find((a) => a.accountType === "cash_register")?.id;
+    let bankAccId = existingAccs.find((a) => a.accountType === "bank_account")?.id;
+    let acqAccId = existingAccs.find((a) => a.accountType === "acquirer_wallet")?.id;
+
+    if (existingAccs.length === 0) {
+      await db.transaction(async (tx) => {
+        const [cashAcc] = await tx
+          .insert(schema.financialAccounts)
+          .values({
+            organizationId,
+            locationId: loc.id,
+            name: "Caixa físico da recepção",
+            accountType: "cash_register",
+            isDefaultCash: true,
+            description: "Gaveta de dinheiro da recepção (demo).",
+          })
+          .returning();
+        const [bankAcc] = await tx
+          .insert(schema.financialAccounts)
+          .values({
+            organizationId,
+            locationId: loc.id,
+            name: "Conta bancária PIX (Demo)",
+            accountType: "bank_account",
+            description: "Conta de destino PIX e transferências (sem credenciais reais).",
+          })
+          .returning();
+        const [acqAcc] = await tx
+          .insert(schema.financialAccounts)
+          .values({
+            organizationId,
+            locationId: loc.id,
+            name: "Carteira adquirente (Demo)",
+            accountType: "acquirer_wallet",
+            description: "Recebíveis de cartões de débito e crédito (demo).",
+          })
+          .returning();
+
+        cashAccId = cashAcc!.id;
+        bankAccId = bankAcc!.id;
+        acqAccId = acqAcc!.id;
+
+        // Saldo inicial ilustrativo na conta bancária demo
+        await tx.insert(schema.ledgerEntries).values({
+          organizationId,
+          locationId: loc.id,
+          financialAccountId: bankAcc!.id,
+          entryType: "opening_balance",
+          direction: "in",
+          amountCents: 250000,
+          signedAmountCents: 250000,
+          affectsRevenue: false,
+          description: "Saldo inicial de demonstração (conta bancária)",
+        });
+      });
+    }
+
+    // Vincula payment_methods às contas correspondentes desta unidade
+    const methods = await db
+      .select()
+      .from(schema.paymentMethods)
+      .where(eq(schema.paymentMethods.locationId, loc.id));
+    for (const m of methods) {
+      if (m.destinationAccountId) continue;
+      const targetAcc =
+        m.methodType === "cash"
+          ? cashAccId
+          : m.methodType === "debit_card" || m.methodType === "credit_card"
+            ? acqAccId
+            : bankAccId;
+      if (targetAcc) {
+        await db
+          .update(schema.paymentMethods)
+          .set({ destinationAccountId: targetAcc })
+          .where(eq(schema.paymentMethods.id, m.id));
+      }
+    }
+
+    // Na Matriz, garante 1 título a pagar fictício para demonstração gerencial
+    if (loc.slug === "matriz") {
+      const existingPayables = await db
+        .select({ id: schema.payables.id })
+        .from(schema.payables)
+        .where(eq(schema.payables.locationId, loc.id))
+        .limit(1);
+      if (existingPayables.length === 0) {
+        const [insumoCat] = await db
+          .select({ id: schema.expenseCategories.id })
+          .from(schema.expenseCategories)
+          .where(
+            and(
+              eq(schema.expenseCategories.organizationId, organizationId),
+              eq(schema.expenseCategories.name, "Insumos e produtos"),
+            ),
+          )
+          .limit(1);
+        await db.insert(schema.payables).values({
+          organizationId,
+          locationId: loc.id,
+          expenseCategoryId: insumoCat?.id ?? null,
+          payeeName: "Distribuidora Cosméticos Demo Ltda",
+          description: "Reposição mensal de insumos de lavatório (fictício)",
+          dueDate: addDaysToIsoDate(todayIso, 5),
+          amountCents: 42000,
+          status: "open",
+        });
+      }
+    }
   }
 }
 

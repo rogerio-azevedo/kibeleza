@@ -7,6 +7,7 @@ import {
   ContactRound,
   CreditCard,
   KeyRound,
+  Landmark,
   MapPin,
   ReceiptText,
   Scissors,
@@ -77,6 +78,13 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "payments:record": "Lançar pagamentos divididos e troco na comanda",
   "payments:credit_sale": "Autorizar venda a prazo (conta a receber)",
   "payments:reverse": "Estornar lançamentos de pagamento com motivo",
+  "commands:close": "Fechar comandas no caixa (checkout atômico)",
+  "commands:refund": "Estornar comandas encerradas com compensação",
+  "cash:operate": "Abrir/fechar turno de caixa, sangria e suprimento",
+  "cash:manage": "Gerenciar turnos, conferências e divergências de caixa",
+  "finance:view": "Consultar contas financeiras, a receber e a pagar",
+  "finance:manage": "Gerenciar contas, despesas e liquidações manuais",
+  "finance:transfer": "Registrar transferências entre contas",
   "profile:view_own": "Próprio perfil operacional",
 };
 
@@ -113,6 +121,10 @@ async function UnitHomeContent({
   const canSeeCommands =
     scope.permissions.includes("commands:view") ||
     scope.permissions.includes("commands:view_own");
+  const canSeeCash =
+    scope.permissions.includes("cash:operate") ||
+    scope.permissions.includes("cash:manage") ||
+    scope.permissions.includes("finance:view");
   const canSeePaymentConfig = scope.permissions.includes(
     "payments:config_view",
   );
@@ -220,6 +232,39 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Abrir comandas</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeeCash ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <Landmark className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">
+                  {scope.permissions.includes("finance:view")
+                    ? "Caixa e contas"
+                    : "Caixa da unidade"}
+                </CardTitle>
+                <CardDescription>
+                  {scope.permissions.includes("finance:view")
+                    ? "Turnos de caixa, saldos por conta, contas a receber, contas a pagar e transferências reconciliáveis."
+                    : "Abra e feche o turno do caixa físico da unidade, registre suprimentos e sangrias."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/caixa`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir caixa</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>

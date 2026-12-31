@@ -8,4 +8,5 @@ export * from "./services";
 export * from "./appointments";
 export * from "./commands";
 export * from "./payments";
+export * from "./finance";
 export * from "./audit";

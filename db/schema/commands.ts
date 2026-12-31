@@ -32,6 +32,14 @@ export const COMMAND_STATUSES = [
 ] as const;
 export type CommandStatus = (typeof COMMAND_STATUSES)[number];
 
+export const COMMAND_FINANCIAL_STATUSES = [
+  "pending",
+  "partially_settled",
+  "settled",
+  "refunded",
+] as const;
+export type CommandFinancialStatus = (typeof COMMAND_FINANCIAL_STATUSES)[number];
+
 export const COMMAND_ITEM_TYPES = ["service", "product", "tip"] as const;
 export type CommandItemType = (typeof COMMAND_ITEM_TYPES)[number];
 
@@ -162,12 +170,17 @@ export const commands = pgTable(
       .$type<CommandStatus>()
       .notNull()
       .default("open"),
+    financialStatus: text("financial_status")
+      .$type<CommandFinancialStatus>()
+      .notNull()
+      .default("pending"),
     openedAt: timestamp("opened_at", { withTimezone: true })
       .notNull()
       .defaultNow(),
     readyAt: timestamp("ready_at", { withTimezone: true }),
     closedAt: timestamp("closed_at", { withTimezone: true }),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    refundedAt: timestamp("refunded_at", { withTimezone: true }),
     openedByUserId: text("opened_by_user_id").references(() => user.id, {
       onDelete: "set null",
     }),
@@ -180,7 +193,11 @@ export const commands = pgTable(
     cancelledByUserId: text("cancelled_by_user_id").references(() => user.id, {
       onDelete: "set null",
     }),
+    refundedByUserId: text("refunded_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
     cancellationReason: text("cancellation_reason"),
+    refundReason: text("refund_reason"),
     globalDiscountCents: integer("global_discount_cents").notNull().default(0),
     globalDiscountReason: text("global_discount_reason"),
     subtotalServicesCents: integer("subtotal_services_cents")
@@ -196,6 +213,7 @@ export const commands = pgTable(
     netTotalCents: integer("net_total_cents").notNull().default(0),
     notes: text("notes"),
     idempotencyKey: text("idempotency_key"),
+    checkoutIdempotencyKey: text("checkout_idempotency_key"),
     version: integer("version").notNull().default(1),
     createdAt: timestamp("created_at", { withTimezone: true })
       .notNull()
@@ -219,6 +237,9 @@ export const commands = pgTable(
     uniqueIndex("commands_org_loc_idempotency_uidx")
       .on(table.organizationId, table.locationId, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    uniqueIndex("commands_org_loc_checkout_idem_uidx")
+      .on(table.organizationId, table.locationId, table.checkoutIdempotencyKey)
+      .where(sql`${table.checkoutIdempotencyKey} IS NOT NULL`),
     foreignKey({
       name: "commands_org_loc_fk",
       columns: [table.organizationId, table.locationId],
@@ -248,6 +269,10 @@ export const commands = pgTable(
     check(
       "commands_status_chk",
       sql`${table.status} IN ('open', 'ready_for_payment', 'closed', 'cancelled')`,
+    ),
+    check(
+      "commands_financial_status_chk",
+      sql`${table.financialStatus} IN ('pending', 'partially_settled', 'settled', 'refunded')`,
     ),
     check(
       "commands_amounts_non_negative_chk",

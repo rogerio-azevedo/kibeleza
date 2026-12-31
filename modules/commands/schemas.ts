@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type {
+  CommandFinancialStatus,
   CommandHistoryEventType,
   CommandItemOrigin,
   CommandItemStatus,
@@ -15,6 +16,16 @@ export const COMMAND_STATUS_LABELS: Record<CommandStatus, string> = {
   ready_for_payment: "Pronta para receber",
   closed: "Encerrada",
   cancelled: "Cancelada",
+};
+
+export const COMMAND_FINANCIAL_STATUS_LABELS: Record<
+  CommandFinancialStatus,
+  string
+> = {
+  pending: "A receber / pendente",
+  partially_settled: "Parcialmente liquidada",
+  settled: "Quitada",
+  refunded: "Estornada",
 };
 
 export const COMMAND_ORIGIN_LABELS: Record<CommandOrigin, string> = {
@@ -430,6 +441,7 @@ export type CommandSummaryDTO = {
   customerPhoneDisplay: string | null;
   originType: CommandOrigin;
   status: CommandStatus;
+  financialStatus: CommandFinancialStatus;
   openedAt: string;
   readyAt: string | null;
   closedAt: string | null;
@@ -455,6 +467,8 @@ export type CommandDetailDTO = CommandSummaryDTO & {
   notes: string | null;
   globalDiscountReason: string | null;
   cancellationReason: string | null;
+  refundReason: string | null;
+  refundedAt: string | null;
   discountableSubtotalCents: number;
   items: CommandItemDTO[];
   removedItems: CommandItemDTO[];
@@ -464,6 +478,8 @@ export type CommandDetailDTO = CommandSummaryDTO & {
     canManage: boolean;
     canDiscount: boolean;
     canCancel: boolean;
+    canClose: boolean;
+    canRefund: boolean;
   };
 };
 
