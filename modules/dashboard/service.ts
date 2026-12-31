@@ -1,4 +1,5 @@
 import "server-only";
+import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
@@ -147,26 +148,7 @@ export async function getUnitHomeDashboard(params: {
   // MODO PROFISSIONAL (estritamente isolado ao próprio dia e próprias comissões)
   // =========================================================================
   if (viewMode === "professional") {
-    const [ownProf] = await db
-      .select({
-        id: professionalProfiles.id,
-        displayName: professionalProfiles.displayName,
-      })
-      .from(professionalProfiles)
-      .innerJoin(
-        persons,
-        and(
-          eq(persons.organizationId, professionalProfiles.organizationId),
-          eq(persons.id, professionalProfiles.personId),
-        ),
-      )
-      .where(
-        and(
-          eq(professionalProfiles.organizationId, scope.organizationId),
-          eq(persons.userId, params.actor.userId),
-        ),
-      )
-      .limit(1);
+    const ownProf = await resolveActiveOwnProfessional({organizationId:scope.organizationId, locationId:scope.locationId,userId:params.actor.userId,db});
 
     let todayAppts: TodayAppointmentBriefDTO[] = [];
     let ownCommDue: number | null = null;
@@ -219,7 +201,7 @@ export async function getUnitHomeDashboard(params: {
         appointmentId: r.id,
         customerProfileId: r.customerProfileId,
         customerName: r.customerName,
-        customerPhone: r.customerPhone ?? PENDING_PHONE_DISPLAY,
+        customerPhone: canViewClients ? r.customerPhone ?? PENDING_PHONE_DISPLAY : "",
         serviceName: r.serviceName,
         professionalName: ownProf.displayName,
         startTimeLabel: formatUtcToTimeInTz(r.startsAt, tz),

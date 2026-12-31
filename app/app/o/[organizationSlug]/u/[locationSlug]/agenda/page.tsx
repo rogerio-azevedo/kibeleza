@@ -1,3 +1,5 @@
+import { OwnAgenda } from "@/components/professional/own-agenda";
+import { getOwnAgenda } from "@/modules/professional-portal/service";
 import { createHash } from "node:crypto";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
@@ -59,6 +61,16 @@ async function UnitAgendaContent({
         description="Seu perfil nesta unidade não possui permissão para visualizar ou operar a agenda."
       />
     );
+  }
+
+  if (!scope.permissions.includes("schedule:view") && scope.permissions.includes("schedule:view_own")) {
+    let agenda: Awaited<ReturnType<typeof getOwnAgenda>> | null = null;
+    try {
+      agenda = await getOwnAgenda({actor, organizationSlug, locationSlug, date: typeof query.data === "string" ? query.data : null});
+    } catch(error) {
+      if (!isDomainError(error) || error.code !== "FORBIDDEN") throw error;
+    }
+    return agenda ? <OwnAgenda agenda={agenda} baseHref={`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/agenda`} /> : <AccessDeniedView/>;
   }
 
   let board: DayAgendaBoardDTO | null = null;

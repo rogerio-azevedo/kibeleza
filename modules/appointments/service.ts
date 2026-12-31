@@ -1,4 +1,5 @@
 import "server-only";
+import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { inspectLegacyCutoverGroup } from "@/modules/commands/legacy-cutover";
 import { listScopedPositivePackageCustomerIds } from "@/modules/package-balances/service";
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
@@ -494,9 +495,8 @@ export async function getDayAgendaBoard(params: {
   let ownProfessionalMissing = false;
 
   if (isOwnScheduleOnly) {
-    visibleProfs = combinedProfs.filter(
-      (p) => p.userId === params.actor.userId,
-    );
+    const own = await resolveActiveOwnProfessional({organizationId:scope.organizationId, locationId:scope.locationId,userId:params.actor.userId,db});
+    visibleProfs = own ? combinedProfs.filter(p => p.professionalProfileId === own.id) : [];
     ownProfessionalMissing = visibleProfs.length === 0;
   }
 

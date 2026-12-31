@@ -1,3 +1,5 @@
+import { checkLocationAccess } from "@/modules/authorization/service";
+import { isProfessionalPortalOnly } from "@/modules/professional-portal/policy";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -29,6 +31,9 @@ async function UnitHomeContent({
       )}`,
     );
   }
+
+  const scope = await checkLocationAccess({userId: actor.userId, organizationSlug, locationSlug, requiredPermission:"operations:view"});
+  if (scope && isProfessionalPortalOnly(scope)) redirect(`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/agenda`);
 
   let dashboard: UnitHomeDashboardDTO | null = null;
   try {

@@ -1,3 +1,5 @@
+import { ProfessionalShell } from "@/components/professional/professional-shell";
+import { isProfessionalPortalOnly } from "@/modules/professional-portal/policy";
 import { redirect } from "next/navigation";
 import { Suspense, type ReactNode } from "react";
 import { FiscalToastCenter } from "@/components/fiscal/fiscal-toast-center";
@@ -45,6 +47,10 @@ async function UnitShellGuard({
 
   const contexts = await listAuthorizedContextsForUser(actor.userId);
   const unitBase = `/app/o/${scope.organizationSlug}/u/${scope.locationSlug}`;
+
+  if (isProfessionalPortalOnly(scope)) {
+    return <ProfessionalShell organizationName={scope.organizationName} locationName={scope.locationName} unitBase={unitBase} canViewCommissions={scope.permissions.includes("commissions:view_own")} multipleContexts={contexts.locations.length + contexts.organizations.length > 1}>{children}</ProfessionalShell>;
+  }
 
   const canSeeSchedule =
     scope.permissions.includes("schedule:view") ||

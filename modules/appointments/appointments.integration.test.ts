@@ -25,10 +25,14 @@ import {
   memberships,
   organizations,
   persons,
+  professionalProfiles,
+  staffLocationLinks,
   roleAssignments,
   user as userTable,
 } from "@/db/schema";
 import { listCustomerAppointments } from "@/modules/appointments/service";
+import { getOwnAgenda } from "@/modules/professional-portal/service";
+import { requireAuthenticatedActor } from "@/modules/auth/session";
 import { signInWithEmailPassword } from "@/modules/auth/service";
 import {
   extractCookieHeaderFromSetCookie,
@@ -965,6 +969,23 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
     expect(profBoard.appointments).toHaveLength(1);
     expect(profBoard.appointments[0].id).toBe(a1.appointment.id);
     expect(profBoard.appointments[0].customerPhoneDisplay).toBeNull();
+    const actor = await requireAuthenticatedActor(new Headers({cookie:profUserCookie}));
+    const ownParams = {actor, organizationSlug:orgA.slug, locationSlug:locA1.slug,date:TEST_DATE};
+    const own = await getOwnAgenda(ownParams);
+    expect(own.appointments).toHaveLength(1);
+    expect(own.appointments[0]).toMatchObject({startTime:"08:00",serviceName:profBoard.appointments[0].serviceNameSnapshot});
+    expect(Object.keys(own.appointments[0]!).sort()).toEqual(["customerName","endTime","serviceName","startTime","status","upcoming"]);
+    expect((await getOwnAgenda({...ownParams,date:"2026-07-16"})).appointments).toHaveLength(0);
+    await expect(getOwnAgenda({...ownParams,organizationSlug:orgB.slug,locationSlug:locB1.slug})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const db = getDb();
+    const [profile] = await db.select().from(professionalProfiles).where(eq(professionalProfiles.id,prof1Id));
+    await db.update(professionalProfiles).set({acceptsBookings:false}).where(eq(professionalProfiles.id,prof1Id));
+    expect((await getOwnAgenda(ownParams)).appointments).toHaveLength(1);
+    await db.update(staffLocationLinks).set({status:"inactive"}).where(eq(staffLocationLinks.staffMemberId,profile!.staffMemberId));
+    expect(await getOwnAgenda(ownParams)).toMatchObject({professionalName:null,appointments:[]});
+    await db.update(staffLocationLinks).set({status:"active"}).where(eq(staffLocationLinks.staffMemberId,profile!.staffMemberId));
+    await db.update(professionalProfiles).set({acceptsBookings:true}).where(eq(professionalProfiles.id,prof1Id));
+
 
     // Profissional NÃO pode agendar (403)
     const profBookDenied = await createAppointmentRoute(
