@@ -188,6 +188,8 @@ export type AppointmentDTO = {
   legacyExceptionFlags?: LegacyAppointmentExceptionFlag[];
   /** Motivo operacional, sem expor dados de comandas a perfis sem permissão. */
   rescheduleBlockedReason?: string;
+  /** Virada: origem ABERTA aprovada, sem vínculo comercial no Ki Beleza. */
+  legacyOpenRescheduleAllowed?: boolean;
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;

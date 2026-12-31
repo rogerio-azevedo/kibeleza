@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -90,6 +91,9 @@ async function UnitAgendaContent({
       locationSlug={scope.locationSlug}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
       board={board}
+      professionalFilterScope={createHash("sha256").update(JSON.stringify([
+        "kibeleza-agenda-profissionais-v1", actor.userId, scope.organizationId, scope.locationId,
+      ])).digest("hex")}
     />
     {typeof query.comanda === "string" &&
       /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.comanda) &&

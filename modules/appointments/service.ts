@@ -690,6 +690,15 @@ export async function getDayAgendaBoard(params: {
         ? localEnd.minuteOfDay
         : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot);
 
+    const cutover=row.legacyCommandCode ? cutoverByCode.get(row.legacyCommandCode) : undefined;
+    const isOpenApproved = Boolean(
+      canManage && canViewCommands && canManageCommands &&
+      row.isLegacyImport && row.legacyCommandCode && !row.legacyPackageRef &&
+      (row.status==="scheduled"||row.status==="confirmed") &&
+      cutover?.eligible && cutover.sourceStatus==="open" &&
+      cutover.appointmentIds.includes(row.id) && !linkedCommandByApptId.has(row.id)
+    );
+
     return {
       id: row.id,
       locationId: row.locationId,
@@ -729,11 +738,16 @@ export async function getDayAgendaBoard(params: {
       legacyCutoverSourceStatus: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
         ? (cutoverByCode.get(row.legacyCommandCode) as {sourceStatus:"open"|"closed"}).sourceStatus : undefined,
       legacyExceptionFlags: row.legacyExceptionFlags ?? [],
+      legacyOpenRescheduleAllowed: isOpenApproved || undefined,
       rescheduleBlockedReason: canManage
-        ? (row.legacyCommandCode || row.legacyCommandItemId || row.legacyPackageRef)
-          ? "Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar."
-          : linkedCommandByApptId.has(row.id)
-            ? "Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar."
+        ? linkedCommandByApptId.has(row.id)
+          ? "Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar."
+          : (row.legacyCommandCode || row.legacyCommandItemId || row.legacyPackageRef) && !isOpenApproved
+            ? row.legacyPackageRef
+              ? "Pacote legado protegido. Solicite revisão da gestão antes de remarcar."
+              : cutover?.eligible && cutover.sourceStatus==="closed"
+                ? "Comanda já fechada no AppBeleza. Não é possível remarcar."
+                : "Atendimento vinculado a registro comercial do AppBeleza sem origem aberta autorizada. Solicite revisão da gestão."
             : undefined
         : undefined,
       notes: row.notes,
@@ -1294,6 +1308,13 @@ export async function rescheduleAppointment(params: {
   const db = getDb();
 
   return db.transaction(async (tx) => {
+    // Mesma ordem de bloqueio da abertura de comanda de corte e importador 05B:
+    // lock compartilhado do tenant antes de bloquear o agendamento.
+    const [preexisting]=await tx.select({legacyCommandCode:appointments.legacyCommandCode})
+      .from(appointments).where(and(eq(appointments.organizationId,scope.organizationId),
+        eq(appointments.locationId,scope.locationId),eq(appointments.id,validId.data))).limit(1);
+    const hasLegacyLock=Boolean(preexisting?.legacyCommandCode);
+    if(hasLegacyLock)await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`migration_05b:${scope.organizationId}`}))`);
     const [existing] = await tx
       .select()
       .from(appointments)
@@ -1322,8 +1343,30 @@ export async function rescheduleAppointment(params: {
         "Somente agendamentos em aberto ou confirmados podem ser remarcados.",
       );
     }
-    if (existing.legacyCommandCode || existing.legacyCommandItemId || existing.legacyPackageRef) {
-      throw new DomainError("CONFLICT","Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.");
+    let legacyOpenApproval: Extract<Awaited<ReturnType<typeof inspectLegacyCutoverGroup>>,{eligible:true}> | null=null;
+    const hasLegacyRef=Boolean(existing.legacyCommandCode || existing.legacyCommandItemId || existing.legacyPackageRef);
+    if(hasLegacyRef){
+      // Pacote, referência incompleta ou escopo sem papel de comanda nunca entram na exceção.
+      if(!existing.isLegacyImport || !existing.legacyCommandCode || !hasLegacyLock ||
+        existing.legacyPackageRef || !scope.permissions.includes("commands:view") || !scope.permissions.includes("commands:manage")){
+        throw new DomainError("CONFLICT","Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.");
+      }
+      const currentDay=getTodayIsoInTimeZone(scope.locationTimezone);
+      const originalDay=utcToZonedDateMinute(existing.startsAt,scope.locationTimezone).dateIso;
+      if(data.date!==originalDay||originalDay!==currentDay){
+        throw new DomainError("CONFLICT","Atendimento legado somente pode ser ajustado no mesmo dia autorizado da virada.");
+      }
+      const inspection=await inspectLegacyCutoverGroup(tx,scope,existing.legacyCommandCode);
+      if(!inspection.eligible || inspection.sourceStatus!=="open" || !inspection.appointmentIds.includes(existing.id)){
+        throw new DomainError("CONFLICT",inspection.eligible?"Comanda de origem não está aberta no AppBeleza; não é possível remarcar.":inspection.reason);
+      }
+      legacyOpenApproval=inspection;
+      // Apenas deslocamento/duração/profissional. Não apagar notas de origem,
+      // mudar classificação de encaixe nem criar nova referência comercial.
+      if((data.notes??null)!==(existing.notes?.trim()||null) ||
+        (data.isSqueezeIn!==undefined&&data.isSqueezeIn!==existing.isSqueezeIn)){
+        throw new DomainError("CONFLICT","Neste atendimento legado, ajuste apenas o horário, duração ou profissional.");
+      }
     }
     const [commercialLink] = await tx.select({id:commandItems.id}).from(commandItems)
       .where(and(eq(commandItems.organizationId,scope.organizationId),eq(commandItems.locationId,scope.locationId),
@@ -1390,6 +1433,10 @@ export async function rescheduleAppointment(params: {
       );
     }
 
+    if(legacyOpenApproval && data.professionalProfileId!==existing.professionalProfileId &&
+      avail.effectivePriceCents!==existing.priceCentsSnapshot){
+      throw new DomainError("CONFLICT","O preço do profissional escolhido difere do valor registrado no AppBeleza. Revise a comanda com a gestão antes de transferir.");
+    }
     const startMinute = data.startTime;
     const endMinute = startMinute + targetDurationMinutes;
     const targetIsSqueezeIn = data.isSqueezeIn ?? existing.isSqueezeIn;
@@ -1402,7 +1449,7 @@ export async function rescheduleAppointment(params: {
     }
 
     if (
-      !targetIsSqueezeIn &&
+      (!targetIsSqueezeIn || legacyOpenApproval !== null) &&
       !isRangeCoveredByIntervals(avail.freeIntervals, startMinute, endMinute)
     ) {
       const suggestions = avail.availableStartMinutes.slice(0, 8);
@@ -1438,7 +1485,7 @@ export async function rescheduleAppointment(params: {
         durationMinutesSnapshot: targetDurationMinutes,
         isSqueezeIn: targetIsSqueezeIn,
         timezone: scope.locationTimezone,
-        notes: data.notes,
+        notes: legacyOpenApproval ? existing.notes : data.notes,
         updatedByUserId: params.actor.userId,
         updatedAt: new Date(),
         version: sql`${appointments.version} + 1`,
@@ -1479,6 +1526,15 @@ export async function rescheduleAppointment(params: {
             targetDurationMinutes !== existing.durationMinutesSnapshot,
           changedProfessional:
             existing.professionalProfileId !== data.professionalProfileId,
+          ...(legacyOpenApproval ? {legacyOpenReschedule:true,
+            sourceStatus:"open",snapshotSha256:legacyOpenApproval.snapshotSha256,
+            legacyAppointmentId:existing.legacyAppointmentId,legacyCommandCode:existing.legacyCommandCode,
+            legacyCommandItemId:existing.legacyCommandItemId,priceCentsSnapshot:existing.priceCentsSnapshot,
+            previousStartsAt:existing.startsAt.toISOString(),previousEndsAt:existing.endsAt.toISOString(),
+            previousProfessionalId:existing.professionalProfileId,previousDurationMinutes:existing.durationMinutesSnapshot,
+            newStartsAt:newStartsAtUtc.toISOString(),newEndsAt:newEndsAtUtc.toISOString(),
+            newProfessionalId:data.professionalProfileId,
+          } : {}),
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -1495,7 +1551,9 @@ export async function rescheduleAppointment(params: {
     if (!dto) {
       throw new DomainError("NOT_FOUND", "Agendamento não encontrado.");
     }
-    return dto;
+    return legacyOpenApproval ? {...dto,legacyOpenRescheduleAllowed:true,
+      legacyCutoverAppointmentIds:legacyOpenApproval.appointmentIds,
+      legacyCutoverSourceStatus:"open" as const} : dto;
   });
 }
 
