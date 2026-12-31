@@ -60,6 +60,9 @@ import type { CustomerSummaryDTO } from "@/modules/customers/schemas";
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
+const filterControlClassName = "min-w-0 md:min-h-9 md:h-9 md:py-1.5";
+const filterFieldClassName = "min-w-0 space-y-1";
+
 function commandStatusVariant(
   status: CommandStatus,
 ): "info" | "warning" | "success" | "destructive" | "outline" {
@@ -94,14 +97,14 @@ function CommandPeriodFields({
   const endId = useId();
   const [mode, setMode] = useState<CommandPeriodMode>(period.mode);
   return (
-    <div className={cn("grid gap-3 sm:col-span-2", mode === "custom" ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
-      <Field label="Período de abertura" htmlFor={periodId}>
+    <>
+      <Field label="Período" htmlFor={periodId} className={filterFieldClassName}>
         <select
           id={periodId}
           name="periodo"
           value={mode}
           onChange={(e) => setMode(e.target.value as CommandPeriodMode)}
-          className={selectClassName}
+          className={cn(selectClassName, filterControlClassName)}
         >
           <option value="month">Mês atual</option>
           <option value="custom">Personalizado</option>
@@ -109,16 +112,16 @@ function CommandPeriodFields({
         </select>
       </Field>
       {mode === "custom" ? (
-        <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
-          <Field label="Data inicial" htmlFor={startId} required>
-            <Input id={startId} type="date" name="inicio" defaultValue={period.from ?? currentMonth.from} required />
+        <>
+          <Field label="Data inicial" htmlFor={startId} required className={filterFieldClassName}>
+            <Input id={startId} type="date" name="inicio" defaultValue={period.from ?? currentMonth.from} required className={filterControlClassName} />
           </Field>
-          <Field label="Data final" htmlFor={endId} required>
-            <Input id={endId} type="date" name="fim" defaultValue={period.to ?? currentMonth.to} required />
+          <Field label="Data final" htmlFor={endId} required className={filterFieldClassName}>
+            <Input id={endId} type="date" name="fim" defaultValue={period.to ?? currentMonth.to} required className={filterControlClassName} />
           </Field>
-        </div>
+        </>
       ) : null}
-    </div>
+    </>
   );
 }
 
@@ -652,71 +655,64 @@ export function CommandsDirectory({
   }
 
   return (
-    <div className="space-y-6">
-      {/* Cabeçalho */}
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-            Comandas e atendimento
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Abra comandas pela agenda ou avulsas em {locationName}, gerencie
-            itens, descontos autorizados e produtos vendidos ao cliente.
-          </p>
+    <div className="space-y-3">
+      {/* Cabeçalho compacto, abas e ação principal na mesma linha quando houver espaço. */}
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border pb-2">
+        <h1 className="order-1 shrink-0 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+          Comandas
+        </h1>
+
+        <div
+          role="tablist"
+          aria-label="Seções de comandas"
+          className="order-3 flex w-full flex-wrap gap-1 md:order-2 md:w-auto"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "commands"}
+            onClick={() => setActiveTab("commands")}
+            className={cn(
+              "inline-flex min-h-11 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9",
+              activeTab === "commands"
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-foreground hover:bg-secondary",
+            )}
+          >
+            <ReceiptText className="h-4 w-4" aria-hidden="true" />
+            Comandas ({counts.all.toLocaleString("pt-BR")})
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "products"}
+            onClick={() => setActiveTab("products")}
+            className={cn(
+              "inline-flex min-h-11 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9",
+              activeTab === "products"
+                ? "bg-primary text-primary-foreground"
+                : "bg-muted text-foreground hover:bg-secondary",
+            )}
+          >
+            <Package className="h-4 w-4" aria-hidden="true" />
+            Produtos de venda ({products.length})
+          </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="order-2 ml-auto flex flex-wrap items-center gap-2 md:order-3">
           {canManageProducts && activeTab === "products" ? (
-            <Button variant="primary" size="md" onClick={openNewProductSheet}>
+            <Button variant="primary" size="sm" className="min-h-11 md:min-h-9" onClick={openNewProductSheet}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Novo produto de venda
             </Button>
           ) : null}
           {canManageCommands && activeTab === "commands" ? (
-            <Button variant="primary" size="md" onClick={openNewCommandSheet}>
+            <Button variant="primary" size="sm" className="min-h-11 md:min-h-9" onClick={openNewCommandSheet}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               Nova comanda avulsa
             </Button>
           ) : null}
         </div>
-      </div>
-
-      {/* Abas Comandas / Produtos (Venda) */}
-      <div
-        role="tablist"
-        aria-label="Seções de comandas"
-        className="flex flex-wrap gap-2 border-b border-border pb-2"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "commands"}
-          onClick={() => setActiveTab("commands")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer",
-            activeTab === "commands"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <ReceiptText className="h-4 w-4" aria-hidden="true" />
-          Comandas ({counts.all.toLocaleString("pt-BR")})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "products"}
-          onClick={() => setActiveTab("products")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium transition-colors cursor-pointer",
-            activeTab === "products"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <Package className="h-4 w-4" aria-hidden="true" />
-          Produtos de venda ({products.length})
-        </button>
       </div>
 
       {feedback ? (
@@ -729,49 +725,15 @@ export function CommandsDirectory({
 
       {activeTab === "commands" ? (
         <>
-          {/* Indicadores rápidos */}
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Abertas em atendimento
-                </p>
-                <p className="mt-1 text-2xl font-semibold text-foreground">
-                  {counts.open.toLocaleString("pt-BR")}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Prontas para receber
-                </p>
-                <p className="mt-1 text-2xl font-semibold text-warning">
-                  {counts.ready_for_payment.toLocaleString("pt-BR")}
-                </p>
-              </CardContent>
-            </Card>
-            <Card>
-              <CardContent className="p-4">
-                <p className="text-xs font-medium text-muted-foreground">
-                  Encerradas
-                </p>
-                <p className="mt-1 text-2xl font-semibold text-success">
-                  {counts.closed.toLocaleString("pt-BR")}
-                </p>
-              </CardContent>
-            </Card>
-          </div>
-
-          {/* Filtros */}
+          {/* Filtros e indicadores do período em uma única barra compacta. */}
           <Card>
-            <CardContent className="p-4">
+            <CardContent className="p-2.5 md:p-3">
               <form key={JSON.stringify(filters)} onSubmit={handleFilterSubmit}>
               {periodError || filterError ? (
-                <Alert variant="warning" className="mb-3">{filterError ?? periodError}</Alert>
+                <Alert variant="warning" className="mb-2">{filterError ?? periodError}</Alert>
               ) : null}
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
-                <Field label="Buscar cliente ou número" htmlFor={searchInputId}>
+              <div className="grid grid-cols-2 items-end gap-x-2 gap-y-2 md:gap-x-3 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto]">
+                <Field label="Cliente ou nº da comanda" htmlFor={searchInputId} className={cn(filterFieldClassName, "col-span-2 lg:col-span-1")}>
                   <div className="relative">
                     <Search
                       className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
@@ -784,18 +746,18 @@ export function CommandsDirectory({
                       placeholder="Nome ou nº da comanda"
                       name="busca"
                       defaultValue={search ?? ""}
-                      className="pl-9"
+                      className={cn("pl-9", filterControlClassName)}
                     />
                   </div>
                 </Field>
 
-                <Field label="Situação" htmlFor={statusSelectId}>
+                <Field label="Situação" htmlFor={statusSelectId} className={filterFieldClassName}>
                   <select
                     id={statusSelectId}
                     name="situacao"
                     defaultValue={statusFilter ?? "all"}
                     onChange={(e) => e.currentTarget.form?.requestSubmit()}
-                    className={selectClassName}
+                    className={cn(selectClassName, filterControlClassName)}
                   >
                     <option value="all">Todas as situações</option>
                     <option value="open">Abertas</option>
@@ -809,13 +771,13 @@ export function CommandsDirectory({
 
                 <CommandPeriodFields period={period} currentMonth={currentMonth} key={JSON.stringify(period)} />
 
-                <Field label="Profissional" htmlFor={profFilterId}>
+                <Field label="Profissional" htmlFor={profFilterId} className={filterFieldClassName}>
                   <select
                     id={profFilterId}
                     name="profissional"
                     defaultValue={profFilter ?? ""}
                     onChange={(e) => e.currentTarget.form?.requestSubmit()}
-                    className={selectClassName}
+                    className={cn(selectClassName, filterControlClassName)}
                   >
                     <option value="">Todos os profissionais</option>
                     {profFilter && !professionals.some((p) => p.professionalProfileId === profFilter) ? (
@@ -831,29 +793,41 @@ export function CommandsDirectory({
                     ))}
                   </select>
                 </Field>
+                <Button type="submit" variant="outline" size="sm" className="min-h-11 md:min-h-9">
+                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                  Buscar
+                </Button>
               </div>
-              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-muted-foreground">
-                  Exibindo: <strong className="text-foreground font-medium">{describePeriod(period)}</strong>.
-                  {period.mode !== "all" ? " Para encontrar comandas anteriores, altere o período e clique em Buscar." : ""}
+
+              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 pt-2">
+                <p className="text-xs text-muted-foreground" aria-live="polite">
+                  Exibindo: <strong className="font-medium text-foreground">{describePeriod(period)}</strong>
                 </p>
-                <div className="flex flex-wrap justify-end gap-2">
+                <dl aria-label="Resumo das comandas no período" className="flex flex-wrap items-center gap-1.5 text-xs">
+                  <div className="inline-flex items-center gap-1 rounded-full border border-info-border bg-info-surface px-2 py-0.5 text-info">
+                    <dt>Abertas</dt>
+                    <dd className="font-semibold tabular-nums">{counts.open.toLocaleString("pt-BR")}</dd>
+                  </div>
+                  <div className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-warning">
+                    <dt>Prontas para receber</dt>
+                    <dd className="font-semibold tabular-nums">{counts.ready_for_payment.toLocaleString("pt-BR")}</dd>
+                  </div>
+                  <div className="inline-flex items-center gap-1 rounded-full border border-success-border bg-success-surface px-2 py-0.5 text-success">
+                    <dt>Encerradas</dt>
+                    <dd className="font-semibold tabular-nums">{counts.closed.toLocaleString("pt-BR")}</dd>
+                  </div>
+                </dl>
                 {(search || statusFilter !== "all" || period.mode !== "month" || profFilter || filterError || periodError) ? (
                   <Link
                     href={buildUrl({ search: "", status: "all", periodMode: "month", professionalProfileId: "", page: 1 })}
                     onClick={() => setFilterError(null)}
-                    className={buttonVariants({ variant: "ghost", size: "sm" })}
+                    className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "ml-auto min-h-11 md:min-h-8 px-2")}
                     scroll={false}
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                     Restaurar mês atual
                   </Link>
                 ) : null}
-                <Button type="submit" variant="outline" size="sm">
-                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                  Buscar
-                </Button>
-                </div>
               </div>
               </form>
             </CardContent>
@@ -890,7 +864,7 @@ export function CommandsDirectory({
           ) : (
             <>
             <Card className="hidden overflow-hidden md:block">
-              <div className="border-b border-border bg-muted/30 px-4 py-2.5">
+              <div className="border-b border-border bg-muted/30 px-3 py-1.5">
                 {renderPaginationBar()}
               </div>
               <Table aria-label="Lista de comandas">
@@ -956,7 +930,7 @@ export function CommandsDirectory({
                   ))}
                 </TableBody>
               </Table>
-              {renderPaginationBar("border-t border-border bg-muted/30 px-4 py-2.5")}
+              {renderPaginationBar("border-t border-border bg-muted/30 px-3 py-1.5")}
             </Card>
             {/* Cards empilhados no mobile, como em Clientes. */}
             <div className="space-y-2.5 md:hidden">
