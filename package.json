@@ -19,8 +19,11 @@
     "migrate:05b": "tsx scripts/migrate-appbeleza-05b.ts",
     "migrate:05b:prod": "tsx scripts/migrate-appbeleza-05b-prod.ts",
     "migrate:05c": "tsx scripts/migrate-appbeleza-05c.ts",
+    "migrate:05b:prod": "tsx scripts/migrate-appbeleza-05b-prod.ts",
+    "migrate:05c": "tsx scripts/migrate-appbeleza-05c.ts",
     "migrate:05c:prod": "tsx scripts/migrate-appbeleza-05c-prod.ts",
-    "migrate:packages": "tsx scripts/migrate-appbeleza-packages.ts"
+    "migrate:packages": "tsx scripts/migrate-appbeleza-packages.ts",
+    "migrate:packages:prod": "tsx scripts/migrate-appbeleza-packages-prod.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",

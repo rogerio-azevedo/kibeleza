@@ -3,9 +3,11 @@ import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "@/db/schema";
 import { checksum, type PackageSources } from "./parser";
 
-type Db = NodePgDatabase<typeof schema>;
+export type PackageDb = NodePgDatabase<typeof schema>;
+type Db = PackageDb;
 const {organizations,locations,customerProfiles,legacyMigrationBatches,legacyEntityMappings,legacyPackageCatalog,legacyPackageBalances}=schema;
-type Tx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+export type PackageTx = Parameters<Parameters<Db["transaction"]>[0]>[0];
+type Tx = PackageTx;
 type Scope={organizationId:string;locationId:string};
 type Mapping=typeof legacyEntityMappings.$inferSelect;
 const entityInfo={
@@ -14,26 +16,28 @@ const entityInfo={
   sale:{type:"package_sale",dataset:"package_sales",field:"PPa_Codigo",table:"legacy_package_balances"},
 } as const;
 type Kind=keyof typeof entityInfo;
-async function scopeFor(tx: Tx, org:string, loc:string):Promise<Scope>{
-  const [o]=await tx.select({id:organizations.id}).from(organizations).where(and(eq(organizations.slug,org),eq(organizations.status,"active"))).for("update");
+async function scopeFor(tx: Tx, org:string, loc:string,lock=true):Promise<Scope>{
+  const query=tx.select({id:organizations.id}).from(organizations).where(and(eq(organizations.slug,org),eq(organizations.status,"active")));
+  const [o]=await (lock?query.for("update"):query);
   if(!o) throw new Error("Organização não encontrada.");
   const [l]=await tx.select({id:locations.id}).from(locations).where(and(eq(locations.organizationId,o.id),eq(locations.slug,loc),eq(locations.status,"active")));
   if(!l) throw new Error("Unidade não encontrada.");
   return {organizationId:o.id,locationId:l.id};
 }
-async function mapping(tx:Tx, scope:Scope, type:schema.LegacyEntityType, id:string):Promise<Mapping|undefined>{
-  const [m]=await tx.select().from(legacyEntityMappings).where(and(eq(legacyEntityMappings.organizationId,scope.organizationId),eq(legacyEntityMappings.sourceSystem,"appbeleza"),eq(legacyEntityMappings.entityType,type),eq(legacyEntityMappings.legacyId,id),ne(legacyEntityMappings.resolutionStatus,"rolled_back"))).for("update");
+async function mapping(tx:Tx, scope:Scope, type:schema.LegacyEntityType, id:string,lock=true):Promise<Mapping|undefined>{
+  const q=tx.select().from(legacyEntityMappings).where(and(eq(legacyEntityMappings.organizationId,scope.organizationId),eq(legacyEntityMappings.sourceSystem,"appbeleza"),eq(legacyEntityMappings.entityType,type),eq(legacyEntityMappings.legacyId,id),ne(legacyEntityMappings.resolutionStatus,"rolled_back")));
+  const [m]=await (lock?q.for("update"):q);
   return m;
 }
-async function mapCustomer(tx:Tx,scope:Scope,id:string){
-  const m=await mapping(tx,scope,"customer_profile",id);
+async function mapCustomer(tx:Tx,scope:Scope,id:string,lock=true){
+  const m=await mapping(tx,scope,"customer_profile",id,lock);
   if(!m?.targetEntityId || m.targetTable!=="customer_profiles" || m.idKind!=="official_id" || m.resolutionStatus==="provisional") throw new Error("Venda sem mapeamento oficial de cliente na organização.");
   const [c]=await tx.select({id:customerProfiles.id}).from(customerProfiles).where(and(eq(customerProfiles.organizationId,scope.organizationId),eq(customerProfiles.id,m.targetEntityId)));
   if(!c) throw new Error("Mapeamento de cliente inválido na organização.");
   return c.id;
 }
-async function prepareMapping(tx:Tx,scope:Scope,kind:Kind,id:string) {
-  const m=await mapping(tx,scope,entityInfo[kind].type,id);
+async function prepareMapping(tx:Tx,scope:Scope,kind:Kind,id:string,lock=true) {
+  const m=await mapping(tx,scope,entityInfo[kind].type,id,lock);
   if(m && (m.targetEntityId || m.targetTable || m.idKind!=="official_id" || m.legacyMetadata.previewOnly!==true)) throw new Error("ID de origem já vinculado ou pendente de revisão; nenhum saldo alterado.");
   return m;
 }
@@ -46,10 +50,16 @@ async function connectMapping(tx:Tx,scope:Scope,kind:Kind,id:string,targetId:str
     await tx.insert(legacyEntityMappings).values({organizationId:scope.organizationId,sourceSystem:"appbeleza",entityType:info.type,legacyId:id,idKind:"official_id",sourceDataset:info.dataset,sourceIdField:info.field,targetEntityId:targetId,targetTable:info.table,createdByBatchId:batchId,lastSeenBatchId:batchId,createdTargetInBatch:true,rowFingerprint:checksum(source),resolutionStatus:"active",legacyMetadata:{openingBalanceOnly:true}});
   }
 }
-export async function importPackageBalances(db:Db, params:{org:string;location:string;sources:PackageSources;apply:boolean}){
-  const {sources}=params;
-  return db.transaction(async tx=>{
-    const scope=await scopeFor(tx,params.org,params.location);
+export type PackageImportParams={org:string;location:string;sources:PackageSources;apply:boolean};
+
+export async function importPackageBalances(db:Db, params:PackageImportParams){
+  return db.transaction(tx=>importPackageBalancesTx(tx,params), params.apply ? undefined : {accessMode:"read only",isolationLevel:"repeatable read"});
+}
+
+/** Production wrapper must hold its target/approval lock and verify before COMMIT. */
+export async function importPackageBalancesTx(tx:Tx, params:PackageImportParams){
+    const {sources}=params;
+    const scope=await scopeFor(tx,params.org,params.location,params.apply);
     const [prior]=await tx.select().from(legacyMigrationBatches).where(and(eq(legacyMigrationBatches.organizationId,scope.organizationId),eq(legacyMigrationBatches.batchKind,"package_sales"),eq(legacyMigrationBatches.manifestChecksum,sources.manifestChecksum),eq(legacyMigrationBatches.status,"applied")));
     if(prior){
       if(prior.locationId!==scope.locationId) throw new Error("Manifesto já aplicado em outra unidade desta organização.");
@@ -57,10 +67,10 @@ export async function importPackageBalances(db:Db, params:{org:string;location:s
     }
     const mappings=new Map<string,Mapping|undefined>();
     const customers=new Map<string,string>();
-    for(const row of sources.catalog) mappings.set(`${row.kind}:${row.legacyId}`,await prepareMapping(tx,scope,row.kind,row.legacyId));
+    for(const row of sources.catalog) mappings.set(`${row.kind}:${row.legacyId}`,await prepareMapping(tx,scope,row.kind,row.legacyId,params.apply));
     for(const row of sources.balances){
-      mappings.set(`sale:${row.legacySaleId}`,await prepareMapping(tx,scope,"sale",row.legacySaleId));
-      customers.set(row.legacyClientId,await mapCustomer(tx,scope,row.legacyClientId));
+      mappings.set(`sale:${row.legacySaleId}`,await prepareMapping(tx,scope,"sale",row.legacySaleId,params.apply));
+      customers.set(row.legacyClientId,await mapCustomer(tx,scope,row.legacyClientId,params.apply));
     }
     // Refuse to overwrite any opening position, even if its origin mapping was removed externally.
     const [c]=await tx.select({count:sql<number>`count(*)::int`}).from(legacyPackageCatalog).where(eq(legacyPackageCatalog.organizationId,scope.organizationId));
@@ -80,7 +90,6 @@ export async function importPackageBalances(db:Db, params:{org:string;location:s
       await connectMapping(tx,scope,"sale",row.legacySaleId,target!.id,batchId,row.sourcePayload,mappings.get(`sale:${row.legacySaleId}`));
     }
     return {status:"applied" as const,batchId,...sources.summary,manifestChecksum:sources.manifestChecksum};
-  });
 }
 export async function rollbackPackageBalances(db:Db,params:{org:string;location:string;batchId:string;reason:string}){
   if(!params.reason.trim()) throw new Error("Motivo de rollback obrigatório.");
