@@ -139,6 +139,7 @@ export const AUDIT_ACTIONS = [
   "migration.conflict_resolved",
   "migration.provisional_promoted",
   "invitation.created",
+  "invitation.reissued",
   "invitation.accepted",
   "invitation.revoked",
   "invitation.rejected",

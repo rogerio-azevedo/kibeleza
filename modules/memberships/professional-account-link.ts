@@ -1,9 +1,9 @@
 import "server-only";
-import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { z } from "zod";
 import { getDb, type Database } from "@/db";
 import {
-  membershipAccessProfiles, memberships, persons, platformAdmins,
+  invitations, membershipAccessProfiles, memberships, persons, platformAdmins,
   professionalProfiles, roleAssignments, session, staffLocationLinks,
   staffMembers, user,
 } from "@/db/schema";
@@ -19,7 +19,7 @@ const inputSchema = z.discriminatedUnion("operation", [
 ]);
 export type ProfessionalAccountLinkInput = z.infer<typeof inputSchema>;
 
-async function requireOwner(params: ScopeInput) {
+export async function requireProfessionalLinkOwner(params: ScopeInput) {
   const [org, scope] = await Promise.all([
     requireOrganizationAccess({ userId: params.actor.userId, organizationSlug: params.organizationSlug, requiredPermission: "org:manage" }),
     requireLocationAccess({ userId: params.actor.userId, organizationSlug: params.organizationSlug, locationSlug: params.locationSlug, requiredPermission: "memberships:manage" }),
@@ -39,19 +39,92 @@ function availableProfessionals(db: Pick<Database, "select">, organizationId: st
     .where(and(eq(professionalProfiles.organizationId, organizationId), eq(professionalProfiles.status, "active")));
 }
 
+type LinkTx = Parameters<Parameters<Database["transaction"]>[0]>[0];
+
+export async function lockProfessionalLinkIssuer(tx: LinkTx, organizationId: string, locationId: string, issuerUserId: string) {
+  const [account] = await tx.select({ status: user.accountStatus }).from(user).where(eq(user.id, issuerUserId)).for("update");
+  const rows = await tx.select({ id: memberships.id, scopeType: memberships.scopeType }).from(memberships)
+    .where(and(eq(memberships.userId, issuerUserId), eq(memberships.organizationId, organizationId),
+      eq(memberships.status, "active"), or(isNull(memberships.locationId), eq(memberships.locationId, locationId))))
+    .orderBy(asc(memberships.id)).for("update");
+  const ids = rows.map(row => row.id);
+  const assignments = await tx.select({ id: roleAssignments.membershipId }).from(roleAssignments)
+    .where(and(eq(roleAssignments.organizationId, organizationId), eq(roleAssignments.status, "active"),
+      eq(roleAssignments.roleCode, "proprietario"), inArray(roleAssignments.membershipId, ids))).for("update");
+  if (account?.status !== "active" || !rows.some(m => m.scopeType === "organization" && assignments.some(a => a.id === m.id))
+    || !rows.some(m => m.scopeType === "location" && assignments.some(a => a.id === m.id))) {
+    throw new DomainError("FORBIDDEN", "O proprietário responsável pelo vínculo precisa manter acesso ativo ao salão e à unidade.");
+  }
+}
+
+export async function assertExclusiveProfessionalAccount(tx: LinkTx, organizationId: string, userId: string, allowNoMembership = false) {
+  const [account] = await tx.select({ status: user.accountStatus, verified: user.emailVerified }).from(user)
+    .where(eq(user.id, userId)).for("update");
+  if (account?.status !== "active" || !account.verified) throw new DomainError("CONFLICT", "A conta precisa estar ativa e ter e-mail verificado.");
+  const [linked] = await tx.select({ id: persons.id }).from(persons)
+    .where(and(eq(persons.organizationId, organizationId), eq(persons.userId, userId))).for("update");
+  if (linked) throw new DomainError("CONFLICT", "Esta conta já está vinculada a uma pessoa no salão. Desvincule antes de alterar.");
+  const orgMemberships = await tx.select({ id: memberships.id, scopeType: memberships.scopeType }).from(memberships)
+    .where(and(eq(memberships.organizationId, organizationId), eq(memberships.userId, userId), eq(memberships.status, "active")))
+    .orderBy(asc(memberships.id)).for("update");
+  const membershipIds = orgMemberships.map(m => m.id);
+  const assignments = await tx.select({ membershipId: roleAssignments.membershipId, roleCode: roleAssignments.roleCode })
+    .from(roleAssignments).where(and(eq(roleAssignments.organizationId, organizationId), inArray(roleAssignments.membershipId, membershipIds), eq(roleAssignments.status, "active"))).for("update");
+  const [custom] = await tx.select({ id: membershipAccessProfiles.id }).from(membershipAccessProfiles)
+    .where(and(eq(membershipAccessProfiles.organizationId, organizationId), inArray(membershipAccessProfiles.membershipId, membershipIds), eq(membershipAccessProfiles.status, "active"))).limit(1);
+  const [platform] = await tx.select({ id: platformAdmins.id }).from(platformAdmins).where(and(eq(platformAdmins.userId, userId), eq(platformAdmins.status, "active"))).limit(1);
+  if (platform || custom || (!allowNoMembership && orgMemberships.length === 0) ||
+    orgMemberships.some(m => m.scopeType !== "location" || assignments.filter(r => r.membershipId === m.id).length !== 1)
+    || assignments.some(r => r.roleCode !== "profissional")) {
+    throw new DomainError("CONFLICT", "Use uma conta exclusiva com o papel Profissional no salão, sem perfis adicionais.");
+  }
+}
+
+export async function lockUnlinkedProfessional(tx: LinkTx, organizationId: string, locationId: string, professionalId: string) {
+  const [profile] = await tx.select({ id: professionalProfiles.id, personId: professionalProfiles.personId, staffId: professionalProfiles.staffMemberId }).from(professionalProfiles)
+    .where(and(eq(professionalProfiles.organizationId, organizationId), eq(professionalProfiles.id, professionalId))).for("update");
+  if (!profile) throw new DomainError("NOT_FOUND", "Profissional não encontrado nesta unidade.");
+  const [person] = await tx.select({ id: persons.id, userId: persons.userId }).from(persons)
+    .where(and(eq(persons.organizationId, organizationId), eq(persons.id, profile.personId))).for("update");
+  await tx.select({ id: staffMembers.id }).from(staffMembers)
+    .where(and(eq(staffMembers.organizationId, organizationId), eq(staffMembers.id, profile.staffId))).for("update");
+  await tx.select({ id: staffLocationLinks.id }).from(staffLocationLinks)
+    .where(and(eq(staffLocationLinks.organizationId, organizationId), eq(staffLocationLinks.staffMemberId, profile.staffId), eq(staffLocationLinks.locationId, locationId))).for("update");
+  const eligible = (await availableProfessionals(tx, organizationId, locationId)).find(p => p.id === profile.id);
+  if (!person || !eligible) throw new DomainError("CONFLICT", "Profissional precisa estar ativo e vinculado a esta unidade.");
+  if (person.userId !== null) throw new DomainError("CONFLICT", "Este profissional já possui uma conta vinculada.");
+  return { personId: person.id, professionalId: profile.id, name: eligible.name };
+}
+
+export async function linkProfessionalPerson(tx: LinkTx, organizationId: string, personId: string, userId: string) {
+  const [changed] = await tx.update(persons).set({ userId, version: sql`${persons.version} + 1`, updatedAt: new Date() })
+    .where(and(eq(persons.organizationId, organizationId), eq(persons.id, personId), isNull(persons.userId))).returning({ id: persons.id });
+  if (!changed) throw new DomainError("CONFLICT", "O vínculo já foi alterado. Atualize a tela.");
+}
+
+export async function assertNoPendingProfessionalInvite(tx: Pick<Database, "select">, organizationId: string, professionalId: string) {
+  const [pending] = await tx.select({id:invitations.id}).from(invitations)
+    .where(and(eq(invitations.organizationId, organizationId), eq(invitations.professionalProfileId, professionalId),
+      eq(invitations.status, "pending"), gt(invitations.expiresAt, new Date()))).limit(1);
+  if (pending) throw new DomainError("CONFLICT", "Já existe um convite pendente para este profissional. Revogue-o antes de emitir outro ou vincular manualmente.");
+}
+
 export async function listProfessionalAccountOptions(params: ScopeInput) {
-  const { scope } = await requireOwner(params);
+  const { scope } = await requireProfessionalLinkOwner(params);
   const db = getDb();
-  const [available, linked] = await Promise.all([
+  const [available, linked, reserved] = await Promise.all([
     availableProfessionals(db, scope.organizationId, scope.locationId).orderBy(asc(professionalProfiles.displayName)),
     db.select({ membershipId: memberships.id, personId: persons.id, name: professionalProfiles.displayName })
       .from(memberships)
       .innerJoin(persons, and(eq(persons.organizationId, memberships.organizationId), eq(persons.userId, memberships.userId)))
       .innerJoin(professionalProfiles, and(eq(professionalProfiles.organizationId, persons.organizationId), eq(professionalProfiles.personId, persons.id)))
       .where(and(eq(memberships.organizationId, scope.organizationId), eq(memberships.locationId, scope.locationId), eq(memberships.scopeType, "location"))),
+    db.select({id:invitations.professionalProfileId}).from(invitations)
+      .where(and(eq(invitations.organizationId, scope.organizationId), eq(invitations.status,"pending"),
+        gt(invitations.expiresAt,new Date()))),
   ]);
   return {
-    candidates: available.filter(p => p.userId === null).map(({ id, name }) => ({ id, name })),
+    candidates: available.filter(p => p.userId === null && !reserved.some(r => r.id === p.id)).map(({ id, name }) => ({ id, name })),
     linked,
   };
 }
@@ -63,7 +136,7 @@ export async function changeProfessionalAccountLink(params: ScopeInput & { input
   const parsed = inputSchema.safeParse(params.input);
   if (!parsed.success) throw new DomainError("VALIDATION_ERROR", "Selecione uma conta e um profissional válidos.");
   const input = parsed.data;
-  const { org, scope } = await requireOwner(params);
+  const { org, scope } = await requireProfessionalLinkOwner(params);
   const db = getDb();
   try {
     return await db.transaction(async tx => {
@@ -96,35 +169,11 @@ export async function changeProfessionalAccountLink(params: ScopeInput & { input
         }
         if (linked) throw new DomainError("CONFLICT", "Esta conta já está vinculada a uma pessoa no salão. Desvincule antes de alterar.");
 
-        const orgMemberships = await tx.select({ id: memberships.id, scopeType: memberships.scopeType, locationId: memberships.locationId })
-          .from(memberships).where(and(eq(memberships.organizationId, scope.organizationId), eq(memberships.userId, target.userId), eq(memberships.status, "active")))
-          .orderBy(asc(memberships.id)).for("update");
-        const membershipIds = orgMemberships.map(m => m.id);
-        const assignments = await tx.select({ membershipId: roleAssignments.membershipId, roleCode: roleAssignments.roleCode })
-          .from(roleAssignments).where(and(eq(roleAssignments.organizationId, scope.organizationId), inArray(roleAssignments.membershipId, membershipIds), eq(roleAssignments.status, "active"))).for("update");
-        const [custom] = await tx.select({ id: membershipAccessProfiles.id }).from(membershipAccessProfiles)
-          .where(and(eq(membershipAccessProfiles.organizationId, scope.organizationId), inArray(membershipAccessProfiles.membershipId, membershipIds), eq(membershipAccessProfiles.status, "active"))).limit(1);
-        const [platform] = await tx.select({ id: platformAdmins.id }).from(platformAdmins).where(and(eq(platformAdmins.userId, target.userId), eq(platformAdmins.status, "active"))).limit(1);
-        if (platform || custom || orgMemberships.some(m => m.scopeType !== "location" || assignments.filter(r => r.membershipId === m.id).length !== 1)
-          || assignments.some(r => r.roleCode !== "profissional")) {
-          throw new DomainError("CONFLICT", "Use uma conta exclusiva com o papel Profissional no salão, sem perfis adicionais.");
-        }
-
-        // Lock all records defining eligibility, then re-evaluate eligibility using a fresh statement.
-        const [profile] = await tx.select({ id: professionalProfiles.id, personId: professionalProfiles.personId, staffId: professionalProfiles.staffMemberId }).from(professionalProfiles)
-          .where(and(eq(professionalProfiles.organizationId, scope.organizationId), eq(professionalProfiles.id, input.professionalId))).for("update");
-        if (!profile) throw new DomainError("NOT_FOUND", "Profissional não encontrado nesta unidade.");
-        const [person] = await tx.select({ id: persons.id, userId: persons.userId }).from(persons)
-          .where(and(eq(persons.organizationId, scope.organizationId), eq(persons.id, profile.personId))).for("update");
-        await tx.select({ id: staffMembers.id }).from(staffMembers)
-          .where(and(eq(staffMembers.organizationId, scope.organizationId), eq(staffMembers.id, profile.staffId))).for("update");
-        await tx.select({ id: staffLocationLinks.id }).from(staffLocationLinks)
-          .where(and(eq(staffLocationLinks.organizationId, scope.organizationId), eq(staffLocationLinks.staffMemberId, profile.staffId), eq(staffLocationLinks.locationId, scope.locationId))).for("update");
-        const eligible = (await availableProfessionals(tx, scope.organizationId, scope.locationId)).find(p => p.id === profile.id);
-        if (!person || !eligible) throw new DomainError("CONFLICT", "Profissional precisa estar ativo e vinculado a esta unidade.");
-        if (person.userId !== null) throw new DomainError("CONFLICT", "Este profissional já possui uma conta vinculada.");
-        personId = person.id;
-        professionalId = profile.id;
+        await assertExclusiveProfessionalAccount(tx, scope.organizationId, target.userId);
+        const profile = await lockUnlinkedProfessional(tx, scope.organizationId, scope.locationId, input.professionalId);
+        await assertNoPendingProfessionalInvite(tx, scope.organizationId, input.professionalId);
+        personId = profile.personId;
+        professionalId = profile.professionalId;
       } else {
         if (!linked || linked.id !== input.personId) throw new DomainError("CONFLICT", "O vínculo já foi alterado. Atualize a tela antes de continuar.");
         // Only unlink an operational professional, never an unrelated identity.

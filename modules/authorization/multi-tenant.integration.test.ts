@@ -444,7 +444,7 @@ describe("Multi-tenant (2 organizações, 3 unidades), contextos 0/1/N, convites
       actor: ownerActor,
       organizationSlug: "salao-aurora",
       locationSlug: "jardins",
-      input: { email: "convidada.a2@exemplo.local", roleCode: "profissional" },
+      input: { email: "convidada.a2@exemplo.local", roleCode: "recepcionista" },
     });
 
     const idorRevokeInvite = await revokeInviteRoute(
@@ -622,7 +622,7 @@ describe("Multi-tenant (2 organizações, 3 unidades), contextos 0/1/N, convites
       actor: ownerActor,
       organizationSlug: "salao-aurora",
       locationSlug: "centro",
-      input: { email: "expirado@exemplo.local", roleCode: "profissional" },
+      input: { email: "expirado@exemplo.local", roleCode: "recepcionista" },
     });
     await db
       .update(invitations)
@@ -646,7 +646,7 @@ describe("Multi-tenant (2 organizações, 3 unidades), contextos 0/1/N, convites
       actor: ownerActor,
       organizationSlug: "salao-aurora",
       locationSlug: "centro",
-      input: { email: "revogado@exemplo.local", roleCode: "profissional" },
+      input: { email: "revogado@exemplo.local", roleCode: "recepcionista" },
     });
     await revokeLocationInvitation({
       actor: ownerActor,

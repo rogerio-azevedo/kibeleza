@@ -12,6 +12,7 @@ import {
 import {
   acceptInvitationByToken,
   createLocationInvitation,
+  reissueLocationInvitation,
   revokeLocationInvitation,
 } from "@/modules/invitations/service";
 import { revokeLocationMembership } from "@/modules/memberships/service";
@@ -23,6 +24,7 @@ export type CreateInvitationActionState = {
   invitePath?: string;
   invitedEmail?: string;
   roleName?: string;
+  professionalName?: string | null;
 };
 
 export async function createInvitationAction(
@@ -37,12 +39,13 @@ export async function createInvitationAction(
     const email = String(formData.get("email") ?? "");
     const roleCode = String(formData.get("roleCode") ?? "");
     const expiresInHours = Number(formData.get("expiresInHours") ?? 72);
+    const professionalId = String(formData.get("professionalId") ?? "") || undefined;
 
     const created = await createLocationInvitation({
       actor,
       organizationSlug,
       locationSlug,
-      input: { email, roleCode, expiresInHours },
+      input: { email, roleCode, expiresInHours, professionalId },
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),
     });
@@ -54,6 +57,7 @@ export async function createInvitationAction(
       invitePath: created.invitePath,
       invitedEmail: created.invitation.email,
       roleName: created.invitation.roleName,
+      professionalName: created.invitation.professionalName,
     };
   } catch (error) {
     if (isDomainError(error)) {
@@ -69,9 +73,7 @@ export async function createInvitationAction(
 export async function regenerateLocationInviteLinkAction(params: {
   organizationSlug: string;
   locationSlug: string;
-  email: string;
-  roleCode: string;
-  expiresInHours?: number;
+  invitationId: string;
 }): Promise<
   | { ok: true; invitationId: string; invitePath: string; expiresAt: string }
   | { ok: false; error: string }
@@ -80,15 +82,11 @@ export async function regenerateLocationInviteLinkAction(params: {
     const hdrs = await headers();
     const actor = await requireAuthenticatedActor(hdrs);
 
-    const created = await createLocationInvitation({
+    const created = await reissueLocationInvitation({
       actor,
       organizationSlug: params.organizationSlug,
       locationSlug: params.locationSlug,
-      input: {
-        email: params.email,
-        roleCode: params.roleCode,
-        expiresInHours: params.expiresInHours ?? 72,
-      },
+      invitationId: params.invitationId,
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),
     });

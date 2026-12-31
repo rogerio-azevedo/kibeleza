@@ -1,7 +1,7 @@
 import "server-only";
 import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
-import { and, desc, eq, isNull } from "drizzle-orm";
+import { and, desc, eq, isNull, lte } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   account as accountTable,
@@ -9,6 +9,7 @@ import {
   locations,
   memberships,
   organizations,
+  professionalProfiles,
   roleAssignments,
   user as userTable,
 } from "@/db/schema";
@@ -27,6 +28,10 @@ import {
   requireLocationAccess,
   requireOrganizationAccess,
 } from "@/modules/authorization/service";
+import {
+  assertExclusiveProfessionalAccount, assertNoPendingProfessionalInvite, linkProfessionalPerson,
+  lockProfessionalLinkIssuer, lockUnlinkedProfessional, requireProfessionalLinkOwner,
+} from "@/modules/memberships/professional-account-link";
 import {
   acceptInvitationBodySchema,
   createLocationInvitationSchema,
@@ -47,6 +52,8 @@ export type InvitationDTO = {
   email: string;
   roleCode: RoleCode;
   roleName: string;
+  professionalId: string | null;
+  professionalName: string | null;
   scopeType: "organization" | "location";
   locationName: string | null;
   status: "pending" | "accepted" | "revoked" | "expired";
@@ -109,7 +116,8 @@ export async function createLocationInvitation(params: {
     );
   }
 
-  const { email, roleCode, expiresInHours } = parsed.data;
+  const { email, roleCode, professionalId, expiresInHours } = parsed.data;
+  if (professionalId) await requireProfessionalLinkOwner(params);
 
   // Bloqueio estrito contra ampliação de papéis / delegação indevida.
   if (
@@ -162,12 +170,27 @@ export async function createLocationInvitation(params: {
         ),
       );
 
+    let professionalName: string | null = null;
+    if (professionalId) {
+      await lockProfessionalLinkIssuer(tx, scope.organizationId, scope.locationId, params.actor.userId);
+      const [account] = await tx.select({id:userTable.id}).from(userTable).where(eq(userTable.email,email)).limit(1);
+      if (account) await assertExclusiveProfessionalAccount(tx, scope.organizationId, account.id, true);
+      const professional = await lockUnlinkedProfessional(tx, scope.organizationId, scope.locationId, professionalId);
+      professionalName = professional.name;
+      await tx.update(invitations).set({status:"expired"}).where(and(
+        eq(invitations.organizationId, scope.organizationId),
+        eq(invitations.professionalProfileId, professionalId),
+        eq(invitations.status,"pending"), lte(invitations.expiresAt,new Date()),
+      ));
+      await assertNoPendingProfessionalInvite(tx, scope.organizationId, professionalId);
+    }
     const [inserted] = await tx
       .insert(invitations)
       .values({
         organizationId: scope.organizationId,
         locationId: scope.locationId,
         scopeType: "location",
+        professionalProfileId: professionalId ?? null,
         email,
         roleCode,
         tokenHash,
@@ -190,6 +213,7 @@ export async function createLocationInvitation(params: {
           scopeType: "location",
           roleCode,
           expiresInHours,
+          professionalId: professionalId ?? null,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -197,8 +221,8 @@ export async function createLocationInvitation(params: {
       tx,
     );
 
-    return inserted!;
-  });
+    return { ...inserted!, professionalName };
+  }).catch(translateInvitationConflict);
 
   return {
     invitation: {
@@ -206,6 +230,8 @@ export async function createLocationInvitation(params: {
       email: created.email,
       roleCode,
       roleName: ROLE_LABELS[roleCode],
+      professionalId: created.professionalProfileId,
+      professionalName: created.professionalName,
       scopeType: created.scopeType,
       locationName: scope.locationName,
       status: created.status,
@@ -233,8 +259,9 @@ export async function listLocationInvitations(params: {
 
   const db = getDb();
   const rows = await db
-    .select()
+    .select({invitation: invitations, professionalName:professionalProfiles.displayName})
     .from(invitations)
+    .leftJoin(professionalProfiles, and(eq(professionalProfiles.organizationId,invitations.organizationId),eq(professionalProfiles.id,invitations.professionalProfileId)))
     .where(
       and(
         eq(invitations.organizationId, scope.organizationId),
@@ -245,7 +272,7 @@ export async function listLocationInvitations(params: {
     .limit(50);
 
   const now = Date.now();
-  return rows.map((row) => {
+  return rows.map(({invitation:row, professionalName}) => {
     const effectiveStatus =
       row.status === "pending" && row.expiresAt.getTime() <= now
         ? "expired"
@@ -259,6 +286,8 @@ export async function listLocationInvitations(params: {
       email: row.email,
       roleCode,
       roleName: ROLE_LABELS[roleCode],
+      professionalId: row.professionalProfileId,
+      professionalName,
       scopeType: row.scopeType,
       locationName: scope.locationName,
       status: effectiveStatus,
@@ -285,15 +314,17 @@ export async function listOrganizationInvitations(params: {
     .select({
       invitation: invitations,
       locationName: locations.name,
+      professionalName: professionalProfiles.displayName,
     })
     .from(invitations)
+    .leftJoin(professionalProfiles, and(eq(professionalProfiles.organizationId,invitations.organizationId),eq(professionalProfiles.id,invitations.professionalProfileId)))
     .leftJoin(locations, eq(locations.id, invitations.locationId))
     .where(eq(invitations.organizationId, scope.organizationId))
     .orderBy(desc(invitations.createdAt))
     .limit(50);
 
   const now = Date.now();
-  return rows.map(({ invitation: row, locationName }) => {
+  return rows.map(({ invitation: row, locationName, professionalName }) => {
     const effectiveStatus =
       row.status === "pending" && row.expiresAt.getTime() <= now
         ? "expired"
@@ -307,6 +338,8 @@ export async function listOrganizationInvitations(params: {
       email: row.email,
       roleCode,
       roleName: ROLE_LABELS[roleCode],
+      professionalId: row.professionalProfileId,
+      professionalName,
       scopeType: row.scopeType,
       locationName,
       status: effectiveStatus,
@@ -316,6 +349,60 @@ export async function listOrganizationInvitations(params: {
       revokedAt: row.revokedAt?.toISOString() ?? null,
     };
   });
+}
+
+function translateInvitationConflict(error: unknown): never {
+  const cause = error && typeof error === "object" ? ("cause" in error ? error.cause : error) : null;
+  const code = cause && typeof cause === "object" && "code" in cause ? cause.code : null;
+  if (code === "23505" || code === "40001" || code === "40P01") throw new DomainError("CONFLICT", "O convite ou vínculo foi alterado em paralelo. Atualize a tela e tente novamente.");
+  throw error;
+}
+
+/** Reenvio gira o token do convite pendente exato, preservando a associação e o prazo.
+ * Um convite aceito/revogado/expirado nunca pode ser reaberto por este caminho. */
+export async function reissueLocationInvitation(params: {
+  actor: AuthenticatedActor; organizationSlug: string; locationSlug: string;
+  invitationId: string; ipAddress?: string | null; userAgent?: string | null;
+}): Promise<CreatedInvitationResult> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId, organizationSlug: params.organizationSlug, locationSlug: params.locationSlug,
+    requiredPermission:"invitations:manage",
+  });
+  const {rawToken,tokenHash}=generateInviteToken();
+  return getDb().transaction(async tx => {
+    const [inv] = await tx.select().from(invitations).where(and(
+      eq(invitations.organizationId,scope.organizationId), eq(invitations.locationId,scope.locationId),
+      eq(invitations.scopeType,"location"),eq(invitations.id,params.invitationId),
+    )).for("update");
+    if (!inv) throw new DomainError("NOT_FOUND","Convite não encontrado nesta unidade.");
+    if (inv.status !== "pending" || inv.expiresAt.getTime() <= Date.now()) throw new DomainError("CONFLICT","Somente convites pendentes e válidos podem ser reenviados.");
+    if (!isRoleCode(inv.roleCode) || !canDelegateLocationRole({issuerRoles:scope.roles,issuerPermissions:scope.permissions,targetRole:inv.roleCode})) {
+      throw new DomainError("FORBIDDEN","Você não tem permissão para reenviar este convite.");
+    }
+    let professionalName: string | null = null;
+    if (inv.roleCode === "profissional") {
+      if (!inv.professionalProfileId) throw new DomainError("CONFLICT","Este é um convite antigo sem associação. Emita um novo convite selecionando o profissional.");
+      if (!scope.roles.includes("proprietario") || !scope.permissions.includes("memberships:manage")) throw new DomainError("FORBIDDEN","Somente o proprietário pode reenviar convites profissionais.");
+      await lockProfessionalLinkIssuer(tx,scope.organizationId,scope.locationId,params.actor.userId);
+      const [account] = await tx.select({id:userTable.id}).from(userTable).where(eq(userTable.email,inv.email)).limit(1);
+      if (account) await assertExclusiveProfessionalAccount(tx,scope.organizationId,account.id,true);
+      const professional = await lockUnlinkedProfessional(tx,scope.organizationId,scope.locationId,inv.professionalProfileId);
+      professionalName = professional.name;
+    }
+    await tx.update(invitations).set({tokenHash,invitedByUserId:params.actor.userId}).where(eq(invitations.id,inv.id));
+    await recordAuditEvent({
+      organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId,
+      action:"invitation.reissued", targetType:"invitation",targetId:inv.id,outcome:"succeeded",
+      metadata:{roleCode:inv.roleCode,professionalId:inv.professionalProfileId},
+      ipAddress:params.ipAddress,userAgent:params.userAgent,
+    },tx);
+    return {
+      invitation:{id:inv.id,email:inv.email,roleCode:inv.roleCode,roleName:ROLE_LABELS[inv.roleCode],
+        professionalId:inv.professionalProfileId,professionalName, scopeType:inv.scopeType,locationName:scope.locationName,
+        status:inv.status,expiresAt:inv.expiresAt.toISOString(),createdAt:inv.createdAt.toISOString(),acceptedAt:null,revokedAt:null},
+      inviteToken:rawToken,invitePath:`/convite/${rawToken}`,
+    };
+  }).catch(translateInvitationConflict);
 }
 
 export async function revokeLocationInvitation(params: {
@@ -686,6 +773,11 @@ export async function acceptInvitationByToken(params: {
       locationSlug = locRow.slug;
     }
 
+    if (inv.professionalProfileId) {
+      if (inv.scopeType !== "location" || inv.roleCode !== "profissional" || !inv.locationId) throw new DomainError("INVITATION_INVALID","Convite profissional inconsistente.");
+      await lockProfessionalLinkIssuer(tx,inv.organizationId,inv.locationId,inv.invitedByUserId);
+    }
+
     const [existingUser] = await tx
       .select({
         id: userTable.id,
@@ -694,7 +786,7 @@ export async function acceptInvitationByToken(params: {
       })
       .from(userTable)
       .where(eq(userTable.email, inv.email))
-      .limit(1);
+      .for("update");
 
     let targetUserId: string;
     let createdNewAccount = false;
@@ -836,6 +928,19 @@ export async function acceptInvitationByToken(params: {
       });
     }
 
+    if (inv.professionalProfileId && inv.locationId) {
+      await assertExclusiveProfessionalAccount(tx,inv.organizationId,targetUserId);
+      const professional = await lockUnlinkedProfessional(tx,inv.organizationId,inv.locationId,inv.professionalProfileId);
+      await linkProfessionalPerson(tx,inv.organizationId,professional.personId,targetUserId);
+      await recordAuditEvent({
+        organizationId:inv.organizationId,locationId:inv.locationId,actorUserId:targetUserId,
+        action:"professional.account_linked",targetType:"person",targetId:professional.personId,outcome:"succeeded",
+        metadata:{professionalId:inv.professionalProfileId, membershipId, linkedUserId:targetUserId,
+          invitationId:inv.id, invitedByUserId:inv.invitedByUserId, via:"invitation"},
+        ipAddress:params.ipAddress,userAgent:params.userAgent,
+      },tx);
+    }
+
     // Convite organizacional com unidade inicial (ex.: proprietário provisionado pela plataforma)
     // concede também vínculo explícito na unidade inicial, sem nunca conceder acesso global da plataforma.
     let initialLocationSlug: string | null = null;
@@ -944,6 +1049,7 @@ export async function acceptInvitationByToken(params: {
           scopeType: inv.scopeType,
           createdNewAccount,
           grantedInitialLocation: Boolean(initialLocationSlug),
+          professionalId: inv.professionalProfileId,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -956,11 +1062,11 @@ export async function acceptInvitationByToken(params: {
       : `/app/o/${orgRow.slug}`;
 
     return {
-      accepted: true,
+      accepted: true as const,
       organizationSlug: orgRow.slug,
       locationSlug,
       destinationPath,
       createdNewAccount,
     };
-  });
+  }).catch(translateInvitationConflict);
 }

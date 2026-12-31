@@ -85,7 +85,7 @@ async function UnitAccessContent({
   const delegableRoles = getDelegableLocationRoles(
     scope.roles,
     scope.permissions,
-  );
+  ).filter(role => role !== "profissional" || canLinkProfessionalAccounts);
 
   return (
     <UnitAccessManager

@@ -106,6 +106,10 @@ export function UnitAccessManager({
   const emailId = useId();
   const roleId = useId();
   const expiryId = useId();
+  const professionalId = useId();
+  const [inviteRole, setInviteRole] = useState<RoleCode | undefined>(delegableRoles[0]);
+  const [inviteProfessionalId, setInviteProfessionalId] = useState("");
+  const inviteProfessional = professionalAccounts?.candidates.find(p => p.id === inviteProfessionalId);
   const revokeSessionsId = useId();
 
   const [inviteSheetOpen, setInviteSheetOpen] = useState(false);
@@ -287,6 +291,8 @@ export function UnitAccessManager({
               variant="primary"
               onClick={() => {
                 setFeedback(null);
+                setInviteRole(delegableRoles[0]);
+                setInviteProfessionalId("");
                 setInviteSheetOpen(true);
               }}
             >
@@ -551,6 +557,8 @@ export function UnitAccessManager({
                             {statusInfo.label}
                           </Badge>
                           <Badge variant="outline">{inv.roleName}</Badge>
+                          {inv.professionalName ? <Badge variant="secondary">Profissional: {inv.professionalName}</Badge>
+                            : inv.roleCode === "profissional" ? <Badge variant="warning">Convite antigo, sem associação</Badge> : null}
                         </div>
                         <p className="text-xs text-muted-foreground">
                           Criado em{" "}
@@ -574,7 +582,7 @@ export function UnitAccessManager({
 
                     {canManageInvitations &&
                     inv.status === "pending" &&
-                    delegableRoles.includes(inv.roleCode) ? (
+                    delegableRoles.includes(inv.roleCode) && (inv.roleCode !== "profissional" || inv.professionalId !== null) ? (
                       <PendingInviteQuickShare
                         organizationName={organizationName}
                         locationName={locationName}
@@ -584,8 +592,7 @@ export function UnitAccessManager({
                           const res = await regenerateLocationInviteLinkAction({
                             organizationSlug,
                             locationSlug,
-                            email: inv.email,
-                            roleCode: inv.roleCode,
+                            invitationId: inv.id,
                           });
                           if (res.ok) {
                             setCachedInviteLinks((prev) => ({
@@ -626,7 +633,7 @@ export function UnitAccessManager({
                 <p>
                   Convite gerado para{" "}
                   <strong>{inviteState.invitedEmail}</strong> como{" "}
-                  <strong>{inviteState.roleName}</strong>. Envie pelo WhatsApp
+                  <strong>{inviteState.roleName}</strong>{inviteState.professionalName ? <> para <strong>{inviteState.professionalName}</strong>. O vínculo será automático após o aceite</> : null}. Envie pelo WhatsApp
                   ou copie o link abaixo — ele só é exibido uma vez.
                 </p>
                 <InviteShareButtons
@@ -667,7 +674,8 @@ export function UnitAccessManager({
               <select
                 id={roleId}
                 name="roleCode"
-                defaultValue={delegableRoles[0]}
+                value={inviteRole ?? ""}
+                onChange={e => {setInviteRole(e.target.value as RoleCode);setInviteProfessionalId("");}}
                 disabled={invitePending}
                 className="flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
@@ -678,6 +686,22 @@ export function UnitAccessManager({
                 ))}
               </select>
             </Field>
+
+            {inviteRole === "profissional" ? (
+              <Field label="Profissional" htmlFor={professionalId}
+                hint={professionalAccounts?.candidates.length ? "O vínculo será feito automaticamente após o aceite. Apenas profissionais ativos e sem login ou convite pendente aparecem." : "Nenhum profissional ativo e sem conta ou convite pendente está disponível nesta unidade."}
+                required>
+                <select id={professionalId} name="professionalId"
+                  value={inviteProfessional?.id ?? ""}
+                  onChange={e => setInviteProfessionalId(e.target.value)}
+                  disabled={invitePending || !professionalAccounts?.candidates.length}
+                  required
+                  className="flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                  <option value="">Selecionar profissional...</option>
+                  {professionalAccounts?.candidates.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </select>
+              </Field>
+            ) : !professionalAccounts ? <p className="text-xs text-muted-foreground">Convites de profissionais são emitidos pelo proprietário do salão.</p> : null}
 
             <div className="rounded-[10px] border border-border bg-muted/60 p-3 space-y-1.5 text-xs text-muted-foreground">
               <p className="font-medium text-foreground">
@@ -717,7 +741,7 @@ export function UnitAccessManager({
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={invitePending}
+              disabled={invitePending || !inviteRole || (inviteRole === "profissional" && !inviteProfessional)}
             >
               <MailPlus className="h-4 w-4" aria-hidden="true" />
               {invitePending ? "Gerando convite..." : "Emitir convite"}

@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
 import { locations, organizations } from "./tenants";
+import { professionalProfiles } from "./team";
 
 export const SCOPE_TYPES = ["organization", "location"] as const;
 export type ScopeType = (typeof SCOPE_TYPES)[number];
@@ -196,6 +197,7 @@ export const invitations = pgTable(
      * (ex.: convite de proprietário emitido no provisionamento do salão).
      */
     initialLocationId: uuid("initial_location_id"),
+    professionalProfileId: uuid("professional_profile_id"),
     scopeType: text("scope_type").$type<ScopeType>().notNull(),
     email: text("email").notNull(),
     roleCode: text("role_code")
@@ -233,6 +235,18 @@ export const invitations = pgTable(
       columns: [table.organizationId, table.initialLocationId],
       foreignColumns: [locations.organizationId, locations.id],
     }).onDelete("set null"),
+    foreignKey({
+      name: "invitations_org_professional_fk",
+      columns: [table.organizationId, table.professionalProfileId],
+      foreignColumns: [professionalProfiles.organizationId, professionalProfiles.id],
+    }).onDelete("restrict"),
+    uniqueIndex("invitations_pending_professional_uidx")
+      .on(table.organizationId, table.professionalProfileId)
+      .where(sql`${table.professionalProfileId} IS NOT NULL AND ${table.status} = 'pending'`),
+    check(
+      "invitations_professional_scope_chk",
+      sql`${table.professionalProfileId} IS NULL OR (${table.roleCode} = 'profissional' AND ${table.scopeType} = 'location' AND ${table.locationId} IS NOT NULL)`,
+    ),
     index("invitations_org_status_idx").on(table.organizationId, table.status),
     index("invitations_org_loc_status_idx").on(
       table.organizationId,

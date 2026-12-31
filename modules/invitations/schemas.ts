@@ -10,12 +10,20 @@ export const createLocationInvitationSchema = z.object({
   roleCode: z.enum(ROLE_CODES, {
     message: "Papel inválido para o convite.",
   }),
+  professionalId: z.string().uuid("Profissional inválido.").optional(),
   expiresInHours: z.coerce
     .number()
     .int()
     .min(1, "Validade mínima de 1 hora.")
     .max(168, "Validade máxima de 7 dias.")
     .default(72),
+}).superRefine((input, ctx) => {
+  if (input.roleCode === "profissional" && !input.professionalId) {
+    ctx.addIssue({ code: "custom", path: ["professionalId"], message: "Selecione o profissional que receberá o acesso." });
+  }
+  if (input.roleCode !== "profissional" && input.professionalId) {
+    ctx.addIssue({ code: "custom", path: ["professionalId"], message: "A associação profissional é exclusiva do papel Profissional." });
+  }
 });
 
 export const acceptInvitationExistingAccountSchema = z.object({

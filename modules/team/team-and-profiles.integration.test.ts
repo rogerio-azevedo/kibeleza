@@ -29,6 +29,8 @@ import { closeDb, getDb } from "@/db";
 import {
   account as accountTable,
   auditEvents,
+  invitations,
+  professionalProfiles,
   session as sessionTable,
   locations,
   membershipAccessProfiles,
@@ -40,6 +42,8 @@ import {
   user as userTable,
 } from "@/db/schema";
 import { getServerSession } from "@/modules/auth/session";
+import { POST as createInvitationRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/invitations/route";
+import { acceptInvitationByToken, createLocationInvitation, hashInviteToken, reissueLocationInvitation, revokeLocationInvitation } from "@/modules/invitations/service";
 import { changeProfessionalAccountLink, listProfessionalAccountOptions } from "@/modules/memberships/professional-account-link";
 import { getOwnAgenda, resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { signInWithEmailPassword } from "@/modules/auth/service";
@@ -330,6 +334,98 @@ describe("Fatia 02B — Equipe, Profissionais sem login e Perfis de Acesso Perso
     const linked = await db.select().from(persons).where(eq(persons.userId,professionalActor.userId));
     expect(linked).toHaveLength(1);
     expect([first.personId,second.personId]).toContain(linked[0]!.id);
+  });
+
+
+  it("convite profissional exige seleção no servidor e vincula automaticamente no aceite de nova conta", async () => {
+    const {db, context, first, second, professionalActor} = await professionalLinkFixture();
+    const endpoint = { params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA2.slug}) };
+    const missing = await createInvitationRoute(jsonReq("http://localhost:3000/invitations","POST",ownerACookie,
+      {email:"novo-prof@example.test",roleCode:"profissional"}),endpoint);
+    expect(missing.status).toBe(400);
+    const invalid = await createInvitationRoute(jsonReq("http://localhost:3000/invitations","POST",ownerACookie,
+      {email:"novo-prof@example.test",roleCode:"recepcionista",professionalId:first.professional.id}),endpoint);
+    expect(invalid.status).toBe(400);
+    const original = (await db.select().from(persons).where(eq(persons.id,first.personId)))[0]!;
+    const invite = await createLocationInvitation({...context,input:{email:"novo-prof@example.test",roleCode:"profissional",professionalId:first.professional.id}});
+    expect(invite.invitation).toMatchObject({professionalId:first.professional.id,professionalName:"Profissional Um"});
+    expect((await listProfessionalAccountOptions(context)).candidates.map(p=>p.id)).not.toContain(first.professional.id);
+    await expect(createLocationInvitation({...context,input:{email:"outra-conta@example.test",roleCode:"profissional",professionalId:first.professional.id}})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(changeProfessionalAccountLink({...context,input:{operation:"link",membershipId:profA2MembershipId,professionalId:first.professional.id}})).rejects.toMatchObject({code:"CONFLICT"});
+    const rotated = await reissueLocationInvitation({...context,invitationId:invite.invitation.id});
+    expect(rotated.invitation).toMatchObject({id:invite.invitation.id,professionalId:first.professional.id,expiresAt:invite.invitation.expiresAt});
+    expect(rotated.inviteToken).not.toBe(invite.inviteToken);
+    await expect(acceptInvitationByToken({rawToken:invite.inviteToken,body:{mode:"new_account",name:"Novo Login",password:"NovoLogin#2027"},sessionActor:null})).rejects.toMatchObject({code:"INVITATION_INVALID"});
+    const accepted = await acceptInvitationByToken({rawToken:rotated.inviteToken,body:{mode:"new_account",name:"Novo Login",password:"NovoLogin#2027"},sessionActor:null});
+    expect(accepted.createdNewAccount).toBe(true);
+    const signed = await signInWithEmailPassword({email:"novo-prof@example.test",password:"NovoLogin#2027"},new Headers({"x-forwarded-for":"127.0.0.1"}));
+    const cookie = extractCookieHeaderFromSetCookie(signed.responseHeaders);
+    const newActor = await getServerSession(new Headers({cookie}));
+    expect(newActor).not.toBeNull();
+    expect(newActor?.userId).not.toBe(professionalActor.userId);
+    expect((await getOwnAgenda({...context,actor:newActor!})).professionalName).toBe("Profissional Um");
+    expect((await db.select().from(persons).where(eq(persons.id,first.personId)))[0]).toMatchObject({id:original.id,email:original.email,fullName:original.fullName,userId:newActor!.userId,version:original.version+1});
+    expect((await db.select().from(persons).where(eq(persons.id,second.personId)))[0]?.userId).toBeNull();
+    await expect(reissueLocationInvitation({...context,invitationId:invite.invitation.id})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(revokeLocationInvitation({...context,invitationId:invite.invitation.id})).rejects.toMatchObject({code:"CONFLICT"});
+    const audit=(await db.select().from(auditEvents).where(eq(auditEvents.targetId,first.personId))).find(a=>a.action==="professional.account_linked");
+    expect(audit?.metadata).toMatchObject({via:"invitation",invitationId:invite.invitation.id,linkedUserId:newActor!.userId});
+  });
+
+  it("aceite existente exige sessão certa, valida papel exclusivo e não sobrescreve vínculos", async () => {
+    const {db,context,first,second,professionalActor} = await professionalLinkFixture();
+    const professionalInvite = await createLocationInvitation({...context,input:{email:professionalActor.email,roleCode:"profissional",professionalId:first.professional.id}});
+    const body = {mode:"existing_account"} as const;
+    await expect(acceptInvitationByToken({rawToken:professionalInvite.inviteToken,body,sessionActor:context.actor})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const [extraRole] = await db.insert(roleAssignments).values({organizationId:orgA.id,locationId:locA2.id,membershipId:profA2MembershipId,roleCode:"recepcionista",status:"active"}).returning();
+    await expect(acceptInvitationByToken({rawToken:professionalInvite.inviteToken,body,sessionActor:professionalActor})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await db.select().from(persons).where(eq(persons.id,first.personId)))[0]?.userId).toBeNull();
+    expect((await db.select().from(invitations).where(eq(invitations.id,professionalInvite.invitation.id)))[0]?.status).toBe("pending");
+    await db.delete(roleAssignments).where(eq(roleAssignments.id,extraRole!.id));
+    expect((await acceptInvitationByToken({rawToken:professionalInvite.inviteToken,body,sessionActor:professionalActor})).createdNewAccount).toBe(false);
+    expect((await getOwnAgenda({...context,actor:professionalActor})).professionalName).toBe("Profissional Um");
+    await expect(createLocationInvitation({...context,input:{email:professionalActor.email,roleCode:"profissional",professionalId:second.professional.id}})).rejects.toMatchObject({code:"CONFLICT"});
+  });
+
+  it("convites associados respeitam escopo, revogação/expiração e concorrência; perfil inativo bloqueia aceite atomicamente", async () => {
+    const {db,context,first,second} = await professionalLinkFixture();
+    const manager = await getServerSession(new Headers({cookie:gestorA1Cookie}));
+    const ownerB = await getServerSession(new Headers({cookie:ownerBCookie}));
+    const input = {roleCode:"profissional",email:"profile-race@example.test",professionalId:first.professional.id};
+    await expect(createLocationInvitation({...context,actor:manager!,locationSlug:locA1.slug,input})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(createLocationInvitation({...context,actor:ownerB!,organizationSlug:orgB.slug,locationSlug:locB1.slug,input})).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(createLocationInvitation({...context,locationSlug:locA1.slug,input})).rejects.toMatchObject({code:"CONFLICT"});
+    const race=await Promise.allSettled([
+      createLocationInvitation({...context,input}),
+      createLocationInvitation({...context,input:{...input,email:"profile-race-2@example.test"}}),
+    ]);
+    expect(race.filter(r=>r.status==="fulfilled")).toHaveLength(1);
+    const chosen=race.find(r=>r.status==="fulfilled")!; if(chosen.status!=="fulfilled")throw Error("sem convite");
+    await db.update(invitations).set({expiresAt:new Date(Date.now()-1000)}).where(eq(invitations.id,chosen.value.invitation.id));
+    const body={mode:"new_account",name:"Conta Nova",password:"ContaNova#2027"} as const;
+    await expect(acceptInvitationByToken({rawToken:chosen.value.inviteToken,body,sessionActor:null})).rejects.toMatchObject({code:"INVITATION_INVALID"});
+    await expect(reissueLocationInvitation({...context,invitationId:chosen.value.invitation.id})).rejects.toMatchObject({code:"CONFLICT"});
+    const invite = await createLocationInvitation({...context,input:{...input,email:"revogar-profile@example.test"}});
+    await revokeLocationInvitation({...context,invitationId:invite.invitation.id});
+    await expect(acceptInvitationByToken({rawToken:invite.inviteToken,body,sessionActor:null})).rejects.toMatchObject({code:"INVITATION_INVALID"});
+    const inactive = await createLocationInvitation({...context,input:{...input,email:"inactive-profile@example.test",professionalId:second.professional.id}});
+    await db.update(professionalProfiles).set({status:"inactive"}).where(eq(professionalProfiles.id,second.professional.id));
+    await expect(acceptInvitationByToken({rawToken:inactive.inviteToken,body,sessionActor:null})).rejects.toMatchObject({code:"CONFLICT"});
+    expect(await db.select().from(userTable).where(eq(userTable.email,"inactive-profile@example.test"))).toHaveLength(0);
+    expect((await db.select().from(invitations).where(eq(invitations.id,inactive.invitation.id)))[0]?.status).toBe("pending");
+  });
+
+  it("convite profissional pré-migração sem associação continua aceito e recuperável no vínculo manual", async () => {
+    const {db,context,first,professionalActor} = await professionalLinkFixture();
+    const raw = crypto.randomBytes(32).toString("base64url");
+    const [old] = await db.insert(invitations).values({organizationId:orgA.id,locationId:locA2.id,scopeType:"location",
+      roleCode:"profissional",email:professionalActor.email,tokenHash:hashInviteToken(raw),status:"pending",
+      invitedByUserId:context.actor.userId,expiresAt:new Date(Date.now()+60_000),professionalProfileId:null}).returning();
+    await expect(reissueLocationInvitation({...context,invitationId:old!.id})).rejects.toMatchObject({code:"CONFLICT"});
+    await acceptInvitationByToken({rawToken:raw,body:{mode:"existing_account"},sessionActor:professionalActor});
+    expect((await getOwnAgenda({...context,actor:professionalActor})).professionalName).toBeNull();
+    await changeProfessionalAccountLink({...context,input:{operation:"link",membershipId:profA2MembershipId,professionalId:first.professional.id}});
+    expect((await getOwnAgenda({...context,actor:professionalActor})).professionalName).toBe("Profissional Um");
   });
 
   it("reutiliza Person sem duplicar, permite profissional sem login na agenda e separa recepcionista sem perfil profissional", async () => {
