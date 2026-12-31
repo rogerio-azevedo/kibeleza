@@ -27,6 +27,7 @@ export function OwnBooking({organizationSlug,locationSlug,date,today,baseHref,se
   const [slotsPerformed,setSlotsPerformed]=useState(false);
   const [error,setError]=useState("");
   const [pending,startTransition]=useTransition();
+  const duplicateNames = new Set(customers.filter(c=>customers.some(other=>other.id!==c.id&&other.name.trim().toLocaleLowerCase("pt-BR")===c.name.trim().toLocaleLowerCase("pt-BR"))).map(c=>c.id));
   const request=useRef<{key:string;id:string}|null>(null);
   const clearSlots=()=>{setSlots([]);setTime("");setSlotsPerformed(false);setError("");};
   const search=()=>startTransition(async()=>{
@@ -58,7 +59,8 @@ export function OwnBooking({organizationSlug,locationSlug,date,today,baseHref,se
         <label htmlFor="own-client-search" className="font-medium text-sm">Cliente já cadastrado</label>
         {customer?<div className="flex items-center justify-between gap-2 rounded-md border p-3"><span className="text-sm font-medium break-words">{customer.name}</span><Button variant="ghost" size="sm" disabled={pending} onClick={()=>{setCustomer(null);setCustomers([]);setSearchPerformed(false);}}>Trocar</Button></div>:<>
           <div className="flex gap-2"><Input id="own-client-search" value={query} disabled={pending} onChange={event=>{setQuery(event.target.value);setCustomers([]);setSearchPerformed(false);}} onKeyDown={e=>{if(e.key==="Enter"&&query.trim().length>=4&&!pending){e.preventDefault();search();}}} placeholder="Nome ou telefone completo" maxLength={100}/><Button variant="outline" disabled={pending||query.trim().length<4} onClick={search}><Search className="size-4" aria-hidden="true"/> Buscar</Button></div>
-          {customers.length>0&&<ul className="rounded-md border divide-y divide-border">{customers.map(c=><li key={c.id}><button type="button" className="w-full text-left p-3 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring" disabled={pending} onClick={()=>{setCustomer(c);setCustomers([]);}}>{c.name}</button></li>)}</ul>}
+          {customers.length>0&&<ul className="rounded-md border divide-y divide-border">{customers.map(c=><li key={c.id}><button type="button" className="w-full text-left p-3 text-sm hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring" disabled={pending||duplicateNames.has(c.id)} onClick={()=>{setCustomer(c);setCustomers([]);}}>{c.name}</button></li>)}</ul>}
+          {duplicateNames.size>0&&<p className="text-xs text-muted-foreground">Existem cadastros com o mesmo nome. Busque pelo telefone completo ou solicite ajuda à recepção.</p>}
           {searchPerformed&&customers.length===0&&<p className="text-xs text-muted-foreground">Nenhum cliente encontrado nesta unidade. Solicite à recepção o cadastro ou ajuste.</p>}
         </>}
       </div>

@@ -112,13 +112,16 @@ describe("Política de papéis, delegação e não-ampliação", () => {
     ).toBe(true);
   });
 
-  it("mantém recepcionista e profissional sem permissões administrativas nem remuneração", () => {
+  it("mantém recepcionista e profissional sem permissões administrativas e com remuneração estritamente própria", () => {
     expect(ROLE_PERMISSIONS.recepcionista).not.toContain("invitations:manage");
     expect(ROLE_PERMISSIONS.recepcionista).not.toContain("memberships:manage");
     expect(ROLE_PERMISSIONS.recepcionista).not.toContain("compensation:view");
     expect(ROLE_PERMISSIONS.profissional).not.toContain("clients:view");
     expect(ROLE_PERMISSIONS.profissional).not.toContain("team:view");
     expect(ROLE_PERMISSIONS.profissional).not.toContain("compensation:view");
+    expect(ROLE_PERMISSIONS.profissional).toContain("schedule:book_own");
+    expect(ROLE_PERMISSIONS.profissional).toContain("commissions:view_own");
+    for(const permission of ["schedule:manage","commissions:view_all","commissions:payout_manage","commissions:adjust","finance:view"]) expect(ROLE_PERMISSIONS.profissional).not.toContain(permission);
   });
 
   it("remove chaves sensíveis dos metadados de auditoria", () => {

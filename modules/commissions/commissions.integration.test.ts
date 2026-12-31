@@ -1132,19 +1132,16 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
       ).status,
     ).toBe(403);
 
-    // 2) Profissional padrão SEM `commissions:view_own` recebe 403
-    expect(
-      (
-        await getReportRoute(
-          new Request(`${f.baseUrl}/commissions/report`, {
-            headers: { cookie: f.profACookie },
-          }),
-          { params: Promise.resolve(f.unitParams) },
-        )
-      ).status,
-    ).toBe(403);
+    // 2) Profissional padrão, após a migração 0024, consulta exclusivamente a própria comissão.
+    const defaultOwnResponse=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?professionalProfileId=${f.profBId}`,{headers:{cookie:f.profACookie}}),{params:Promise.resolve(f.unitParams)});
+    expect(defaultOwnResponse.status).toBe(200);
+    const defaultOwn=(await defaultOwnResponse.json()).report;
+    expect(defaultOwn.mode).toBe("own");
+    expect(defaultOwn.entries).toHaveLength(1);
+    expect(defaultOwn.entries[0].professionalProfileId).toBe(f.profAId);
+    expect(defaultOwn.rules).toHaveLength(0);
 
-    // 3) Concede perfil personalizado com `commissions:view_own` apenas à Prof A -> vê SÓ os próprios lançamentos!
+    // 3) Um perfil personalizado redundante não amplia a consulta própria.
     const profProfileRes = await createAccessProfileRoute(
       new Request(
         `http://localhost:3000/api/organizations/${f.org.slug}/access-profiles`,
@@ -1188,17 +1185,14 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(ownReport.entries[0].professionalProfileId).toBe(f.profAId);
     expect(ownReport.rules).toHaveLength(0);
 
-    // Prof B continua bloqueada (403) e Tenant B bloqueado no Tenant A (403)!
-    expect(
-      (
-        await getReportRoute(
-          new Request(`${f.baseUrl}/commissions/report`, {
-            headers: { cookie: f.profBCookie },
-          }),
-          { params: Promise.resolve(f.unitParams) },
-        )
-      ).status,
-    ).toBe(403);
+    // Prof B só vê suas próprias apurações, inclusive ao forçar filtro da Prof A.
+    const secondResponse=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?professionalProfileId=${f.profAId}`,{headers:{cookie:f.profBCookie}}),{params:Promise.resolve(f.unitParams)});
+    expect(secondResponse.status).toBe(200);
+    const second=(await secondResponse.json()).report;
+    expect(second.mode).toBe("own");
+    expect(second.entries.every((entry:{professionalProfileId:string})=>entry.professionalProfileId===f.profBId)).toBe(true);
+    expect(second.filters.professionalProfileId).toBe(f.profBId);
+    // Tenant B continua bloqueado no Tenant A.
     expect(
       (
         await getReportRoute(

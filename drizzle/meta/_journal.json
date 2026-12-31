@@ -169,6 +169,13 @@
       "when": 1798740728546,
       "tag": "0023_package_contract_opening",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1798741728546,
+      "tag": "0024_professional_portal_permissions",
+      "breakpoints": true
     }
   ]
 }

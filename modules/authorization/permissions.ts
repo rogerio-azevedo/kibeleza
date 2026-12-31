@@ -85,7 +85,7 @@ export const ROLE_DESCRIPTIONS: Record<RoleCode, string> = {
   recepcionista:
     "Operação de recepção, clientes e agenda operacional sem administração de permissões nem acesso a remuneração.",
   profissional:
-    "Acesso opcional à própria rotina operacional e cadastro, sem visão de equipe ou financeiro.",
+    "Agenda, agendamentos próprios e comissões próprias, sem acesso geral a clientes, equipe ou financeiro.",
 };
 
 export const ROLE_HIERARCHY: Record<RoleCode, number> = {
