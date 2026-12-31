@@ -140,6 +140,7 @@ export function ServicesAndAvailabilityManager({
   const svcCatId = useId();
   const svcDurId = useId();
   const svcPriceId = useId();
+  const svcReturnDaysId = useId();
   const svcDescId = useId();
   const newCatId = useId();
   const previewProfId = useId();
@@ -170,6 +171,7 @@ export function ServicesAndAvailabilityManager({
   const [svcCategoryId, setSvcCategoryId] = useState("");
   const [svcDuration, setSvcDuration] = useState("45");
   const [svcPrice, setSvcPrice] = useState("");
+  const [svcReturnDays, setSvcReturnDays] = useState("");
   const [svcDescription, setSvcDescription] = useState("");
   const [svcBookable, setSvcBookable] = useState(true);
   const [expandedServiceId, setExpandedServiceId] = useState<string | null>(
@@ -233,6 +235,7 @@ export function ServicesAndAvailabilityManager({
     setSvcCategoryId(catalog.categories[0]?.id ?? "");
     setSvcDuration("45");
     setSvcPrice("");
+    setSvcReturnDays("");
     setSvcDescription("");
     setSvcBookable(true);
     setServiceSheetOpen(true);
@@ -247,6 +250,9 @@ export function ServicesAndAvailabilityManager({
       svc.priceCents !== null
         ? (svc.priceCents / 100).toFixed(2).replace(".", ",")
         : "",
+    );
+    setSvcReturnDays(
+      svc.suggestedReturnDays !== null ? String(svc.suggestedReturnDays) : "",
     );
     setSvcDescription(svc.description ?? "");
     setSvcBookable(svc.bookable);
@@ -288,6 +294,7 @@ export function ServicesAndAvailabilityManager({
         description: svcDescription || null,
         durationMinutes: Number(svcDuration),
         priceCents: svcPrice.trim() ? svcPrice.trim() : null,
+        suggestedReturnDays: svcReturnDays.trim() ? svcReturnDays.trim() : null,
         bookable: svcBookable,
       });
       if (!res.ok) {
@@ -692,6 +699,11 @@ export function ServicesAndAvailabilityManager({
                             {svc.categoryName ? (
                               <Badge variant="secondary">
                                 {svc.categoryName}
+                              </Badge>
+                            ) : null}
+                            {svc.suggestedReturnDays !== null ? (
+                              <Badge variant="info">
+                                Retorno: {svc.suggestedReturnDays}d
                               </Badge>
                             ) : null}
                             {!svc.bookable ? (
@@ -1448,6 +1460,23 @@ export function ServicesAndAvailabilityManager({
               />
             </Field>
           </div>
+
+          <Field
+            label="Sugestão de retorno / manutenção (dias — opcional)"
+            htmlFor={svcReturnDaysId}
+            hint="Ex.: 15 para manutenção de unhas, 25 para depilação, 30 para retoque de raiz. Alimenta os alertas de retorno no painel."
+          >
+            <Input
+              id={svcReturnDaysId}
+              type="number"
+              min={1}
+              max={365}
+              inputMode="numeric"
+              placeholder="Ex.: 15"
+              value={svcReturnDays}
+              onChange={(e) => setSvcReturnDays(e.target.value)}
+            />
+          </Field>
 
           <Field label="Descrição (opcional)" htmlFor={svcDescId}>
             <textarea

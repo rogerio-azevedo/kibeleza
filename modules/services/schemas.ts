@@ -58,6 +58,22 @@ const optionalDurationSchema = z
     return num;
   });
 
+const optionalSuggestedReturnDaysSchema = z
+  .union([z.number(), z.string(), z.null()])
+  .optional()
+  .transform((val, ctx) => {
+    if (val === undefined || val === null || val === "") return null;
+    const num = Number(val);
+    if (!Number.isInteger(num) || num < 1 || num > 365) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "A sugestão de retorno deve estar entre 1 e 365 dias.",
+      });
+      return z.NEVER;
+    }
+    return num;
+  });
+
 export const createServiceCategorySchema = z.object({
   name: z
     .string()
@@ -88,6 +104,7 @@ export const createServiceSchema = z.object({
     .min(5, "A duração mínima de um serviço é de 5 minutos.")
     .max(600, "A duração máxima de um serviço é de 600 minutos."),
   priceCents: optionalPriceCentsSchema,
+  suggestedReturnDays: optionalSuggestedReturnDaysSchema,
   bookable: z.boolean().optional().default(true),
 });
 
@@ -131,6 +148,7 @@ export type ServiceCatalogItemDTO = {
   categoryName: string | null;
   durationMinutes: number;
   priceCents: number | null;
+  suggestedReturnDays: number | null;
   bookable: boolean;
   status: PersonStatus;
   version: number;

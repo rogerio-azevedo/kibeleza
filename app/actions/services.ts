@@ -60,6 +60,7 @@ export async function saveServiceAction(params: {
   description: string | null;
   durationMinutes: number;
   priceCents: string | number | null;
+  suggestedReturnDays?: string | number | null;
   bookable: boolean;
 }): Promise<{ ok: boolean; error?: string }> {
   try {
@@ -79,6 +80,7 @@ export async function saveServiceAction(params: {
           description: params.description,
           durationMinutes: params.durationMinutes,
           priceCents: params.priceCents,
+          suggestedReturnDays: params.suggestedReturnDays ?? null,
           bookable: params.bookable,
         },
         ipAddress: extractClientIp(hdrs),
@@ -95,6 +97,7 @@ export async function saveServiceAction(params: {
           description: params.description,
           durationMinutes: params.durationMinutes,
           priceCents: params.priceCents,
+          suggestedReturnDays: params.suggestedReturnDays ?? null,
           bookable: params.bookable,
         },
         ipAddress: extractClientIp(hdrs),
