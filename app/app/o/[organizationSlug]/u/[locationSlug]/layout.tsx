@@ -58,6 +58,9 @@ async function UnitShellGuard({
   const canSeePaymentConfig = scope.permissions.includes(
     "payments:config_view",
   );
+  const canSeeCommissions =
+    scope.permissions.includes("commissions:view_all") ||
+    scope.permissions.includes("commissions:view_own");
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -116,6 +119,19 @@ async function UnitShellGuard({
             label: "Meios de pagamento",
             group: "operacao" as const,
             icon: "payments" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
+    ...(canSeeCommissions
+      ? [
+          {
+            href: `${unitBase}/comissoes`,
+            label: scope.permissions.includes("commissions:view_all")
+              ? "Comissões"
+              : "Minhas comissões",
+            group: "operacao" as const,
+            icon: "commissions" as const,
             matchPrefix: true,
           },
         ]

@@ -9,6 +9,7 @@ import {
   KeyRound,
   Landmark,
   MapPin,
+  Percent,
   ReceiptText,
   Scissors,
   ShieldCheck,
@@ -85,6 +86,11 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "finance:view": "Consultar contas financeiras, a receber e a pagar",
   "finance:manage": "Gerenciar contas, despesas e liquidações manuais",
   "finance:transfer": "Registrar transferências entre contas",
+  "commissions:view_own": "Consultar a própria comissão e gorjetas (se autorizado)",
+  "commissions:view_all": "Consultar comissões e repasses de toda a equipe",
+  "commissions:rules_manage": "Configurar regras e política de comissionamento",
+  "commissions:payout_manage": "Registrar repasses e baixas manuais de comissão",
+  "commissions:adjust": "Registrar ajustes compensatórios de comissão",
   "profile:view_own": "Próprio perfil operacional",
 };
 
@@ -128,6 +134,9 @@ async function UnitHomeContent({
   const canSeePaymentConfig = scope.permissions.includes(
     "payments:config_view",
   );
+  const canSeeCommissions =
+    scope.permissions.includes("commissions:view_all") ||
+    scope.permissions.includes("commissions:view_own");
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -293,6 +302,39 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Configurar pagamentos</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeeCommissions ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <Percent className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">
+                  {scope.permissions.includes("commissions:view_all")
+                    ? "Comissões e repasses"
+                    : "Minhas comissões"}
+                </CardTitle>
+                <CardDescription>
+                  {scope.permissions.includes("commissions:view_all")
+                    ? "Apuração por serviço realizado, política de base/reconhecimento, gorjetas separadas e baixas manuais."
+                    : "Consulte exclusivamente suas comissões apuradas e gorjetas registradas nesta unidade."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/comissoes`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir comissões</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>

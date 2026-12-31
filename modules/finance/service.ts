@@ -37,6 +37,11 @@ import {
 } from "@/modules/authorization/service";
 import { uuidParamSchema, type CommandDetailDTO } from "@/modules/commands/schemas";
 import { getCommandDetail } from "@/modules/commands/service";
+import {
+  handleCommandClosedCommissionsTx,
+  handleCommandRefundedCommissionsTx,
+  handleReceivableSettledCommissionsTx,
+} from "@/modules/commissions/lifecycle";
 import { getFinanceLifecycleHooks } from "./hooks";
 import {
   closeCashSessionSchema,
@@ -1293,22 +1298,25 @@ export async function closeCommandCheckout(params: {
         },
       });
 
-      // Hook transacional para 04D/04E (comissões calculadas no mesmo commit atômico!)
+      // Apuração atômica de comissões e gorjetas no mesmo commit do fechamento (04D/04E)
+      const closedHookPayload = {
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        locationTimezone: scope.locationTimezone,
+        commandId: cmd.id,
+        actorUserId: params.actor.userId,
+        closedAt: now,
+        closedDateIso: todayIso,
+        allPaymentsImmediate: receivableCount === 0,
+        settledRatioNumerator: immediateAppliedTotal,
+        settledRatioDenominator: cmd.netTotalCents,
+      };
+      await handleCommandClosedCommissionsTx(closedHookPayload);
+
       const hooks = getFinanceLifecycleHooks();
       if (hooks.onCommandClosed) {
-        await hooks.onCommandClosed({
-          tx,
-          organizationId: scope.organizationId,
-          locationId: scope.locationId,
-          locationTimezone: scope.locationTimezone,
-          commandId: cmd.id,
-          actorUserId: params.actor.userId,
-          closedAt: now,
-          closedDateIso: todayIso,
-          allPaymentsImmediate: receivableCount === 0,
-          settledRatioNumerator: immediateAppliedTotal,
-          settledRatioDenominator: cmd.netTotalCents,
-        });
+        await hooks.onCommandClosed(closedHookPayload);
       }
 
       return { deduplicated: false };
@@ -1623,16 +1631,19 @@ export async function refundClosedCommand(params: {
       },
     });
 
+    const refundHookPayload = {
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: cmd.id,
+      actorUserId: params.actor.userId,
+      reason: parsed.data.reason,
+    };
+    await handleCommandRefundedCommissionsTx(refundHookPayload);
+
     const hooks = getFinanceLifecycleHooks();
     if (hooks.onCommandRefunded) {
-      await hooks.onCommandRefunded({
-        tx,
-        organizationId: scope.organizationId,
-        locationId: scope.locationId,
-        commandId: cmd.id,
-        actorUserId: params.actor.userId,
-        reason: parsed.data.reason,
-      });
+      await hooks.onCommandRefunded(refundHookPayload);
     }
   });
 
@@ -2016,16 +2027,19 @@ export async function settleReceivable(params: {
           ),
         );
 
+      const settledHookPayload = {
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: rec.commandId,
+        actorUserId: params.actor.userId,
+        allCommandReceivablesSettled: allSettled,
+      };
+      await handleReceivableSettledCommissionsTx(settledHookPayload);
+
       const hooks = getFinanceLifecycleHooks();
       if (hooks.onReceivableSettled) {
-        await hooks.onReceivableSettled({
-          tx,
-          organizationId: scope.organizationId,
-          locationId: scope.locationId,
-          commandId: rec.commandId,
-          actorUserId: params.actor.userId,
-          allCommandReceivablesSettled: allSettled,
-        });
+        await hooks.onReceivableSettled(settledHookPayload);
       }
     }
 

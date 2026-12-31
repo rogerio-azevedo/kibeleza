@@ -25,6 +25,7 @@ import {
   setServiceStatusAction,
   upsertProfessionalServiceAction,
 } from "@/app/actions/services";
+import { ServiceDefaultCommissionsTab } from "@/components/commissions/service-default-commissions-tab";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -55,6 +56,10 @@ import {
   type ProfessionalScheduleOverviewDTO,
   type WeekdayIntervalDTO,
 } from "@/modules/availability/schemas";
+import type {
+  CommissionRuleDTO,
+  CommissionSettingsDTO,
+} from "@/modules/commissions/schemas";
 import type {
   LocationServicesCatalogDTO,
   ServiceCatalogItemDTO,
@@ -103,6 +108,10 @@ export function ServicesAndAvailabilityManager({
   locationTimezone,
   todayIso,
   canManage,
+  canViewCommissions = false,
+  canManageCommissionRules = false,
+  commissionSettings = null,
+  commissionRules = [],
   catalog,
   professionals,
   locationOperatingHours,
@@ -114,6 +123,10 @@ export function ServicesAndAvailabilityManager({
   locationTimezone: string;
   todayIso: string;
   canManage: boolean;
+  canViewCommissions?: boolean;
+  canManageCommissionRules?: boolean;
+  commissionSettings?: CommissionSettingsDTO | null;
+  commissionRules?: CommissionRuleDTO[];
   catalog: LocationServicesCatalogDTO;
   professionals: EligibleProfessionalDTO[];
   locationOperatingHours: WeekdayIntervalDTO[];
@@ -137,7 +150,7 @@ export function ServicesAndAvailabilityManager({
   const excReasonId = useId();
 
   const [activeTab, setActiveTab] = useState<
-    "catalog" | "schedules" | "preview"
+    "catalog" | "schedules" | "preview" | "commissions"
   >("catalog");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
@@ -547,10 +560,13 @@ export function ServicesAndAvailabilityManager({
       <div className="flex flex-wrap gap-2 border-b border-border pb-3">
         {(
           [
-            { id: "catalog", label: `Catálogo (${catalog.services.length})` },
-            { id: "schedules", label: "Horários e exceções" },
-            { id: "preview", label: "Prévia de disponibilidade" },
-          ] as const
+            { id: "catalog" as const, label: `Catálogo (${catalog.services.length})` },
+            { id: "schedules" as const, label: "Horários e exceções" },
+            { id: "preview" as const, label: "Prévia de disponibilidade" },
+            ...(canViewCommissions && commissionSettings
+              ? [{ id: "commissions" as const, label: "Comissão (restrito)" }]
+              : []),
+          ]
         ).map((tab) => (
           <button
             key={tab.id}
@@ -1339,6 +1355,22 @@ export function ServicesAndAvailabilityManager({
             ) : null}
           </CardContent>
         </Card>
+      ) : null}
+
+      {/* ABA 4 (RESTRITA): COMISSÃO PADRÃO POR SERVIÇO */}
+      {activeTab === "commissions" &&
+      canViewCommissions &&
+      commissionSettings ? (
+        <ServiceDefaultCommissionsTab
+          organizationSlug={organizationSlug}
+          locationSlug={locationSlug}
+          locationName={locationName}
+          todayIso={todayIso}
+          canManageRules={canManageCommissionRules}
+          settings={commissionSettings}
+          rules={commissionRules}
+          services={catalog.services}
+        />
       ) : null}
 
       {/* Sheet Criar / Editar Serviço */}

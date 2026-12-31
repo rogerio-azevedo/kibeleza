@@ -47,6 +47,11 @@ export const PERMISSION_CODES = [
   "finance:view",
   "finance:manage",
   "finance:transfer",
+  "commissions:view_own",
+  "commissions:view_all",
+  "commissions:rules_manage",
+  "commissions:payout_manage",
+  "commissions:adjust",
   "profile:view_own",
 ] as const;
 
@@ -116,6 +121,11 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "finance:view",
     "finance:manage",
     "finance:transfer",
+    "commissions:view_own",
+    "commissions:view_all",
+    "commissions:rules_manage",
+    "commissions:payout_manage",
+    "commissions:adjust",
     "profile:view_own",
   ],
   gestor: [
@@ -152,6 +162,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "finance:view",
     "finance:manage",
     "finance:transfer",
+    "commissions:view_all",
+    "commissions:rules_manage",
+    "commissions:payout_manage",
+    "commissions:adjust",
     "profile:view_own",
   ],
   recepcionista: [
@@ -226,6 +240,11 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "finance:view",
     "finance:manage",
     "finance:transfer",
+    "commissions:view_own",
+    "commissions:view_all",
+    "commissions:rules_manage",
+    "commissions:payout_manage",
+    "commissions:adjust",
     "profile:view_own",
   ]);
 
@@ -568,6 +587,44 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Registrar transferências entre contas",
           description:
             "Permite transferir saldo entre contas com lançamentos espelhados (sem duplicar receita).",
+        },
+      ],
+    },
+    {
+      id: "comissoes",
+      label: "Comissões e repasses",
+      description:
+        "Regras de comissão, visão individual ou gerencial, ajustes compensatórios e baixa manual de repasses.",
+      permissions: [
+        {
+          code: "commissions:view_own",
+          label: "Visualizar própria comissão e gorjetas",
+          description:
+            "Permite ao profissional consultar exclusivamente os próprios lançamentos de comissão e gorjetas.",
+        },
+        {
+          code: "commissions:view_all",
+          label: "Visualizar comissões de toda a equipe",
+          description:
+            "Permite consultar relatórios consolidados, regras ativas e repasses da unidade.",
+        },
+        {
+          code: "commissions:rules_manage",
+          label: "Configurar regras e política de comissão",
+          description:
+            "Permite definir comissão padrão, exceções, base de cálculo e política de reconhecimento.",
+        },
+        {
+          code: "commissions:payout_manage",
+          label: "Registrar repasses e baixas manuais",
+          description:
+            "Permite aprovar e dar baixa manual em comissões devidas e gorjetas (sem transferências externas).",
+        },
+        {
+          code: "commissions:adjust",
+          label: "Registrar ajustes compensatórios de comissão",
+          description:
+            "Permite lançar ajustes compensatórios com motivo obrigatório preservando o snapshot original.",
         },
       ],
     },

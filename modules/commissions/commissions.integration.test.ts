@@ -1,0 +1,1199 @@
+import crypto from "node:crypto";
+import { hashPassword } from "better-auth/crypto";
+import { eq } from "drizzle-orm";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { POST as createAccessProfileRoute } from "@/app/api/organizations/[organizationSlug]/access-profiles/route";
+import { POST as closeCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/checkout/route";
+import { POST as addCommandItemRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/items/route";
+import { POST as addCommandPaymentRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/payments/route";
+import { POST as refundCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/refund/route";
+import {
+  GET as getCommandRoute,
+  PATCH as patchCommandRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/route";
+import { POST as createCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/route";
+import { POST as adjustEntryRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/entries/[entryId]/adjust/route";
+import { POST as createPayoutRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/payouts/route";
+import { GET as getReportRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/report/route";
+import {
+  GET as listRulesRoute,
+  POST as createRuleRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/rules/route";
+import { PATCH as updateRuleRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/rules/[ruleId]/route";
+import { PATCH as updateSettingsRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/settings/route";
+import { POST as createCustomerRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/customers/route";
+import { POST as createAccountRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/accounts/route";
+import { POST as openCashSessionRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/cash-sessions/route";
+import { GET as getFinanceDashboardRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/dashboard/route";
+import { POST as settleReceivableRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/receivables/[receivableId]/settle/route";
+import { POST as assignAccessProfileRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/memberships/[membershipId]/profiles/route";
+import { POST as createPaymentRuleRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/payment-methods/[methodId]/rules/route";
+import { POST as createPaymentMethodRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/payment-methods/route";
+import { POST as createProductRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/products/route";
+import { POST as upsertProfServiceRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/professional-links/route";
+import {
+  GET as listServicesRoute,
+  POST as createServiceRoute,
+} from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/route";
+import { POST as createTeamMemberRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/team/route";
+import { closeDb, getDb } from "@/db";
+import {
+  account as accountTable,
+  locations,
+  memberships,
+  organizations,
+  paymentMethods,
+  persons,
+  roleAssignments,
+  user as userTable,
+} from "@/db/schema";
+import { signInWithEmailPassword } from "@/modules/auth/service";
+import {
+  extractCookieHeaderFromSetCookie,
+  resetAndMigrateTestDatabase,
+  truncateOperationalTables,
+} from "@/tests/helpers/test-db";
+
+const PASSWORD = "DemoPassword#2026";
+
+async function makeUser(email: string, name: string) {
+  const db = getDb();
+  const id = crypto.randomUUID();
+  const passwordHash = await hashPassword(PASSWORD);
+  const now = new Date();
+  await db.insert(userTable).values({
+    id,
+    name,
+    email,
+    emailVerified: true,
+    accountStatus: "active",
+    createdAt: now,
+    updatedAt: now,
+  });
+  await db.insert(accountTable).values({
+    id: crypto.randomUUID(),
+    accountId: id,
+    providerId: "credential",
+    userId: id,
+    password: passwordHash,
+    createdAt: now,
+    updatedAt: now,
+  });
+  const signed = await signInWithEmailPassword(
+    { email, password: PASSWORD },
+    new Headers({ "x-forwarded-for": "127.0.0.1" }),
+  );
+  return {
+    id,
+    email,
+    cookie: extractCookieHeaderFromSetCookie(signed.responseHeaders),
+  };
+}
+
+async function seedSalonFixture(slugPrefix: string) {
+  const db = getDb();
+  const owner = await makeUser(
+    `owner-${slugPrefix}@salon.test`,
+    `Proprietária ${slugPrefix}`,
+  );
+  const reception = await makeUser(
+    `recep-${slugPrefix}@salon.test`,
+    `Recepção ${slugPrefix}`,
+  );
+  const profAUser = await makeUser(
+    `profa-${slugPrefix}@salon.test`,
+    `Profissional A ${slugPrefix}`,
+  );
+  const profBUser = await makeUser(
+    `profb-${slugPrefix}@salon.test`,
+    `Profissional B ${slugPrefix}`,
+  );
+
+  const [org] = await db
+    .insert(organizations)
+    .values({
+      slug: `org-${slugPrefix}`,
+      name: `Salão ${slugPrefix}`,
+      status: "active",
+    })
+    .returning();
+  const [loc1] = await db
+    .insert(locations)
+    .values({
+      organizationId: org!.id,
+      slug: "matriz",
+      name: "Unidade Matriz",
+      timezone: "America/Cuiaba",
+      status: "active",
+    })
+    .returning();
+
+  const grant = async (
+    userId: string,
+    locationId: string | null,
+    roleCode: "proprietario" | "gestor" | "recepcionista" | "profissional",
+  ) => {
+    const [m] = await db
+      .insert(memberships)
+      .values({
+        userId,
+        organizationId: org!.id,
+        locationId,
+        scopeType: locationId ? "location" : "organization",
+        status: "active",
+      })
+      .returning();
+    await db.insert(roleAssignments).values({
+      organizationId: org!.id,
+      locationId,
+      membershipId: m!.id,
+      roleCode,
+      status: "active",
+      grantedByUserId: owner.id,
+    });
+    return m!.id;
+  };
+
+  await grant(owner.id, null, "proprietario");
+  await grant(owner.id, loc1!.id, "proprietario");
+  await grant(reception.id, loc1!.id, "recepcionista");
+  const mProfAId = await grant(profAUser.id, loc1!.id, "profissional");
+  await grant(profBUser.id, loc1!.id, "profissional");
+
+  const ownerCookie = owner.cookie;
+  const recepCookie = reception.cookie;
+  const profACookie = profAUser.cookie;
+  const profBCookie = profBUser.cookie;
+
+  const unitParams = { organizationSlug: org!.slug, locationSlug: loc1!.slug };
+  const baseUrl = `http://localhost:3000/api/organizations/${org!.slug}/locations/${loc1!.slug}`;
+
+  // Cria 2 profissionais vinculados aos usuários profA e profB
+  const profARes = await createTeamMemberRoute(
+    new Request(`${baseUrl}/team`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        fullName: "Ana Silva Demo",
+        phone: "(65) 99100-0001",
+        jobTitle: "Cabeleireira",
+        locationIds: [loc1!.id],
+        isProfessional: true,
+        displayName: "Ana",
+        specialty: "Corte",
+        colorToken: "terracotta",
+        acceptsBookings: true,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const profAData = (await profARes.json()) as {
+    personId: string;
+    professional: { id: string };
+  };
+  await db
+    .update(persons)
+    .set({ userId: profAUser.id })
+    .where(eq(persons.id, profAData.personId));
+
+  const profBRes = await createTeamMemberRoute(
+    new Request(`${baseUrl}/team`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        fullName: "Bia Souza Demo",
+        phone: "(65) 99100-0002",
+        jobTitle: "Manicure",
+        locationIds: [loc1!.id],
+        isProfessional: true,
+        displayName: "Bia",
+        specialty: "Unhas",
+        colorToken: "sage",
+        acceptsBookings: true,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const profBData = (await profBRes.json()) as {
+    personId: string;
+    professional: { id: string };
+  };
+  await db
+    .update(persons)
+    .set({ userId: profBUser.id })
+    .where(eq(persons.id, profBData.personId));
+
+  // Cria serviços: Corte (R$ 100), Escova (R$ 80), Avaliação (R$ 50 -> zero explícito), Sem Regra (R$ 60)
+  const createSvc = async (name: string, priceCents: number) => {
+    const r = await createServiceRoute(
+      new Request(`${baseUrl}/services`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: ownerCookie },
+        body: JSON.stringify({
+          name,
+          durationMinutes: 45,
+          priceCents,
+          bookable: true,
+        }),
+      }),
+      { params: Promise.resolve(unitParams) },
+    );
+    const body = (await r.json()) as { id: string };
+    for (const pid of [profAData.professional.id, profBData.professional.id]) {
+      await upsertProfServiceRoute(
+        new Request(`${baseUrl}/services/professional-links`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: ownerCookie },
+          body: JSON.stringify({
+            serviceId: body.id,
+            professionalProfileId: pid,
+            enabled: true,
+          }),
+        }),
+        { params: Promise.resolve(unitParams) },
+      );
+    }
+    return body.id;
+  };
+
+  const svcCorteId = await createSvc("Corte Feminino", 10000);
+  const svcEscovaId = await createSvc("Escova Modelada", 8000);
+  const svcZeroId = await createSvc("Avaliação Capilar", 5000);
+  const svcUnconfId = await createSvc("Serviço Sem Regra", 6000);
+
+  // Produto fictício
+  const prodRes = await createProductRoute(
+    new Request(`${baseUrl}/products`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        name: "Leave-in Teste",
+        priceCents: 4000,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const prodId = ((await prodRes.json()) as { product: { id: string } }).product.id;
+
+  // Cliente fictício
+  const custRes = await createCustomerRoute(
+    new Request(`${baseUrl}/customers`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: recepCookie },
+      body: JSON.stringify({
+        fullName: "Cliente Demo Teste",
+        phone: "(65) 99200-0001",
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const customerId = ((await custRes.json()) as { customer: { id: string } }).customer.id;
+
+  // Contas financeiras da unidade
+  await createAccountRoute(
+    new Request(`${baseUrl}/finance/accounts`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        name: "Caixa Físico",
+        accountType: "cash_register",
+        isDefaultCash: true,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const bankAccId = (
+    (await (
+      await createAccountRoute(
+        new Request(`${baseUrl}/finance/accounts`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: ownerCookie },
+          body: JSON.stringify({
+            name: "Conta PIX Banco",
+            accountType: "bank_account",
+          }),
+        }),
+        { params: Promise.resolve(unitParams) },
+      )
+    ).json()) as { account: { id: string } }
+  ).account.id;
+  const acqAccId = (
+    (await (
+      await createAccountRoute(
+        new Request(`${baseUrl}/finance/accounts`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: ownerCookie },
+          body: JSON.stringify({
+            name: "Carteira Adquirente",
+            accountType: "acquirer_wallet",
+          }),
+        }),
+        { params: Promise.resolve(unitParams) },
+      )
+    ).json()) as { account: { id: string } }
+  ).account.id;
+
+  // Meios de pagamento: PIX (imediato) + Crédito 2x (30d)
+  const pixRes = await createPaymentMethodRoute(
+    new Request(`${baseUrl}/payment-methods`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        methodType: "pix",
+        name: "PIX",
+        destinationLabel: "Conta PIX Banco",
+        defaultSettlementDays: 0,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const pixId = ((await pixRes.json()) as { method: { id: string } }).method.id;
+  await db
+    .update(paymentMethods)
+    .set({ destinationAccountId: bankAccId })
+    .where(eq(paymentMethods.id, pixId));
+
+  const creditRes = await createPaymentMethodRoute(
+    new Request(`${baseUrl}/payment-methods`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        methodType: "credit_card",
+        name: "Cartão Crédito",
+        destinationLabel: "Carteira Adquirente",
+        allowedBrands: ["Visa"],
+        maxInstallments: 6,
+        defaultFeeBps: 400,
+        defaultSettlementDays: 30,
+      }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+  const creditId = ((await creditRes.json()) as { method: { id: string } }).method.id;
+  await db
+    .update(paymentMethods)
+    .set({ destinationAccountId: acqAccId })
+    .where(eq(paymentMethods.id, creditId));
+
+  await createPaymentRuleRoute(
+    new Request(`${baseUrl}/payment-methods/${creditId}/rules`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: ownerCookie },
+      body: JSON.stringify({
+        cardBrand: "Visa",
+        minInstallments: 1,
+        maxInstallments: 6,
+        feeBps: 400,
+        settlementDays: 30,
+      }),
+    }),
+    { params: Promise.resolve({ ...unitParams, methodId: creditId }) },
+  );
+
+  // Abre turno de caixa
+  await openCashSessionRoute(
+    new Request(`${baseUrl}/finance/cash-sessions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", cookie: recepCookie },
+      body: JSON.stringify({ openingFloatCents: 20000 }),
+    }),
+    { params: Promise.resolve(unitParams) },
+  );
+
+  return {
+    org: org!,
+    loc1: loc1!,
+    unitParams,
+    baseUrl,
+    ownerCookie,
+    recepCookie,
+    profACookie,
+    profBCookie,
+    mProfAId,
+    profAId: profAData.professional.id,
+    profBId: profBData.professional.id,
+    svcCorteId,
+    svcEscovaId,
+    svcZeroId,
+    svcUnconfId,
+    prodId,
+    customerId,
+    pixId,
+    creditId,
+  };
+}
+
+describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, estorno e RBAC", () => {
+  beforeAll(async () => {
+    await resetAndMigrateTestDatabase();
+  });
+
+  afterAll(async () => {
+    await closeDb();
+  });
+
+  beforeEach(async () => {
+    await truncateOperationalTables();
+  });
+
+  it("gate 04D: R$ 100 - R$ 10 a 40% = R$ 36 líquido / R$ 40 bruto, fixo/zero/não configurado, desconto global, gorjeta separada, snapshot imutável e estorno", async () => {
+    const f = await seedSalonFixture("04d-a");
+
+    // 1) Regras padrão: Corte = 40%, Escova = R$ 25 fixo, Avaliação = zero explícito (none), Serviço Sem Regra = sem regra
+    const rCorteRes = await createRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          scopeType: "service_default",
+          serviceId: f.svcCorteId,
+          ruleKind: "percentage",
+          rateBps: 4000,
+          effectiveFrom: "2026-01-01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(rCorteRes.status).toBe(201);
+    const rCorte = ((await rCorteRes.json()) as { rule: { id: string; version: number } }).rule;
+
+    // Vigência sobreposta no mesmo escopo deve retornar 409 CONFLICT
+    const overlapRes = await createRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          scopeType: "service_default",
+          serviceId: f.svcCorteId,
+          ruleKind: "percentage",
+          rateBps: 4500,
+          effectiveFrom: "2026-06-01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(overlapRes.status).toBe(409);
+
+    await createRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          scopeType: "service_default",
+          serviceId: f.svcEscovaId,
+          ruleKind: "fixed",
+          fixedCents: 2500,
+          effectiveFrom: "2026-01-01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+
+    await createRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          scopeType: "service_default",
+          serviceId: f.svcZeroId,
+          ruleKind: "none",
+          effectiveFrom: "2026-01-01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+
+    // 2) Comanda 1 (base líquida padrão): Corte R$ 100 com desconto R$ 10 -> 40% = R$ 36,00 + Gorjeta R$ 15,00 (separada!)
+    let cmd1 = (
+      await (
+        await createCommandRoute(
+          new Request(`${f.baseUrl}/commands`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              customerProfileId: f.customerId,
+            }),
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).command;
+    const cmd1Params = { params: Promise.resolve({ ...f.unitParams, commandId: cmd1.id }) };
+
+    cmd1 = (
+      await (
+        await addCommandItemRoute(
+          new Request(`${f.baseUrl}/commands/${cmd1.id}/items`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedVersion: cmd1.version,
+              itemType: "service",
+              serviceId: f.svcCorteId,
+              professionalProfileId: f.profAId,
+              quantity: 1,
+              unitPriceCents: 10000,
+              discountCents: 1000,
+              discountReason: "Desconto fidelidade",
+              servicePerformed: true,
+            }),
+          }),
+          cmd1Params,
+        )
+      ).json()
+    ).command;
+
+    cmd1 = (
+      await (
+        await addCommandItemRoute(
+          new Request(`${f.baseUrl}/commands/${cmd1.id}/items`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedVersion: cmd1.version,
+              itemType: "tip",
+              professionalProfileId: f.profAId,
+              description: "Gorjeta Ana",
+              unitPriceCents: 1500,
+            }),
+          }),
+          cmd1Params,
+        )
+      ).json()
+    ).command;
+
+    // Total comanda 1 = 9000 + 1500 = 10500
+    const pay1Ver = (
+      await (
+        await addCommandPaymentRoute(
+          new Request(`${f.baseUrl}/commands/${cmd1.id}/payments`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedCommandVersion: cmd1.version,
+              paymentMethodId: f.pixId,
+              appliedAmountCents: 10500,
+            }),
+          }),
+          cmd1Params,
+        )
+      ).json()
+    ).commandVersion;
+
+    const cmd1Get = await getCommandRoute(
+      new Request(`${f.baseUrl}/commands/${cmd1.id}`, {
+        headers: { cookie: f.recepCookie },
+      }),
+      cmd1Params,
+    );
+    const cmd1Json = await cmd1Get.json();
+    // Garantia explícita: recepção NÃO vê nenhuma chave de comissão na resposta de comanda ou serviços
+    expect(JSON.stringify(cmd1Json)).not.toMatch(/commission|rateBps|ruleScope/i);
+
+    const svcRecepGet = await listServicesRoute(
+      new Request(`${f.baseUrl}/services`, {
+        headers: { cookie: f.recepCookie },
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(JSON.stringify(await svcRecepGet.json())).not.toMatch(
+      /commission|rateBps|ruleScope/i,
+    );
+
+    const close1Res = await closeCommandRoute(
+      new Request(`${f.baseUrl}/commands/${cmd1.id}/checkout`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.recepCookie },
+        body: JSON.stringify({
+          expectedCommandVersion: pay1Ver,
+          checkoutIdempotencyKey: "chk-04d-1",
+        }),
+      }),
+      cmd1Params,
+    );
+    expect(close1Res.status).toBe(200);
+
+    // Verifica comissão da Comanda 1 = R$ 36,00 e Gorjeta separada = R$ 15,00
+    const rep1Res = await getReportRoute(
+      new Request(`${f.baseUrl}/commissions/report`, {
+        headers: { cookie: f.ownerCookie },
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(rep1Res.status).toBe(200);
+    const rep1 = (await rep1Res.json()).report;
+    expect(rep1.entries).toHaveLength(1);
+    expect(rep1.entries[0].calculationBaseCents).toBe(9000);
+    expect(rep1.entries[0].commissionCents).toBe(3600);
+    expect(rep1.entries[0].status).toBe("due");
+    expect(rep1.tips).toHaveLength(1);
+    expect(rep1.tips[0].amountCents).toBe(1500);
+
+    // 3) Altera política para base BRUTA (e altera regra futura para validar imutabilidade do snapshot da Comanda 1)
+    await updateRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules/${rCorte.id}`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          expectedVersion: rCorte.version,
+          rateBps: 4000,
+        }),
+      }),
+      { params: Promise.resolve({ ...f.unitParams, ruleId: rCorte.id }) },
+    );
+    await updateSettingsRoute(
+      new Request(`${f.baseUrl}/commissions/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          calculationBase: "gross_service",
+          recognitionPolicy: "on_close",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+
+    // Comanda 2 (base bruta): Corte R$ 100 - R$ 10 (40% sobre bruto = R$ 40,00) + Escova fixo (R$ 25) + Avaliação zero explícito (0) + Sem regra (unconfigured) + Produto (fora de comissão) + Desconto global R$ 10
+    let cmd2 = (
+      await (
+        await createCommandRoute(
+          new Request(`${f.baseUrl}/commands`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              customerProfileId: f.customerId,
+            }),
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).command;
+    const cmd2Params = { params: Promise.resolve({ ...f.unitParams, commandId: cmd2.id }) };
+
+    const addItem2 = async (body: Record<string, unknown>) => {
+      const res = await addCommandItemRoute(
+        new Request(`${f.baseUrl}/commands/${cmd2.id}/items`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: f.recepCookie },
+          body: JSON.stringify({ expectedVersion: cmd2.version, ...body }),
+        }),
+        cmd2Params,
+      );
+      expect(res.status).toBe(201);
+      cmd2 = (await res.json()).command;
+    };
+
+    await addItem2({
+      itemType: "service",
+      serviceId: f.svcCorteId,
+      professionalProfileId: f.profAId,
+      quantity: 1,
+      unitPriceCents: 10000,
+      discountCents: 1000,
+      discountReason: "Desconto teste bruto",
+      servicePerformed: true,
+    });
+    await addItem2({
+      itemType: "service",
+      serviceId: f.svcEscovaId,
+      professionalProfileId: f.profBId,
+      quantity: 1,
+      unitPriceCents: 8000,
+      servicePerformed: true,
+    });
+    await addItem2({
+      itemType: "service",
+      serviceId: f.svcZeroId,
+      professionalProfileId: f.profBId,
+      quantity: 1,
+      unitPriceCents: 5000,
+      servicePerformed: true,
+    });
+    await addItem2({
+      itemType: "service",
+      serviceId: f.svcUnconfId,
+      professionalProfileId: f.profBId,
+      quantity: 1,
+      unitPriceCents: 6000,
+      servicePerformed: true,
+    });
+    await addItem2({
+      itemType: "product",
+      productId: f.prodId,
+      quantity: 1,
+      unitPriceCents: 4000,
+    });
+
+    // Desconto global de R$ 10,00 -> líquido = (90+80+50+60+40) - 10 = 31000
+    cmd2 = (
+      await (
+        await patchCommandRoute(
+          new Request(`${f.baseUrl}/commands/${cmd2.id}`, {
+            method: "PATCH",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedVersion: cmd2.version,
+              globalDiscountCents: 1000,
+              reason: "Cortesia pacote",
+            }),
+          }),
+          cmd2Params,
+        )
+      ).json()
+    ).command;
+
+    const pay2Ver = (
+      await (
+        await addCommandPaymentRoute(
+          new Request(`${f.baseUrl}/commands/${cmd2.id}/payments`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedCommandVersion: cmd2.version,
+              paymentMethodId: f.pixId,
+              appliedAmountCents: 31000,
+            }),
+          }),
+          cmd2Params,
+        )
+      ).json()
+    ).commandVersion;
+
+    const close2Res = await closeCommandRoute(
+      new Request(`${f.baseUrl}/commands/${cmd2.id}/checkout`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.recepCookie },
+        body: JSON.stringify({
+          expectedCommandVersion: pay2Ver,
+          checkoutIdempotencyKey: "chk-04d-2",
+        }),
+      }),
+      cmd2Params,
+    );
+    expect(close2Res.status).toBe(200);
+
+    const rep2 = (
+      await (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).report;
+
+    // Comanda 1 snapshot permanece exatamente R$ 36,00!
+    const cmd1Entry = rep2.entries.find(
+      (e: { commandId: string }) => e.commandId === cmd1.id,
+    );
+    expect(cmd1Entry.commissionCents).toBe(3600);
+
+    // Comanda 2 tem 4 serviços (produto fora!): Corte bruto = R$ 40,00; Escova fixo = R$ 25,00; Avaliação = R$ 0 (configurado!); Sem Regra = R$ 0 (unconfigured = true!)
+    const cmd2Entries = rep2.entries.filter(
+      (e: { commandId: string }) => e.commandId === cmd2.id,
+    );
+    expect(cmd2Entries).toHaveLength(4);
+    expect(
+      cmd2Entries.find((e: { serviceId: string }) => e.serviceId === f.svcCorteId)
+        .commissionCents,
+    ).toBe(4000);
+    expect(
+      cmd2Entries.find((e: { serviceId: string }) => e.serviceId === f.svcEscovaId)
+        .commissionCents,
+    ).toBe(2500);
+    const zeroRow = cmd2Entries.find(
+      (e: { serviceId: string }) => e.serviceId === f.svcZeroId,
+    );
+    expect(zeroRow.commissionCents).toBe(0);
+    expect(zeroRow.unconfigured).toBe(false);
+    const unconfRow = cmd2Entries.find(
+      (e: { serviceId: string }) => e.serviceId === f.svcUnconfId,
+    );
+    expect(unconfRow.commissionCents).toBe(0);
+    expect(unconfRow.unconfigured).toBe(true);
+
+    // 4) Ajuste compensatório + repasse manual + estorno compensatório da Comanda 2
+    const adjRes = await adjustEntryRoute(
+      new Request(`${f.baseUrl}/commissions/entries/${cmd1Entry.id}/adjust`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          deltaCents: 400,
+          reason: "Acréscimo combinado com gestão",
+        }),
+      }),
+      { params: Promise.resolve({ ...f.unitParams, entryId: cmd1Entry.id }) },
+    );
+    expect(adjRes.status).toBe(201);
+    const adjEntry = (await adjRes.json()).entry;
+
+    // Repasse manual para Prof A (Comanda 1 R$ 36 + Ajuste R$ 4 + Gorjeta R$ 15 = R$ 55)
+    const payoutRes = await createPayoutRoute(
+      new Request(`${f.baseUrl}/commissions/payouts`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          professionalProfileId: f.profAId,
+          entryIds: [cmd1Entry.id, adjEntry.id],
+          tipIds: [rep1.tips[0].id],
+          paymentReference: "Recibo interno #01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(payoutRes.status).toBe(201);
+    expect((await payoutRes.json()).payout.totalPayoutCents).toBe(5500);
+
+    // Estorno da Comanda 2 gera lançamentos compensatórios negativos preservando originais!
+    const cmd2AfterClose = await (
+      await getCommandRoute(
+        new Request(`${f.baseUrl}/commands/${cmd2.id}`, {
+          headers: { cookie: f.ownerCookie },
+        }),
+        cmd2Params,
+      )
+    ).json();
+    const refundRes = await refundCommandRoute(
+      new Request(`${f.baseUrl}/commands/${cmd2.id}/refund`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          expectedCommandVersion: cmd2AfterClose.command.version,
+          reason: "Estorno integral QA 04D",
+        }),
+      }),
+      cmd2Params,
+    );
+    expect(refundRes.status).toBe(200);
+
+    const repAfterRefund = (
+      await (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).report;
+
+    const cmd2AllEntries = repAfterRefund.entries.filter(
+      (e: { commandId: string }) => e.commandId === cmd2.id,
+    );
+    const cmd2NetSum = cmd2AllEntries.reduce(
+      (acc: number, e: { commissionCents: number }) => acc + e.commissionCents,
+      0,
+    );
+    expect(cmd2NetSum).toBe(0);
+    expect(
+      cmd2AllEntries.some(
+        (e: { entryKind: string }) => e.entryKind === "reversal",
+      ),
+    ).toBe(true);
+  });
+
+  it("valida política on_settlement (prevista -> devida ao quitar parcelas), RBAC estrito (recepção bloqueada, profissional própria só se autorizado) e isolamento multi-tenant", async () => {
+    const f = await seedSalonFixture("04d-b");
+    const other = await seedSalonFixture("04d-other");
+
+    // Política on_settlement + base líquida + Corte 40%
+    await updateSettingsRoute(
+      new Request(`${f.baseUrl}/commissions/settings`, {
+        method: "PATCH",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          calculationBase: "net_service",
+          recognitionPolicy: "on_settlement",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    await createRuleRoute(
+      new Request(`${f.baseUrl}/commissions/rules`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          scopeType: "service_default",
+          serviceId: f.svcCorteId,
+          ruleKind: "percentage",
+          rateBps: 4000,
+          effectiveFrom: "2026-01-01",
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+
+    // Comanda com 2 profissionais (Corte R$ 100 Prof A + Corte R$ 100 Prof B = R$ 200), pagamento dividido: R$ 100 PIX + R$ 100 Crédito Visa 2x
+    let cmd = (
+      await (
+        await createCommandRoute(
+          new Request(`${f.baseUrl}/commands`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              customerProfileId: f.customerId,
+            }),
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).command;
+    const cmdParams = { params: Promise.resolve({ ...f.unitParams, commandId: cmd.id }) };
+
+    for (const profId of [f.profAId, f.profBId]) {
+      cmd = (
+        await (
+          await addCommandItemRoute(
+            new Request(`${f.baseUrl}/commands/${cmd.id}/items`, {
+              method: "POST",
+              headers: { "content-type": "application/json", cookie: f.recepCookie },
+              body: JSON.stringify({
+                expectedVersion: cmd.version,
+                itemType: "service",
+                serviceId: f.svcCorteId,
+                professionalProfileId: profId,
+                quantity: 1,
+                unitPriceCents: 10000,
+                servicePerformed: true,
+              }),
+            }),
+            cmdParams,
+          )
+        ).json()
+      ).command;
+    }
+
+    let ver = (
+      await (
+        await addCommandPaymentRoute(
+          new Request(`${f.baseUrl}/commands/${cmd.id}/payments`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedCommandVersion: cmd.version,
+              paymentMethodId: f.pixId,
+              appliedAmountCents: 10000,
+            }),
+          }),
+          cmdParams,
+        )
+      ).json()
+    ).commandVersion;
+
+    ver = (
+      await (
+        await addCommandPaymentRoute(
+          new Request(`${f.baseUrl}/commands/${cmd.id}/payments`, {
+            method: "POST",
+            headers: { "content-type": "application/json", cookie: f.recepCookie },
+            body: JSON.stringify({
+              expectedCommandVersion: ver,
+              paymentMethodId: f.creditId,
+              appliedAmountCents: 10000,
+              cardBrand: "Visa",
+              installmentsCount: 2,
+            }),
+          }),
+          cmdParams,
+        )
+      ).json()
+    ).commandVersion;
+
+    const closeRes = await closeCommandRoute(
+      new Request(`${f.baseUrl}/commands/${cmd.id}/checkout`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.recepCookie },
+        body: JSON.stringify({
+          expectedCommandVersion: ver,
+          checkoutIdempotencyKey: "chk-04d-settle",
+        }),
+      }),
+      cmdParams,
+    );
+    expect(closeRes.status).toBe(200);
+
+    // Sob on_settlement com 50% já recebido (R$ 100 PIX de R$ 200), cada comissão de R$ 40 fica status='forecast' (due=2000, forecast=2000)
+    const repForecast = (
+      await (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).report;
+    expect(repForecast.entries).toHaveLength(2);
+    for (const e of repForecast.entries) {
+      expect(e.status).toBe("forecast");
+      expect(e.commissionCents).toBe(4000);
+      expect(e.dueCents).toBe(2000);
+      expect(e.forecastCents).toBe(2000);
+    }
+
+    // Não permite liquidar repasse de comissão apenas prevista!
+    const badPayout = await createPayoutRoute(
+      new Request(`${f.baseUrl}/commissions/payouts`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({
+          professionalProfileId: f.profAId,
+          entryIds: [repForecast.entries[0].id],
+          tipIds: [],
+        }),
+      }),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(badPayout.status).toBe(400);
+
+    // Liquida os 2 recebíveis de cartão -> comissões promovem automaticamente para status='due' (due=4000, forecast=0)!
+    const finDash = (
+      await (
+        await getFinanceDashboardRoute(
+          new Request(`${f.baseUrl}/finance/dashboard`, {
+            headers: { cookie: f.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).dashboard;
+
+    const bankAcc = finDash.accounts.find(
+      (a: { accountType: string }) => a.accountType === "bank_account",
+    );
+    for (const rec of finDash.receivables) {
+      const sRes = await settleReceivableRoute(
+        new Request(`${f.baseUrl}/finance/receivables/${rec.id}/settle`, {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: f.ownerCookie },
+          body: JSON.stringify({
+            expectedVersion: rec.version,
+            financialAccountId: bankAcc.id,
+            settledAmountCents: rec.openCents,
+            settlementDate: rec.dueDate,
+          }),
+        }),
+        { params: Promise.resolve({ ...f.unitParams, receivableId: rec.id }) },
+      );
+      expect(sRes.status).toBe(200);
+    }
+
+    const repDue = (
+      await (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).json()
+    ).report;
+    for (const e of repDue.entries) {
+      expect(e.status).toBe("due");
+      expect(e.dueCents).toBe(4000);
+      expect(e.forecastCents).toBe(0);
+    }
+
+    // RBAC estrito:
+    // 1) Recepção NÃO acessa relatório nem regras (403)
+    expect(
+      (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.recepCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await listRulesRoute(
+          new Request(`${f.baseUrl}/commissions/rules`, {
+            headers: { cookie: f.recepCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).status,
+    ).toBe(403);
+
+    // 2) Profissional padrão SEM `commissions:view_own` recebe 403
+    expect(
+      (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.profACookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).status,
+    ).toBe(403);
+
+    // 3) Concede perfil personalizado com `commissions:view_own` apenas à Prof A -> vê SÓ os próprios lançamentos!
+    const profProfileRes = await createAccessProfileRoute(
+      new Request(
+        `http://localhost:3000/api/organizations/${f.org.slug}/access-profiles`,
+        {
+          method: "POST",
+          headers: { "content-type": "application/json", cookie: f.ownerCookie },
+          body: JSON.stringify({
+            name: "Profissional com comissão própria",
+            description: "Autoriza consulta da própria comissão.",
+            permissions: ["commissions:view_own"],
+          }),
+        },
+      ),
+      { params: Promise.resolve({ organizationSlug: f.org.slug }) },
+    );
+    expect(profProfileRes.status).toBe(201);
+    const customProfId = (await profProfileRes.json()).id as string;
+
+    const assignRes = await assignAccessProfileRoute(
+      new Request(`${f.baseUrl}/memberships/${f.mProfAId}/profiles`, {
+        method: "POST",
+        headers: { "content-type": "application/json", cookie: f.ownerCookie },
+        body: JSON.stringify({ profileId: customProfId }),
+      }),
+      { params: Promise.resolve({ ...f.unitParams, membershipId: f.mProfAId }) },
+    );
+    expect(assignRes.status).toBe(201);
+
+    // Mesmo tentando passar ?professionalProfileId=<profBId>, backend força visão própria (apenas Prof A)!
+    const ownReportRes = await getReportRoute(
+      new Request(
+        `${f.baseUrl}/commissions/report?professionalProfileId=${f.profBId}`,
+        { headers: { cookie: f.profACookie } },
+      ),
+      { params: Promise.resolve(f.unitParams) },
+    );
+    expect(ownReportRes.status).toBe(200);
+    const ownReport = (await ownReportRes.json()).report;
+    expect(ownReport.mode).toBe("own");
+    expect(ownReport.entries).toHaveLength(1);
+    expect(ownReport.entries[0].professionalProfileId).toBe(f.profAId);
+    expect(ownReport.rules).toHaveLength(0);
+
+    // Prof B continua bloqueada (403) e Tenant B bloqueado no Tenant A (403)!
+    expect(
+      (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: f.profBCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await getReportRoute(
+          new Request(`${f.baseUrl}/commissions/report`, {
+            headers: { cookie: other.ownerCookie },
+          }),
+          { params: Promise.resolve(f.unitParams) },
+        )
+      ).status,
+    ).toBe(403);
+  });
+});

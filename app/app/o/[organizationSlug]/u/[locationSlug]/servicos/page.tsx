@@ -12,6 +12,10 @@ import {
   getLocationOperatingHours,
   getProfessionalScheduleOverview,
 } from "@/modules/availability/service";
+import {
+  getOrganizationCommissionSettings,
+  listCommissionRules,
+} from "@/modules/commissions/service";
 import { listLocationServicesCatalog } from "@/modules/services/service";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 
@@ -52,19 +56,39 @@ async function ServicesPageContent({
     );
   }
 
-  const [catalog, professionals, operatingHours] = await Promise.all([
-    listLocationServicesCatalog({
-      actor,
-      organizationSlug,
-      locationSlug,
-      includeInactive: true,
-    }),
-    listEligibleProfessionalsForLocation({
-      organizationId: scope.organizationId,
-      locationId: scope.locationId,
-    }),
-    getLocationOperatingHours({ actor, organizationSlug, locationSlug }),
-  ]);
+  const canSeeCommissionsTab =
+    scope.permissions.includes("commissions:rules_manage") ||
+    scope.permissions.includes("commissions:view_all");
+
+  const [catalog, professionals, operatingHours, commissionSettings, commissionRules] =
+    await Promise.all([
+      listLocationServicesCatalog({
+        actor,
+        organizationSlug,
+        locationSlug,
+        includeInactive: true,
+      }),
+      listEligibleProfessionalsForLocation({
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+      }),
+      getLocationOperatingHours({ actor, organizationSlug, locationSlug }),
+      canSeeCommissionsTab
+        ? getOrganizationCommissionSettings({
+            actor,
+            organizationSlug,
+            locationSlug,
+          })
+        : Promise.resolve(null),
+      canSeeCommissionsTab
+        ? listCommissionRules({
+            actor,
+            organizationSlug,
+            locationSlug,
+            includeInactive: true,
+          })
+        : Promise.resolve([]),
+    ]);
 
   const scheduleOverviews = await Promise.all(
     professionals.map((p) =>
@@ -91,6 +115,12 @@ async function ServicesPageContent({
       locationTimezone={scope.locationTimezone}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
       canManage={scope.permissions.includes("services:manage")}
+      canViewCommissions={canSeeCommissionsTab}
+      canManageCommissionRules={scope.permissions.includes(
+        "commissions:rules_manage",
+      )}
+      commissionSettings={commissionSettings}
+      commissionRules={commissionRules}
       catalog={catalog}
       professionals={professionals}
       locationOperatingHours={operatingHours.intervals}

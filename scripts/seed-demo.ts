@@ -45,6 +45,7 @@ async function main() {
     if (existing.length > 0) {
       await ensureDemoPaymentMethods(db, existing[0]!.id, todayIso);
       await ensureDemoFinanceSetup(db, existing[0]!.id, todayIso);
+      await ensureDemoCommissionsSetup(db, existing[0]!.id, todayIso);
       console.log(
         "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
@@ -1096,6 +1097,7 @@ async function main() {
     if (orgRow) {
       await ensureDemoPaymentMethods(db, orgRow.id, todayIso);
       await ensureDemoFinanceSetup(db, orgRow.id, todayIso);
+      await ensureDemoCommissionsSetup(db, orgRow.id, todayIso);
     }
 
     console.log(
@@ -1423,6 +1425,214 @@ async function ensureDemoFinanceSetup(
           dueDate: addDaysToIsoDate(todayIso, 5),
           amountCents: 42000,
           status: "open",
+        });
+      }
+    }
+  }
+}
+
+async function ensureDemoCommissionsSetup(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+  todayIso: string,
+) {
+  const effectiveFrom = addDaysToIsoDate(todayIso, -30);
+
+  // 1) Política configurável explícita para o demo (base líquida, reconhecimento no fechamento)
+  await db
+    .insert(schema.organizationCommissionSettings)
+    .values({
+      organizationId,
+      calculationBase: "net_service",
+      recognitionPolicy: "on_close",
+      version: 1,
+    })
+    .onConflictDoNothing();
+
+  // 2) Regras padrão por serviço (04D) — idempotente: só cria se ainda não houver nenhuma regra service_default
+  const existingServiceRules = await db
+    .select({ id: schema.commissionRules.id })
+    .from(schema.commissionRules)
+    .where(
+      and(
+        eq(schema.commissionRules.organizationId, organizationId),
+        eq(schema.commissionRules.scopeType, "service_default"),
+      ),
+    )
+    .limit(1);
+
+  if (existingServiceRules.length === 0) {
+    const orgServices = await db
+      .select({
+        id: schema.services.id,
+        nameNormalized: schema.services.nameNormalized,
+      })
+      .from(schema.services)
+      .where(eq(schema.services.organizationId, organizationId));
+
+    const svcByNorm = new Map(orgServices.map((s) => [s.nameNormalized, s.id]));
+
+    const demoDefaults: Array<{
+      nameNorm: string;
+      ruleKind: "percentage" | "fixed";
+      rateBps?: number;
+      fixedCents?: number;
+      notes: string;
+    }> = [
+      {
+        nameNorm: "corte feminino",
+        ruleKind: "percentage",
+        rateBps: 4000,
+        notes: "Padrão demonstrativo 40% sobre base líquida.",
+      },
+      {
+        nameNorm: "escova lisa",
+        ruleKind: "percentage",
+        rateBps: 3500,
+        notes: "Padrão demonstrativo 35%.",
+      },
+      {
+        nameNorm: "escova modelada",
+        ruleKind: "percentage",
+        rateBps: 3500,
+        notes: "Padrão demonstrativo 35%.",
+      },
+      {
+        nameNorm: "retoque de raiz",
+        ruleKind: "percentage",
+        rateBps: 3500,
+        notes: "Padrão demonstrativo 35%.",
+      },
+      {
+        nameNorm: "hidratacao profunda",
+        ruleKind: "percentage",
+        rateBps: 3000,
+        notes: "Padrão demonstrativo 30%.",
+      },
+      {
+        nameNorm: "manicure",
+        ruleKind: "percentage",
+        rateBps: 4500,
+        notes: "Padrão demonstrativo 45%.",
+      },
+      {
+        nameNorm: "pedicure",
+        ruleKind: "percentage",
+        rateBps: 4500,
+        notes: "Padrão demonstrativo 45%.",
+      },
+      {
+        nameNorm: "pe e mao",
+        ruleKind: "percentage",
+        rateBps: 4500,
+        notes: "Padrão demonstrativo 45%.",
+      },
+      {
+        nameNorm: "design de sobrancelhas",
+        ruleKind: "fixed",
+        fixedCents: 2000,
+        notes: "Exemplo demonstrativo de valor fixo (R$ 20,00 por atendimento).",
+      },
+    ];
+
+    for (const def of demoDefaults) {
+      const serviceId = svcByNorm.get(def.nameNorm);
+      if (!serviceId) continue;
+      await db.insert(schema.commissionRules).values({
+        organizationId,
+        scopeType: "service_default",
+        locationId: null,
+        serviceId,
+        professionalProfileId: null,
+        ruleKind: def.ruleKind,
+        rateBps: def.ruleKind === "percentage" ? (def.rateBps ?? 0) : null,
+        fixedCents: def.ruleKind === "fixed" ? (def.fixedCents ?? 0) : null,
+        effectiveFrom,
+        effectiveUntil: null,
+        status: "active",
+        notes: def.notes,
+        version: 1,
+      });
+    }
+  }
+
+  // 3) Perfil personalizado opcional que concede APENAS `commissions:view_own` para a conta demo profissional (Luciana Prado)
+  let [ownCommProfile] = await db
+    .select({ id: schema.tenantAccessProfiles.id })
+    .from(schema.tenantAccessProfiles)
+    .where(
+      and(
+        eq(schema.tenantAccessProfiles.organizationId, organizationId),
+        eq(schema.tenantAccessProfiles.slug, "profissional-comissao-propria"),
+      ),
+    )
+    .limit(1);
+
+  if (!ownCommProfile) {
+    const [inserted] = await db
+      .insert(schema.tenantAccessProfiles)
+      .values({
+        organizationId,
+        slug: "profissional-comissao-propria",
+        name: "Profissional com comissão própria",
+        description:
+          "Perfil demonstrativo que autoriza a profissional a consultar exclusivamente a própria comissão e gorjetas.",
+        scopeLevel: "location",
+        status: "active",
+        version: 1,
+      })
+      .returning({ id: schema.tenantAccessProfiles.id });
+    ownCommProfile = inserted!;
+
+    await db
+      .insert(schema.tenantAccessProfilePermissions)
+      .values({
+        organizationId,
+        profileId: ownCommProfile.id,
+        permissionCode: "commissions:view_own",
+      })
+      .onConflictDoNothing();
+  }
+
+  const [profUser] = await db
+    .select({ id: schema.user.id })
+    .from(schema.user)
+    .where(eq(schema.user.email, "profissional@escovato-demo.test"))
+    .limit(1);
+  if (profUser) {
+    const profMemberships = await db
+      .select({
+        id: schema.memberships.id,
+        locationId: schema.memberships.locationId,
+      })
+      .from(schema.memberships)
+      .where(
+        and(
+          eq(schema.memberships.organizationId, organizationId),
+          eq(schema.memberships.userId, profUser.id),
+          eq(schema.memberships.scopeType, "location"),
+        ),
+      );
+    for (const m of profMemberships) {
+      if (!m.locationId) continue;
+      const existingAssign = await db
+        .select({ id: schema.membershipAccessProfiles.id })
+        .from(schema.membershipAccessProfiles)
+        .where(
+          and(
+            eq(schema.membershipAccessProfiles.organizationId, organizationId),
+            eq(schema.membershipAccessProfiles.membershipId, m.id),
+            eq(schema.membershipAccessProfiles.profileId, ownCommProfile.id),
+          ),
+        )
+        .limit(1);
+      if (existingAssign.length === 0) {
+        await db.insert(schema.membershipAccessProfiles).values({
+          organizationId,
+          locationId: m.locationId,
+          membershipId: m.id,
+          profileId: ownCommProfile.id,
+          status: "active",
         });
       }
     }
