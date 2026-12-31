@@ -1426,6 +1426,12 @@ export async function refundClosedCommand(params: {
     if (!cmd) {
       throw new DomainError("NOT_FOUND", "Comanda não encontrada nesta unidade.");
     }
+    if (cmd.isLegacyImport) {
+      throw new DomainError(
+        "CONFLICT",
+        "Comandas importadas do histórico legado não devem ser estornadas pelo caixa operacional.",
+      );
+    }
     if (cmd.status !== "closed") {
       throw new DomainError(
         "CONFLICT",
@@ -2717,6 +2723,7 @@ export async function getFinanceDashboard(params: {
         and(
           eq(commands.organizationId, scope.organizationId),
           eq(commands.locationId, scope.locationId),
+          eq(commands.commandKind, "customer"),
           eq(commands.status, "closed"),
         ),
       ),

@@ -1041,6 +1041,8 @@ export async function getCommissionsReport(params: {
       totalSettledCents += e.commissionCents;
     } else if (e.status === "reversed") {
       agg.reversedNetCents += e.commissionCents;
+    } else if (e.status === "legacy_pending_reconciliation") {
+      // Preserva histórico sem contabilizar dívida ou previsão operacional até conciliação da folha
     } else {
       agg.forecastCents += e.forecastCents;
       totalForecastCents += e.forecastCents;
@@ -1343,6 +1345,12 @@ export async function createCommissionPayout(
         throw new DomainError(
           "CONFLICT",
           "Um dos lançamentos selecionados já foi liquidado em outro repasse.",
+        );
+      }
+      if (e.status === "legacy_pending_reconciliation") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Comissão legada aguardando conciliação da última folha paga não pode entrar em repasse operacional.",
         );
       }
       if (e.status === "forecast") {

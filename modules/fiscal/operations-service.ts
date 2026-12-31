@@ -585,7 +585,7 @@ export async function reprocessFiscalDocument(params: {
       .limit(1);
 
     let updatedRecipientSnapshot = doc.recipientSnapshot;
-    if (cmd) {
+    if (cmd && cmd.customerProfileId) {
       const [cust] = await tx
         .select({
           customerProfileId: customerProfiles.id,

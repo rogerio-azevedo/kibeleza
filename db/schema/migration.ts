@@ -14,6 +14,7 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
+import { commands } from "./commands";
 import { locations, organizations } from "./tenants";
 
 export const LEGACY_SOURCE_SYSTEMS = ["appbeleza"] as const;
@@ -21,14 +22,18 @@ export type LegacySourceSystem = (typeof LEGACY_SOURCE_SYSTEMS)[number];
 
 export const LEGACY_BATCH_KINDS = [
   "base_05a",
+  "base_05a_r2",
   "customers_active",
   "customers_removed",
   "professionals_active",
   "professionals_removed",
   "services",
+  "products_catalog",
   "packages_catalog",
   "combos_catalog",
   "package_sales",
+  "history_05b",
+  "delta_05c",
 ] as const;
 export type LegacyBatchKind = (typeof LEGACY_BATCH_KINDS)[number];
 
@@ -51,9 +56,19 @@ export const LEGACY_DATASETS = [
   "professionals_active",
   "professionals_removed",
   "services",
+  "services_removed_from_history",
+  "products_catalog",
+  "products_removed_from_history",
+  "payment_methods_base",
   "packages_catalog",
   "combos_catalog",
   "package_sales",
+  "commands_customers",
+  "commands_professionals",
+  "command_items",
+  "command_payments",
+  "commissions_history",
+  "fiscal_emissions_history",
 ] as const;
 export type LegacyDataset = (typeof LEGACY_DATASETS)[number];
 
@@ -63,12 +78,38 @@ export const LEGACY_ENTITY_TYPES = [
   "staff_member",
   "professional_profile",
   "service",
+  "product",
+  "payment_method",
   "commission_rule",
   "package_definition",
   "combo_definition",
   "package_sale",
+  "command",
+  "command_item",
+  "command_payment",
+  "commission_entry",
+  "legacy_fiscal_document",
 ] as const;
 export type LegacyEntityType = (typeof LEGACY_ENTITY_TYPES)[number];
+
+export const LEGACY_FISCAL_DOCUMENT_KINDS = [
+  "service",
+  "package_service",
+  "product",
+  "other",
+] as const;
+export type LegacyFiscalDocumentKind =
+  (typeof LEGACY_FISCAL_DOCUMENT_KINDS)[number];
+
+export const LEGACY_FISCAL_DOCUMENT_STATUSES = [
+  "authorized",
+  "cancelled",
+  "cancellation_denied",
+  "denied",
+  "pending",
+] as const;
+export type LegacyFiscalDocumentStatus =
+  (typeof LEGACY_FISCAL_DOCUMENT_STATUSES)[number];
 
 export const LEGACY_ID_KINDS = ["official_id", "provisional_row"] as const;
 export type LegacyIdKind = (typeof LEGACY_ID_KINDS)[number];
@@ -230,7 +271,7 @@ export const legacyMigrationBatches = pgTable(
     ),
     check(
       "legacy_batches_kind_chk",
-      sql`${table.batchKind} IN ('base_05a', 'customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'packages_catalog', 'combos_catalog', 'package_sales')`,
+      sql`${table.batchKind} IN ('base_05a', 'base_05a_r2', 'customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'products_catalog', 'packages_catalog', 'combos_catalog', 'package_sales', 'history_05b', 'delta_05c')`,
     ),
     check(
       "legacy_batches_mode_chk",
@@ -336,7 +377,7 @@ export const legacyEntityMappings = pgTable(
     ),
     check(
       "legacy_mappings_entity_type_chk",
-      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale')`,
+      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document')`,
     ),
     check(
       "legacy_mappings_id_kind_chk",
@@ -344,7 +385,7 @@ export const legacyEntityMappings = pgTable(
     ),
     check(
       "legacy_mappings_dataset_chk",
-      sql`${table.sourceDataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'packages_catalog', 'combos_catalog', 'package_sales')`,
+      sql`${table.sourceDataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history')`,
     ),
     check(
       "legacy_mappings_status_chk",
@@ -442,11 +483,11 @@ export const legacyStagingRecords = pgTable(
     ),
     check(
       "legacy_staging_dataset_chk",
-      sql`${table.dataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'packages_catalog', 'combos_catalog', 'package_sales')`,
+      sql`${table.dataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history')`,
     ),
     check(
       "legacy_staging_entity_type_chk",
-      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale')`,
+      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document')`,
     ),
     check("legacy_staging_row_number_chk", sql`${table.rowNumber} >= 1`),
     check(
@@ -460,6 +501,118 @@ export const legacyStagingRecords = pgTable(
     check(
       "legacy_staging_resolution_chk",
       sql`${table.resolutionDecision} IS NULL OR ${table.resolutionDecision} IN ('create_separate', 'link_to_existing', 'update_existing', 'ignore_row')`,
+    ),
+  ],
+);
+
+/**
+ * Arquivo histórico fiscal somente leitura (Plano 05B).
+ * - Fisicamente isolado de `fiscal_documents`, `fiscal_jobs`, `fiscal_issuers` e `fiscal_sequences`.
+ * - Impossibilidade estrutural de reemissão, fila ou transmissão de notas antigas do sistema legado.
+ */
+export const legacyFiscalDocuments = pgTable(
+  "legacy_fiscal_documents",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    locationId: uuid("location_id").notNull(),
+    batchId: uuid("batch_id"),
+    commandId: uuid("command_id"),
+    sourceSystem: text("source_system")
+      .$type<LegacySourceSystem>()
+      .notNull()
+      .default("appbeleza"),
+    legacyDocumentKey: text("legacy_document_key").notNull(),
+    legacyDocumentNumber: text("legacy_document_number"),
+    legacyCommandCode: text("legacy_command_code"),
+    legacyItemLabel: text("legacy_item_label"),
+    documentKind: text("document_kind")
+      .$type<LegacyFiscalDocumentKind>()
+      .notNull()
+      .default("service"),
+    legacyStatus: text("legacy_status")
+      .$type<LegacyFiscalDocumentStatus>()
+      .notNull(),
+    amountCents: integer("amount_cents").notNull().default(0),
+    issuedAt: timestamp("issued_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    cancellationReason: text("cancellation_reason"),
+    xmlSha256: text("xml_sha256"),
+    legacyMetadata: jsonb("legacy_metadata")
+      .$type<Record<string, unknown>>()
+      .notNull()
+      .default({}),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("legacy_fiscal_docs_org_id_uq").on(table.organizationId, table.id),
+    uniqueIndex("legacy_fiscal_docs_org_src_key_uidx").on(
+      table.organizationId,
+      table.sourceSystem,
+      table.legacyDocumentKey,
+    ),
+    foreignKey({
+      name: "legacy_fiscal_docs_org_loc_fk",
+      columns: [table.organizationId, table.locationId],
+      foreignColumns: [locations.organizationId, locations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "legacy_fiscal_docs_org_batch_fk",
+      columns: [table.organizationId, table.batchId],
+      foreignColumns: [
+        legacyMigrationBatches.organizationId,
+        legacyMigrationBatches.id,
+      ],
+    }).onDelete("set null"),
+    foreignKey({
+      name: "legacy_fiscal_docs_org_loc_cmd_fk",
+      columns: [table.organizationId, table.locationId, table.commandId],
+      foreignColumns: [
+        commands.organizationId,
+        commands.locationId,
+        commands.id,
+      ],
+    }).onDelete("set null"),
+    index("legacy_fiscal_docs_org_loc_status_idx").on(
+      table.organizationId,
+      table.locationId,
+      table.legacyStatus,
+      table.issuedAt,
+    ),
+    index("legacy_fiscal_docs_org_cmd_idx").on(
+      table.organizationId,
+      table.commandId,
+    ),
+    index("legacy_fiscal_docs_org_batch_idx").on(
+      table.organizationId,
+      table.batchId,
+    ),
+    check(
+      "legacy_fiscal_docs_source_chk",
+      sql`${table.sourceSystem} IN ('appbeleza')`,
+    ),
+    check(
+      "legacy_fiscal_docs_kind_chk",
+      sql`${table.documentKind} IN ('service', 'package_service', 'product', 'other')`,
+    ),
+    check(
+      "legacy_fiscal_docs_status_chk",
+      sql`${table.legacyStatus} IN ('authorized', 'cancelled', 'cancellation_denied', 'denied', 'pending')`,
+    ),
+    check(
+      "legacy_fiscal_docs_amount_chk",
+      sql`${table.amountCents} >= 0`,
+    ),
+    check(
+      "legacy_fiscal_docs_key_chk",
+      sql`length(btrim(${table.legacyDocumentKey})) > 0`,
     ),
   ],
 );

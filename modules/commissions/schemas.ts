@@ -68,6 +68,7 @@ export const COMMISSION_ENTRY_STATUS_LABELS: Record<
   settled: "Liquidada",
   adjusted: "Ajustada",
   reversed: "Estornada",
+  legacy_pending_reconciliation: "Legado (aguardando conciliação)",
 };
 
 export const COMMISSION_ENTRY_KIND_LABELS: Record<

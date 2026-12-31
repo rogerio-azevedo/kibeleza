@@ -127,6 +127,13 @@
       "when": 1798694780909,
       "tag": "0017_pendencias_cadastro_legado_05a",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798701655873,
+      "tag": "0018_migracao_historico_comandas_05b",
+      "breakpoints": true
     }
   ]
 }

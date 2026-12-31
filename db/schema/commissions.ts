@@ -59,6 +59,7 @@ export const COMMISSION_ENTRY_STATUSES = [
   "settled",
   "adjusted",
   "reversed",
+  "legacy_pending_reconciliation",
 ] as const;
 export type CommissionEntryStatus = (typeof COMMISSION_ENTRY_STATUSES)[number];
 
@@ -346,6 +347,8 @@ export const commissionEntries = pgTable(
     forecastCents: integer("forecast_cents").notNull().default(0),
     dueCents: integer("due_cents").notNull().default(0),
     status: text("status").$type<CommissionEntryStatus>().notNull(),
+    isLegacyImport: boolean("is_legacy_import").notNull().default(false),
+    legacyPaidFlag: boolean("legacy_paid_flag"),
     occurredDate: date("occurred_date", { mode: "string" }).notNull(),
     closedAt: timestamp("closed_at", { withTimezone: true }).notNull(),
     reason: text("reason"),
@@ -417,7 +420,11 @@ export const commissionEntries = pgTable(
     ),
     check(
       "commission_entries_status_chk",
-      sql`${table.status} IN ('forecast', 'due', 'settled', 'adjusted', 'reversed')`,
+      sql`${table.status} IN ('forecast', 'due', 'settled', 'adjusted', 'reversed', 'legacy_pending_reconciliation')`,
+    ),
+    check(
+      "commission_entries_legacy_pending_zero_debt_chk",
+      sql`${table.status} <> 'legacy_pending_reconciliation' OR (${table.dueCents} = 0 AND ${table.forecastCents} = 0 AND ${table.payoutId} IS NULL)`,
     ),
     check(
       "commission_entries_base_policy_chk",

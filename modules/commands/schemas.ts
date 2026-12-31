@@ -5,6 +5,7 @@ import type {
   CommandItemOrigin,
   CommandItemStatus,
   CommandItemType,
+  CommandKind,
   CommandOrigin,
   CommandStatus,
 } from "@/db/schema/commands";
@@ -443,9 +444,13 @@ export type GroupableAppointmentDTO = {
 export type CommandSummaryDTO = {
   id: string;
   commandNumber: number;
+  commandKind?: CommandKind;
+  isLegacyImport?: boolean;
+  legacyCommandCode?: string | null;
   locationId: string;
   locationName: string;
-  customerProfileId: string;
+  customerProfileId: string | null;
+  consumerProfessionalProfileId?: string | null;
   customerName: string;
   customerPhoneDisplay: string | null;
   originType: CommandOrigin;
@@ -464,6 +469,7 @@ export type CommandSummaryDTO = {
   subtotalTipsCents: number;
   itemDiscountsCents: number;
   globalDiscountCents: number;
+  globalSurchargeCents?: number;
   grossSubtotalCents: number;
   totalDiscountCents: number;
   netTotalCents: number;

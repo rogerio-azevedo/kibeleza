@@ -79,9 +79,19 @@ export const DATASET_PRIMARY_ENTITY: Record<LegacyDataset, LegacyEntityType> = {
   professionals_active: "professional_profile",
   professionals_removed: "professional_profile",
   services: "service",
+  services_removed_from_history: "service",
+  products_catalog: "product",
+  products_removed_from_history: "product",
+  payment_methods_base: "payment_method",
   packages_catalog: "package_definition",
   combos_catalog: "combo_definition",
   package_sales: "package_sale",
+  commands_customers: "command",
+  commands_professionals: "command",
+  command_items: "command_item",
+  command_payments: "command_payment",
+  commissions_history: "commission_entry",
+  fiscal_emissions_history: "legacy_fiscal_document",
 };
 
 export const REASON_CODES = {

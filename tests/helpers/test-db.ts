@@ -50,6 +50,7 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "legacy_fiscal_documents",
         "person_registration_pendings",
         "legacy_staging_records",
         "legacy_entity_mappings",

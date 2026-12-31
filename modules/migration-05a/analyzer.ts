@@ -1,10 +1,11 @@
-import type {
-  LegacyBatchKind,
-  LegacyConflictCandidate,
-  LegacyDataset,
-  LegacyEntityType,
-  LegacySourceFileMetadata,
-  LegacyStagingClassification,
+import {
+  LEGACY_BATCH_KINDS,
+  type LegacyBatchKind,
+  type LegacyConflictCandidate,
+  type LegacyDataset,
+  type LegacyEntityType,
+  type LegacySourceFileMetadata,
+  type LegacyStagingClassification,
 } from "@/db/schema/migration";
 import type {
   PersonAddress,
@@ -812,8 +813,12 @@ export function analyzeMigrationSources(params: {
     Object.keys(params.sources) as LegacyDataset[]
   ).filter((d) => params.sources[d] !== undefined);
 
+  const singleDataset = presentDatasets.length === 1 ? presentDatasets[0]! : null;
   const batchKind: LegacyBatchKind =
-    presentDatasets.length === 1 ? presentDatasets[0]! : "base_05a";
+    singleDataset &&
+    (LEGACY_BATCH_KINDS as readonly string[]).includes(singleDataset)
+      ? (singleDataset as LegacyBatchKind)
+      : "base_05a";
 
   const sourceFiles: LegacySourceFileMetadata[] = [];
   for (const dataset of presentDatasets) {
