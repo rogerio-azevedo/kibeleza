@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
+import Link from "next/link";
 import { Suspense } from "react";
 import { CommissionsReportManager } from "@/components/commissions/commissions-report-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
@@ -100,7 +101,13 @@ async function CommissionsPageContent({
   }
 
   return (
-    <CommissionsReportManager
+    <div className="space-y-3">
+      {report.canAdjust && report.mode === "all" ? (
+        <div className="flex justify-end">
+          <Link href={`/app/o/${organizationSlug}/u/${locationSlug}/comissoes/recalcular`} className="inline-flex min-h-11 items-center rounded-lg border px-4 text-sm font-semibold hover:bg-muted">Recalcular comissões</Link>
+        </div>
+      ) : null}
+      <CommissionsReportManager
       key={JSON.stringify(report.filters)}
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
@@ -108,7 +115,8 @@ async function CommissionsPageContent({
       locationTimezone={scope.locationTimezone}
       report={report}
       initialTab={sp.tab === "entries" || sp.tab === "tips" || sp.tab === "payouts" ? sp.tab : "summary"}
-    />
+      />
+    </div>
   );
 }
 
