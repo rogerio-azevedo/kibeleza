@@ -70,6 +70,8 @@ export async function GET(
         search: url.searchParams.get("search"),
         status,
         dateIso: url.searchParams.get("date"),
+        dateFrom: url.searchParams.get("dateFrom"),
+        dateTo: url.searchParams.get("dateTo"),
         professionalProfileId: url.searchParams.get("professionalId"),
       },
     });

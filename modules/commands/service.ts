@@ -58,6 +58,7 @@ import {
   type OwnCommandItemDTO,
   type ProductDTO,
 } from "./schemas";
+import { validCommandDateRange } from "./period";
 import {
   createProduct04F,
   listProductCatalog,
@@ -1016,12 +1017,26 @@ export async function listLocationCommandsPage(params: {
     eq(commands.commandKind, "customer"),
   ];
 
+  // Contadores e opções históricas obedecem ao mesmo período da lista. Limites
+  // de calendário inclusivos em Cuiabá (ou fuso da unidade), comparados em UTC
+  // sem aplicar funções à coluna aberta_em (predicado indexável).
+  const rangeFrom = params.filters?.dateFrom;
+  const rangeTo = params.filters?.dateTo;
+  if (rangeFrom != null || rangeTo != null) {
+    if (!rangeFrom || !rangeTo || !validCommandDateRange(rangeFrom, rangeTo)) {
+      throw new DomainError("VALIDATION_ERROR", "Informe um período de abertura válido.");
+    }
+    baseConditions.push(gte(commands.openedAt, zonedDateMinuteToUtc(rangeFrom, 0, scope.locationTimezone)));
+    baseConditions.push(lt(commands.openedAt, zonedDateMinuteToUtc(rangeTo, 1440, scope.locationTimezone)));
+  }
+
   const conditions = [...baseConditions];
   if (params.filters?.status && params.filters.status !== "all") {
     conditions.push(eq(commands.status, params.filters.status));
   }
 
   if (
+    rangeFrom == null && rangeTo == null &&
     params.filters?.dateIso &&
     isValidIsoDateString(params.filters.dateIso.trim())
   ) {

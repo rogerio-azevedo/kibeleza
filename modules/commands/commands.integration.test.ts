@@ -1257,4 +1257,72 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
     expect(legacyShape.commands[0].id).toBe(older.id);
   });
 
+  it("limita comandas e contadores ao mês local, permite histórico aberto e valida intervalos inclusivos", async () => {
+    const db = getDb();
+    const base = {
+      organizationId: orgA.id, locationId: locA1.id, customerProfileId: customer1Id,
+      originType: "walk_in" as const,
+    };
+    await db.insert(commands).values(Array.from({ length: 130 }, (_, i) => ({
+      ...base, commandNumber: i + 10, openedAt: new Date("2026-12-15T12:00:00Z"),
+    })));
+    const [old] = await db.insert(commands).values([
+      { ...base, commandNumber: 1, openedAt: new Date("2026-12-01T03:59:59.999Z"),
+        isLegacyImport: true, legacyCommandCode: "987654321" },
+      { ...base, commandNumber: 2, openedAt: new Date("2026-12-01T04:00:00Z"), status: "closed", financialStatus: "settled" },
+      { ...base, commandNumber: 3, openedAt: new Date("2027-01-01T03:59:59.999Z"), status: "cancelled", cancellationReason: "Teste sintético" },
+      { ...base, commandNumber: 4, openedAt: new Date("2027-01-01T04:00:00Z") },
+      { ...base, commandNumber: 5, openedAt: new Date("2028-02-01T04:00:00Z") },
+      { ...base, commandNumber: 6, openedAt: new Date("2028-03-01T03:59:59.999Z") },
+      { ...base, commandNumber: 7, openedAt: new Date("2028-03-01T04:00:00Z") },
+      { ...base, commandNumber: 1, locationId: locA2.id, openedAt: new Date("2026-12-05T12:00:00Z") },
+      { ...base, commandNumber: 500, customerProfileId: null, commandKind: "professional_consumption",
+        consumerProfessionalProfileId: prof1Id, openedAt: new Date("2026-12-05T12:00:00Z") },
+    ]).returning({ id: commands.id });
+    await db.insert(commandItems).values({
+      organizationId: orgA.id, locationId: locA1.id, commandId: old.id,
+      itemType: "service", originType: "manual", serviceId: serviceEscovaId,
+      professionalProfileId: prof1Id, professionalNameSnapshot: "NOME HISTÓRICO",
+      descriptionSnapshot: "Serviço sintético", unitPriceCents: 0,
+      grossAmountCents: 0, netAmountCents: 0,
+    });
+    await db.update(professionalProfiles).set({ status: "inactive" }).where(eq(professionalProfiles.id, prof1Id));
+    const locParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug }) };
+    const list = async (query: string, status = 200) => {
+      const res = await listCommandsRoute(jsonReq(`http://localhost/api/commands?${query}`, "GET", recepCookie), locParams);
+      expect(res.status).toBe(status);
+      return res.json();
+    };
+    const dec = "dateFrom=2026-12-01&dateTo=2026-12-31";
+    const first = await list(`page=1&pageSize=50&${dec}`);
+    expect(first.total).toBe(132);
+    expect(first.counts).toEqual({ all: 132, open: 130, closed: 1, cancelled: 1, ready_for_payment: 0 });
+    expect(first.commands[0].commandNumber).toBe(3);
+    expect(first.professionalOptions).not.toContainEqual(expect.objectContaining({ professionalProfileId: prof1Id }));
+    const last = await list(`page=3&pageSize=50&${dec}`);
+    expect(last.commands).toHaveLength(32);
+    expect(last.commands.at(-1).commandNumber).toBe(2);
+    const january = await list("page=1&dateFrom=2027-01-01&dateTo=2027-01-31");
+    expect(january.counts.all).toBe(1);
+    expect(january.commands[0].commandNumber).toBe(4);
+    const leap = await list("page=1&dateFrom=2028-02-01&dateTo=2028-02-29");
+    expect(leap.total).toBe(2);
+    expect(leap.commands.map((c: { commandNumber: number }) => c.commandNumber)).toEqual([6, 5]);
+    const nov = await list(`page=1&dateFrom=2026-11-01&dateTo=2026-11-30&status=open&search=987654321&professionalId=${prof1Id}`);
+    expect(nov.total).toBe(1);
+    expect(nov.commands[0].id).toBe(old.id);
+    expect(nov.counts.all).toBe(1);
+    expect(nov.professionalOptions).toContainEqual(expect.objectContaining({ professionalProfileId: prof1Id }));
+    const all = await list("page=1&search=987654321");
+    expect(all.total).toBe(1);
+    expect(all.counts.all).toBe(137);
+    expect(all.commands[0].id).toBe(old.id);
+    const filtered = await list(`page=1&status=closed&${dec}`);
+    expect(filtered.total).toBe(1);
+    expect(filtered.counts.all).toBe(132);
+    await list("page=1&dateFrom=2026-12-31&dateTo=2026-12-01", 400);
+    await list("page=1&dateFrom=2027-02-29&dateTo=2027-03-01", 400);
+    await list("page=1&dateFrom=2026-12-01", 400);
+  });
+
 });

@@ -480,6 +480,8 @@ export type CommandListFilters = {
   search?: string | null;
   status?: CommandStatus | "all" | null;
   dateIso?: string | null;
+  dateFrom?: string | null;
+  dateTo?: string | null;
   professionalProfileId?: string | null;
 };
 

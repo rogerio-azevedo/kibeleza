@@ -54,6 +54,7 @@ import {
   type OwnCommandItemDTO,
   type ProductDTO,
 } from "@/modules/commands/schemas";
+import { validCommandDateRange, type CommandPeriod, type CommandPeriodMode } from "@/modules/commands/period";
 import type { CustomerSummaryDTO } from "@/modules/customers/schemas";
 
 const selectClassName =
@@ -81,6 +82,52 @@ function makeCommandIdempotencyKey(): string {
   return `cmd-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function CommandPeriodFields({
+  period,
+  currentMonth,
+}: {
+  period: CommandPeriod;
+  currentMonth: CommandPeriod & { mode: "month" };
+}) {
+  const periodId = useId();
+  const startId = useId();
+  const endId = useId();
+  const [mode, setMode] = useState<CommandPeriodMode>(period.mode);
+  return (
+    <div className={cn("grid gap-3 sm:col-span-2", mode === "custom" ? "sm:grid-cols-2" : "sm:grid-cols-1")}>
+      <Field label="Período de abertura" htmlFor={periodId}>
+        <select
+          id={periodId}
+          name="periodo"
+          value={mode}
+          onChange={(e) => setMode(e.target.value as CommandPeriodMode)}
+          className={selectClassName}
+        >
+          <option value="month">Mês atual</option>
+          <option value="custom">Personalizado</option>
+          <option value="all">Todo o período</option>
+        </select>
+      </Field>
+      {mode === "custom" ? (
+        <div className="grid grid-cols-1 gap-3 sm:col-span-2 sm:grid-cols-2">
+          <Field label="Data inicial" htmlFor={startId} required>
+            <Input id={startId} type="date" name="inicio" defaultValue={period.from ?? currentMonth.from} required />
+          </Field>
+          <Field label="Data final" htmlFor={endId} required>
+            <Input id={endId} type="date" name="fim" defaultValue={period.to ?? currentMonth.to} required />
+          </Field>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function describePeriod(period: CommandPeriod) {
+  if (period.mode === "all") return "Todo o histórico";
+  const format = (date: string) => date.split("-").reverse().join("/");
+  return `${period.mode === "month" ? "Mês atual · " : ""}${format(period.from)} a ${format(period.to)}`;
+}
+
 export function CommandsDirectory({
   organizationSlug,
   locationSlug,
@@ -92,6 +139,9 @@ export function CommandsDirectory({
   ownItems,
   data,
   filters,
+  period,
+  currentMonth,
+  periodError,
   products,
   professionals,
   canManageCommands,
@@ -108,6 +158,9 @@ export function CommandsDirectory({
   ownItems: OwnCommandItemDTO[];
   data: CommandListPageDTO;
   filters: CommandListFilters;
+  period: CommandPeriod;
+  currentMonth: CommandPeriod & { mode: "month" };
+  periodError?: string;
   products: ProductDTO[];
   professionals: CommandListPageDTO["professionalOptions"];
   canManageCommands: boolean;
@@ -119,7 +172,6 @@ export function CommandsDirectory({
 
   const searchInputId = useId();
   const statusSelectId = useId();
-  const dateFilterId = useId();
   const profFilterId = useId();
   const custSearchId = useId();
   const quickNameId = useId();
@@ -133,6 +185,7 @@ export function CommandsDirectory({
   const [activeTab, setActiveTab] = useState<"commands" | "products">(
     "commands",
   );
+  const [filterError, setFilterError] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -173,17 +226,24 @@ export function CommandsDirectory({
 
   const commands = data.items;
   const { counts } = data;
-  const { search = "", status: statusFilter = "all", dateIso: dateFilter = "", professionalProfileId: profFilter = "" } = filters;
-  function buildUrl(next: CommandListFilters & { page?: number; pageSize?: number }) {
+  const { search = "", status: statusFilter = "all", professionalProfileId: profFilter = "" } = filters;
+  function buildUrl(next: CommandListFilters & { page?: number; pageSize?: number; periodMode?: CommandPeriodMode }) {
     const params = new URLSearchParams();
     const s = (next.search ?? search ?? "").trim();
     const st = next.status ?? statusFilter;
-    const date = next.dateIso ?? dateFilter;
+    const mode = next.periodMode ?? period.mode;
+    const from = next.dateFrom ?? period.from;
+    const to = next.dateTo ?? period.to;
     const prof = next.professionalProfileId ?? profFilter;
     const ps = next.pageSize ?? data.pageSize;
     if (s) params.set("busca", s);
     if (st && st !== "all") params.set("situacao", st);
-    if (date) params.set("data", date);
+    if (mode === "all") params.set("periodo", "todos");
+    if (mode === "custom") {
+      params.set("periodo", "personalizado");
+      if (from) params.set("inicio", from);
+      if (to) params.set("fim", to);
+    }
     if (prof) params.set("profissional", prof);
     if (ps !== 25) params.set("porPagina", String(ps));
     if ((next.page ?? 1) > 1) params.set("pagina", String(next.page));
@@ -194,10 +254,20 @@ export function CommandsDirectory({
   function handleFilterSubmit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = new FormData(e.currentTarget);
+    const mode = String(form.get("periodo") ?? "month") as CommandPeriodMode;
+    const from = String(form.get("inicio") ?? "");
+    const to = String(form.get("fim") ?? "");
+    if (mode === "custom" && !validCommandDateRange(from, to)) {
+      setFilterError("Informe um período válido, com data inicial anterior ou igual à final.");
+      return;
+    }
+    setFilterError(null);
     router.push(buildUrl({
       search: String(form.get("busca") ?? ""),
       status: String(form.get("situacao") ?? "all") as CommandStatus | "all",
-      dateIso: String(form.get("data") ?? ""),
+      periodMode: mode,
+      dateFrom: from,
+      dateTo: to,
       professionalProfileId: String(form.get("profissional") ?? ""),
       page: 1,
     }), { scroll: false });
@@ -697,7 +767,10 @@ export function CommandsDirectory({
           <Card>
             <CardContent className="p-4">
               <form key={JSON.stringify(filters)} onSubmit={handleFilterSubmit}>
-              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {periodError || filterError ? (
+                <Alert variant="warning" className="mb-3">{filterError ?? periodError}</Alert>
+              ) : null}
+              <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
                 <Field label="Buscar cliente ou número" htmlFor={searchInputId}>
                   <div className="relative">
                     <Search
@@ -734,16 +807,7 @@ export function CommandsDirectory({
                   </select>
                 </Field>
 
-                <Field label="Dia de abertura" htmlFor={dateFilterId}>
-                  <Input
-                    id={dateFilterId}
-                    type="date"
-                    autoComplete="off"
-                    name="data"
-                    defaultValue={dateFilter ?? ""}
-                    onChange={(e) => e.currentTarget.form?.requestSubmit()}
-                  />
-                </Field>
+                <CommandPeriodFields period={period} currentMonth={currentMonth} key={JSON.stringify(period)} />
 
                 <Field label="Profissional" htmlFor={profFilterId}>
                   <select
@@ -754,6 +818,9 @@ export function CommandsDirectory({
                     className={selectClassName}
                   >
                     <option value="">Todos os profissionais</option>
+                    {profFilter && !professionals.some((p) => p.professionalProfileId === profFilter) ? (
+                      <option value={profFilter}>Profissional selecionado (sem itens neste período)</option>
+                    ) : null}
                     {professionals.map((p) => (
                       <option
                         key={p.professionalProfileId}
@@ -765,21 +832,28 @@ export function CommandsDirectory({
                   </select>
                 </Field>
               </div>
-              <div className="mt-3 flex flex-wrap justify-end gap-2">
-                {(search || statusFilter !== "all" || dateFilter || profFilter) ? (
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-muted-foreground">
+                  Exibindo: <strong className="text-foreground font-medium">{describePeriod(period)}</strong>.
+                  {period.mode !== "all" ? " Para encontrar comandas anteriores, altere o período e clique em Buscar." : ""}
+                </p>
+                <div className="flex flex-wrap justify-end gap-2">
+                {(search || statusFilter !== "all" || period.mode !== "month" || profFilter || filterError || periodError) ? (
                   <Link
-                    href={buildUrl({ search: "", status: "all", dateIso: "", professionalProfileId: "", page: 1 })}
+                    href={buildUrl({ search: "", status: "all", periodMode: "month", professionalProfileId: "", page: 1 })}
+                    onClick={() => setFilterError(null)}
                     className={buttonVariants({ variant: "ghost", size: "sm" })}
                     scroll={false}
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    Limpar filtros
+                    Restaurar mês atual
                   </Link>
                 ) : null}
                 <Button type="submit" variant="outline" size="sm">
                   <Search className="h-3.5 w-3.5" aria-hidden="true" />
                   Buscar
                 </Button>
+                </div>
               </div>
               </form>
             </CardContent>
@@ -791,12 +865,21 @@ export function CommandsDirectory({
               icon={<ReceiptText className="h-5 w-5" aria-hidden="true" />}
               title="Nenhuma comanda encontrada"
               description={
-                counts.all === 0
-                  ? "Abra uma comanda diretamente por um agendamento na Agenda ou clique em Nova comanda avulsa."
-                  : "Nenhuma comanda corresponde aos filtros informados."
+                counts.all === 0 && period.mode !== "all"
+                  ? "Não há comandas nesse período. Selecione outro período ou Todo o período para consultar o histórico."
+                  : counts.all === 0
+                    ? "Abra uma comanda diretamente por um agendamento na Agenda ou clique em Nova comanda avulsa."
+                    : "Nenhuma comanda corresponde aos filtros informados."
               }
               action={
-                canManageCommands ? (
+                period.mode !== "all" && counts.all === 0 ? (
+                  <Link
+                    href={buildUrl({ periodMode: "all", page: 1 })}
+                    className={buttonVariants({ variant: "outline", size: "sm" })}
+                  >
+                    Ver todo o período
+                  </Link>
+                ) : canManageCommands ? (
                   <Button variant="primary" size="sm" onClick={openNewCommandSheet}>
                     <Plus className="h-4 w-4" aria-hidden="true" />
                     Nova comanda avulsa

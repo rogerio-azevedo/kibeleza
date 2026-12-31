@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { CommandsDirectory } from "@/components/commands/commands-directory";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getTodayIsoInTimeZone, isValidIsoDateString } from "@/lib/time-slots";
+import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
@@ -13,6 +13,7 @@ import {
   listProducts,
 } from "@/modules/commands/service";
 import { COMMAND_STATUS_LABELS, uuidParamSchema, type CommandListFilters } from "@/modules/commands/schemas";
+import { resolveCommandPeriod } from "@/modules/commands/period";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 
 export const instant = false;
@@ -59,7 +60,9 @@ async function CommandsPageContent({
   }
 
   const canViewAll = scope.permissions.includes("commands:view");
-  const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
+  const now = new Date();
+  const todayIso = getTodayIsoInTimeZone(scope.locationTimezone, now);
+  const { period, currentMonth, error: periodError } = resolveCommandPeriod(query, scope.locationTimezone, now);
 
   if (!canViewAll) {
     const own = await listOwnProfessionalCommandItems({
@@ -79,6 +82,8 @@ async function CommandsPageContent({
         ownItems={own.items}
         data={{ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1, counts: { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0 }, professionalOptions: [] }}
         filters={{}}
+        period={period}
+        currentMonth={currentMonth}
         products={[]}
         professionals={[]}
         canManageCommands={false}
@@ -91,9 +96,8 @@ async function CommandsPageContent({
   const search = typeof query.busca === "string" ? query.busca.trim().slice(0, 200) : "";
   const status = typeof query.situacao === "string" && Object.hasOwn(COMMAND_STATUS_LABELS, query.situacao)
     ? query.situacao as CommandListFilters["status"] : "all";
-  const dateIso = typeof query.data === "string" && isValidIsoDateString(query.data) ? query.data : "";
   const professionalProfileId = typeof query.profissional === "string" && uuidParamSchema.safeParse(query.profissional).success ? query.profissional : "";
-  const filters: CommandListFilters = { search, status, dateIso, professionalProfileId };
+  const filters: CommandListFilters = { search, status, dateFrom: period.from, dateTo: period.to, professionalProfileId };
   const page = typeof query.pagina === "string" ? Number(query.pagina) : 1;
   const pageSize = query.porPagina === "50" ? 50 : 25;
   const [data, products, professionals] = await Promise.all([
@@ -134,6 +138,9 @@ async function CommandsPageContent({
       ownItems={[]}
       data={data}
       filters={filters}
+      period={period}
+      currentMonth={currentMonth}
+      periodError={periodError}
       products={products}
       professionals={professionalOptions}
       canManageCommands={scope.permissions.includes("commands:manage")}
