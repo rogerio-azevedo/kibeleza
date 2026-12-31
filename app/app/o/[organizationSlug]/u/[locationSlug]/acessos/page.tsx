@@ -7,8 +7,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { listActiveCustomProfilesForOwner } from "@/modules/access-profiles/service";
 import { getServerSession } from "@/modules/auth/session";
 import { getDelegableLocationRoles } from "@/modules/authorization/permissions";
-import { checkLocationAccess } from "@/modules/authorization/service";
+import { checkLocationAccess, checkOrganizationAccess } from "@/modules/authorization/service";
 import { listLocationInvitations } from "@/modules/invitations/service";
+import { listProfessionalAccountOptions } from "@/modules/memberships/professional-account-link";
 import { listLocationMemberships } from "@/modules/memberships/service";
 
 export const instant = false;
@@ -60,7 +61,11 @@ async function UnitAccessContent({
   const canManageAccessProfiles =
     scope.canViewOrganization && scope.roles.includes("proprietario");
 
-  const [memberships, invitations, activeCustomProfiles] = await Promise.all([
+  const ownerScope = canManageAccessProfiles && scope.permissions.includes("memberships:manage")
+    ? await checkOrganizationAccess({userId: actor.userId, organizationSlug, requiredPermission: "org:manage", auditDenied: false})
+    : null;
+  const canLinkProfessionalAccounts = ownerScope?.roles.includes("proprietario") === true;
+  const [memberships, invitations, activeCustomProfiles, professionalAccounts] = await Promise.all([
     canViewMemberships
       ? listLocationMemberships({ actor, organizationSlug, locationSlug })
       : Promise.resolve([]),
@@ -72,6 +77,9 @@ async function UnitAccessContent({
           organizationId: scope.organizationId,
         })
       : Promise.resolve([]),
+    canLinkProfessionalAccounts
+      ? listProfessionalAccountOptions({ actor, organizationSlug, locationSlug })
+      : Promise.resolve(null),
   ]);
 
   const delegableRoles = getDelegableLocationRoles(
@@ -94,6 +102,7 @@ async function UnitAccessContent({
         name: p.name,
       }))}
       canManageAccessProfiles={canManageAccessProfiles}
+      professionalAccounts={professionalAccounts}
       canManageMemberships={scope.permissions.includes("memberships:manage")}
       canManageInvitations={scope.permissions.includes("invitations:manage")}
       delegableRoles={delegableRoles}

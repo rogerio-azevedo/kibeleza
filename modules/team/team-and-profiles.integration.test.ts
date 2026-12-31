@@ -28,6 +28,8 @@ import { POST as setTeamStatusRoute } from "@/app/api/organizations/[organizatio
 import { closeDb, getDb } from "@/db";
 import {
   account as accountTable,
+  auditEvents,
+  session as sessionTable,
   locations,
   membershipAccessProfiles,
   memberships,
@@ -37,6 +39,9 @@ import {
   roleAssignments,
   user as userTable,
 } from "@/db/schema";
+import { getServerSession } from "@/modules/auth/session";
+import { changeProfessionalAccountLink, listProfessionalAccountOptions } from "@/modules/memberships/professional-account-link";
+import { getOwnAgenda, resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { signInWithEmailPassword } from "@/modules/auth/service";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 import {
@@ -228,6 +233,103 @@ describe("Fatia 02B — Equipe, Profissionais sem login e Perfis de Acesso Perso
 
   afterAll(async () => {
     await closeDb();
+  });
+
+
+  async function professionalLinkFixture() {
+    const db = getDb();
+    const actor = await getServerSession(new Headers({cookie: ownerACookie}));
+    const professionalActor = await getServerSession(new Headers({cookie: profA2Cookie}));
+    if (!actor || !professionalActor) throw new Error("Fixture de sessão inválida");
+    const context = {organizationSlug: orgA.slug, locationSlug: locA2.slug, actor};
+    const create = async (name: string, phone: string, locationIds = [locA2.id]) => {
+      const response = await createTeamRoute(
+        jsonReq("http://localhost:3000/team", "POST", ownerACookie, {
+          fullName: name, phone, email: name.toLowerCase().replaceAll(" ", ".") + "@example.test",
+          jobTitle: "Cabeleireira", locationIds, isProfessional: true, displayName: name,
+          colorToken: "sage", acceptsBookings: true,
+        }),
+        {params: Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA2.slug})},
+      );
+      expect(response.status).toBe(201);
+      const result = await response.json() as {personId:string; professional:{id:string}};
+      return result;
+    };
+    const first = await create("Profissional Um", "(65) 99911-2201");
+    const second = await create("Profissional Dois", "(65) 99911-2202");
+    const input = {operation:"link", membershipId:profA2MembershipId, professionalId:first.professional.id} as const;
+    return {db, actor, professionalActor, context, first, second, input};
+  }
+
+  it("vincula a conta profissional pelo proprietário, usa agenda própria e desvincula com auditoria e sessão revogada", async () => {
+    const {db, professionalActor, context, first, second, input} = await professionalLinkFixture();
+    const ownContext = {...context, actor:professionalActor};
+    expect((await getOwnAgenda(ownContext)).professionalName).toBeNull();
+    expect((await listProfessionalAccountOptions(context)).candidates.map(p => p.id)).toContain(first.professional.id);
+    const prior = (await db.select().from(persons).where(eq(persons.id, first.personId)))[0]!;
+    const result = await changeProfessionalAccountLink({...context,input});
+    expect(result.personId).toBe(first.personId);
+    expect((await getOwnAgenda(ownContext)).professionalName).toBe("Profissional Um");
+    expect(await resolveActiveOwnProfessional({organizationId:orgB.id, locationId:locB1.id,userId:professionalActor.userId})).toBeNull();
+    const linked = await listProfessionalAccountOptions(context);
+    expect(linked.linked).toContainEqual({membershipId:profA2MembershipId,personId:first.personId,name:"Profissional Um"});
+    expect(linked.candidates.map(p => p.id)).not.toContain(first.professional.id);
+    expect(linked.candidates.map(p => p.id)).toContain(second.professional.id);
+    const after = (await db.select().from(persons).where(eq(persons.id,first.personId)))[0]!;
+    expect(after).toMatchObject({id:prior.id,userId:professionalActor.userId,email:prior.email,fullName:prior.fullName,version:prior.version + 1});
+    await expect(changeProfessionalAccountLink({...context,input:{...input,professionalId:second.professional.id}})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(changeProfessionalAccountLink({...context,input:{operation:"unlink",membershipId:profA2MembershipId,personId:second.personId}})).rejects.toMatchObject({code:"CONFLICT"});
+    const unlink = await changeProfessionalAccountLink({...context,input:{operation:"unlink",membershipId:profA2MembershipId,personId:first.personId}});
+    expect(unlink.sessionsRevoked).toBe(1);
+    expect(await getServerSession(new Headers({cookie:profA2Cookie}))).toBeNull();
+    expect(await resolveActiveOwnProfessional({organizationId:orgA.id,locationId:locA2.id,userId:professionalActor.userId})).toBeNull();
+    expect((await db.select().from(persons).where(eq(persons.id,first.personId)))[0]).toMatchObject({id:prior.id,userId:null,email:prior.email,version:prior.version + 2});
+    expect(await db.select().from(sessionTable).where(eq(sessionTable.userId,professionalActor.userId))).toHaveLength(0);
+    expect((await db.select().from(auditEvents).where(eq(auditEvents.targetId,first.personId))).filter(a => a.action.startsWith("professional.account")).map(a => a.action).sort()).toEqual(["professional.account_linked","professional.account_unlinked"]);
+  });
+
+  it("nega gestor, profissional, outro salão, vínculo em unidade errada e conta com papel adicional", async () => {
+    const {db, actor, professionalActor, context, first, input} = await professionalLinkFixture();
+    const manager = await getServerSession(new Headers({cookie:gestorA1Cookie}));
+    const ownerB = await getServerSession(new Headers({cookie:ownerBCookie}));
+    expect(manager).not.toBeNull(); expect(ownerB).not.toBeNull();
+    await expect(changeProfessionalAccountLink({...context,actor:professionalActor,input})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(changeProfessionalAccountLink({...context,actor:manager!,locationSlug:locA1.slug,input})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(changeProfessionalAccountLink({actor:ownerB!,organizationSlug:orgB.slug,locationSlug:locB1.slug,input})).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(changeProfessionalAccountLink({actor,organizationSlug:orgA.slug,locationSlug:locA1.slug,input})).rejects.toMatchObject({code:"NOT_FOUND"});
+    const otherUnitRes = await createTeamRoute(
+      jsonReq("http://localhost:3000/team", "POST", ownerACookie, {
+        fullName:"Profissional Centro", phone:"(65) 99911-2299", isProfessional:true,
+        displayName:"Profissional Centro", colorToken:"sage",locationIds:[locA1.id],acceptsBookings:true,
+      }),
+      {params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA1.slug})},
+    );
+    expect(otherUnitRes.status).toBe(201);
+    const otherUnit = await otherUnitRes.json();
+    await expect(changeProfessionalAccountLink({...context,input:{...input,professionalId:otherUnit.professional.id}})).rejects.toMatchObject({code:"CONFLICT"});
+    await db.update(userTable).set({accountStatus:"suspended"}).where(eq(userTable.id,professionalActor.userId));
+    await expect(changeProfessionalAccountLink({...context,input})).rejects.toMatchObject({code:"CONFLICT"});
+    await db.update(userTable).set({accountStatus:"active"}).where(eq(userTable.id,professionalActor.userId));
+    await db.update(persons).set({userId:manager!.userId}).where(eq(persons.id,first.personId));
+    await expect(changeProfessionalAccountLink({...context,input})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await db.select().from(persons).where(eq(persons.id,first.personId)))[0]?.userId).toBe(manager!.userId);
+    await db.update(persons).set({userId:null}).where(eq(persons.id,first.personId));
+    await db.insert(roleAssignments).values({organizationId:orgA.id,locationId:locA2.id,membershipId:profA2MembershipId,roleCode:"recepcionista",status:"active"});
+    await expect(changeProfessionalAccountLink({...context,input})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await db.select().from(persons).where(eq(persons.id,first.personId)))[0]?.userId).toBeNull();
+  });
+
+  it("não sobrescreve vínculos existentes nem duplica em concorrência", async () => {
+    const {db,context,first,second,input,professionalActor} = await professionalLinkFixture();
+    const results = await Promise.allSettled([
+      changeProfessionalAccountLink({...context,input}),
+      changeProfessionalAccountLink({...context,input:{...input,professionalId:second.professional.id}}),
+    ]);
+    expect(results.filter(r => r.status === "fulfilled")).toHaveLength(1);
+    expect(results.filter(r => r.status === "rejected")).toHaveLength(1);
+    const linked = await db.select().from(persons).where(eq(persons.userId,professionalActor.userId));
+    expect(linked).toHaveLength(1);
+    expect([first.personId,second.personId]).toContain(linked[0]!.id);
   });
 
   it("reutiliza Person sem duplicar, permite profissional sem login na agenda e separa recepcionista sem perfil profissional", async () => {

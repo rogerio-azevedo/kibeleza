@@ -15,6 +15,7 @@ import {
   revokeLocationInvitation,
 } from "@/modules/invitations/service";
 import { revokeLocationMembership } from "@/modules/memberships/service";
+import { changeProfessionalAccountLink, type ProfessionalAccountLinkInput } from "@/modules/memberships/professional-account-link";
 
 export type CreateInvitationActionState = {
   ok: boolean;
@@ -222,5 +223,26 @@ export async function acceptInvitationAction(
       ok: false,
       error: "Não foi possível concluir o aceite do convite.",
     };
+  }
+}
+
+export async function changeProfessionalAccountLinkAction(params: {
+  organizationSlug: string;
+  locationSlug: string;
+  input: ProfessionalAccountLinkInput;
+}): Promise<{ ok: true; sessionsRevoked: number } | { ok: false; error: string }> {
+  try {
+    const hdrs = await headers();
+    const actor = await requireAuthenticatedActor(hdrs);
+    const result = await changeProfessionalAccountLink({
+      ...params,
+      actor,
+      ipAddress: extractClientIp(hdrs),
+      userAgent: hdrs.get("user-agent"),
+    });
+    revalidatePath(`/app/o/${params.organizationSlug}/u/${params.locationSlug}/acessos`);
+    return { ok: true, sessionsRevoked: result.sessionsRevoked };
+  } catch (error) {
+    return { ok: false, error: isDomainError(error) ? error.message : "Não foi possível alterar o vínculo profissional." };
   }
 }

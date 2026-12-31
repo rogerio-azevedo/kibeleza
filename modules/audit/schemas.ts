@@ -32,6 +32,8 @@ export const AUDIT_ACTIONS = [
   "staff.inactivated",
   "staff.restored",
   "professional.enabled",
+  "professional.account_linked",
+  "professional.account_unlinked",
   "professional.updated",
   "professional.inactivated",
   "professional.restored",

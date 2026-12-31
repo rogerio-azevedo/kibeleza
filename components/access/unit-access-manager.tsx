@@ -16,6 +16,7 @@ import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
   createInvitationAction,
+  changeProfessionalAccountLinkAction,
   regenerateLocationInviteLinkAction,
   revokeInvitationAction,
   revokeMembershipAction,
@@ -51,6 +52,7 @@ import {
   type RoleCode,
 } from "@/modules/authorization/permissions";
 import type { InvitationDTO } from "@/modules/invitations/service";
+import type { ProfessionalAccountOptions, ProfessionalAccountLinkInput } from "@/modules/memberships/professional-account-link";
 import type { LocationMembershipDTO } from "@/modules/memberships/service";
 
 const initialInviteState: CreateInvitationActionState = { ok: false };
@@ -80,6 +82,7 @@ export function UnitAccessManager({
   invitations,
   activeCustomProfiles = [],
   canManageAccessProfiles = false,
+  professionalAccounts = null,
   canManageMemberships,
   canManageInvitations,
   delegableRoles,
@@ -94,6 +97,7 @@ export function UnitAccessManager({
   invitations: InvitationDTO[];
   activeCustomProfiles?: Array<{ id: string; name: string }>;
   canManageAccessProfiles?: boolean;
+  professionalAccounts?: ProfessionalAccountOptions | null;
   canManageMemberships: boolean;
   canManageInvitations: boolean;
   delegableRoles: RoleCode[];
@@ -124,6 +128,27 @@ export function UnitAccessManager({
     Record<string, string>
   >({});
   const [isMutating, startTransition] = useTransition();
+  const [selectedProfessionalByMember, setSelectedProfessionalByMember] = useState<Record<string, string>>({});
+  const [professionalConfirmation, setProfessionalConfirmation] = useState<{
+    input: ProfessionalAccountLinkInput; accountName: string; accountEmail: string; professionalName: string;
+  } | null>(null);
+
+  function confirmProfessionalAccountLink() {
+    if (!professionalConfirmation) return;
+    const input = professionalConfirmation.input;
+    startTransition(async () => {
+      const result = await changeProfessionalAccountLinkAction({ organizationSlug, locationSlug, input });
+      setProfessionalConfirmation(null);
+      if (result.ok) {
+        setSelectedProfessionalByMember(prev => ({ ...prev, [input.membershipId]: "" }));
+        setFeedback({ kind: "success", text: input.operation === "link"
+          ? "Conta profissional vinculada. O acesso próprio está disponível nas unidades autorizadas."
+          : `Conta desvinculada. Histórico preservado; ${result.sessionsRevoked} sessão(ões) encerrada(s).` });
+        router.refresh();
+      } else setFeedback({ kind: "error", text: result.error });
+    });
+  }
+
 
   function handleAssignProfile(membershipId: string) {
     const profileId = selectedProfileByMember[membershipId];
@@ -298,7 +323,13 @@ export function UnitAccessManager({
             />
           ) : (
             <div className="divide-y divide-border">
-              {memberships.map((member) => (
+              {memberships.map((member) => {
+                const linkedProfessional = professionalAccounts?.linked.find(p => p.membershipId === member.membershipId);
+                const selectedProfessional = professionalAccounts?.candidates.find(p => p.id === selectedProfessionalByMember[member.membershipId]);
+                const mayLink = professionalAccounts && member.membershipStatus === "active" && member.accountStatus === "active" &&
+                  member.roles.length === 1 && member.roles[0].code === "profissional" && member.customProfiles.length === 0 &&
+                  member.userId !== actorUserId;
+                return (
                 <div
                   key={member.membershipId}
                   className="flex flex-col gap-3 py-4 first:pt-0 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
@@ -371,6 +402,34 @@ export function UnitAccessManager({
                         ? ` · Revogado em ${formatDateTimePtBr(member.revokedAt, locationTimezone)}`
                         : ""}
                     </p>
+                    {linkedProfessional && member.userId !== actorUserId ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        <Badge variant="success">Profissional: {linkedProfessional.name}</Badge>
+                        <Button variant="outline" size="sm" disabled={isMutating}
+                          onClick={() => setProfessionalConfirmation({
+                            input: { operation: "unlink", membershipId: member.membershipId, personId: linkedProfessional.personId },
+                            accountName: member.userName, accountEmail: member.userEmail, professionalName: linkedProfessional.name,
+                          })}>Desvincular profissional</Button>
+                      </div>
+                    ) : mayLink ? (
+                      <div className="flex flex-wrap items-center gap-2 pt-1.5">
+                        <Badge variant="warning">Sem profissional vinculado</Badge>
+                        <select
+                          aria-label={`Profissional para ${member.userName}`}
+                          className="min-h-10 max-w-full rounded-[8px] border border-input bg-card px-2.5 text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          value={selectedProfessional?.id ?? ""}
+                          onChange={e => setSelectedProfessionalByMember(prev => ({ ...prev, [member.membershipId]: e.target.value }))}
+                          disabled={isMutating || !professionalAccounts?.candidates.length}>
+                          <option value="">{professionalAccounts?.candidates.length ? "Selecionar profissional..." : "Nenhum profissional disponível"}</option>
+                          {professionalAccounts?.candidates.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+                        </select>
+                        <Button variant="outline" size="sm" disabled={isMutating || !selectedProfessional}
+                          onClick={() => selectedProfessional && setProfessionalConfirmation({
+                            input: { operation: "link", membershipId: member.membershipId, professionalId: selectedProfessional.id },
+                            accountName: member.userName, accountEmail: member.userEmail, professionalName: selectedProfessional.name,
+                          })}>Vincular profissional</Button>
+                      </div>
+                    ) : null}
                     {canManageAccessProfiles &&
                     member.membershipStatus === "active" &&
                     member.userId !== actorUserId &&
@@ -438,7 +497,7 @@ export function UnitAccessManager({
                     </Button>
                   ) : null}
                 </div>
-              ))}
+              ); })}
             </div>
           )}
         </CardContent>
@@ -668,6 +727,18 @@ export function UnitAccessManager({
       </Sheet>
 
       {/* Confirmação destrutiva de revogação de vínculo */}
+      <ConfirmDialog
+        open={professionalConfirmation !== null}
+        onOpenChange={open => { if (!open && !isMutating) setProfessionalConfirmation(null); }}
+        title={professionalConfirmation?.input.operation === "unlink" ? "Desvincular profissional?" : "Vincular conta profissional?"}
+        description={professionalConfirmation?.input.operation === "unlink"
+          ? `Desvincular ${professionalConfirmation.professionalName} da conta ${professionalConfirmation.accountName} (${professionalConfirmation.accountEmail}) em todo o salão? O histórico e os cadastros serão preservados. Todas as sessões da conta serão encerradas, inclusive em outras empresas.`
+          : `Vincular ${professionalConfirmation?.accountName ?? ""} (${professionalConfirmation?.accountEmail ?? ""}) a ${professionalConfirmation?.professionalName ?? ""}? A conta poderá consultar a agenda e comissões próprias desse profissional nas unidades já autorizadas, sem alterar o e-mail cadastral.`}
+        confirmLabel={professionalConfirmation?.input.operation === "unlink" ? "Desvincular" : "Confirmar vínculo"}
+        destructive={professionalConfirmation?.input.operation === "unlink"}
+        pending={isMutating}
+        onConfirm={confirmProfessionalAccountLink}
+      />
       <ConfirmDialog
         open={memberToRevoke !== null}
         onOpenChange={(open) => {
