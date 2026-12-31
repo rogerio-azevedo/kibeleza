@@ -665,6 +665,16 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
       id: cmd.id,
       commandNumber: 1,
       status: "open",
+      netTotalCents: 15000,
+    });
+    const agendaAppt2 = agendaBody.appointments.find(
+      (a: { id: string }) => a.id === appt2Id,
+    );
+    expect(agendaAppt2.linkedCommand).toEqual({
+      id: cmd.id,
+      commandNumber: 1,
+      status: "open",
+      netTotalCents: 15000,
     });
 
     // Garante ausência de campos de remuneração/comissão no DTO da recepção
