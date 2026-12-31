@@ -7,6 +7,10 @@ const nextConfig: NextConfig = {
   },
   cacheComponents: true,
   partialPrefetching: true,
+  outputFileTracingExcludes: {
+    "/*": ["./data/**/*", "./data", "./.env", "./.env.local"],
+    "next-server": ["./data/**/*", "./data", "./.env", "./.env.local"],
+  },
   turbopack: {
     rules: {
       "*.css": {

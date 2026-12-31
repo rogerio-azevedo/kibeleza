@@ -1,0 +1,18 @@
+# Private legacy exports and local secrets — NEVER upload or bundle to Vercel
+/data
+/data/**
+data/**
+
+# Local environment secrets
+.env
+.env.*
+!.env.example
+
+# Local build/test artifacts
+/coverage
+/.next
+/out
+/build
+*.tsbuildinfo
+.DS_Store
+*.pem

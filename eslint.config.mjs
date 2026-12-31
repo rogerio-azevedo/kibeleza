@@ -12,6 +12,8 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Private legacy exports: never lint or scan
+    "data/**",
   ]),
 ]);
 
