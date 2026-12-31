@@ -88,6 +88,10 @@ export type TipEntryKind = (typeof TIP_ENTRY_KINDS)[number];
 export const TIP_ENTRY_STATUSES = ["due", "settled", "reversed"] as const;
 export type TipEntryStatus = (typeof TIP_ENTRY_STATUSES)[number];
 
+export const COMMISSION_PAYOUT_STATUSES = ["confirmed", "reversed"] as const;
+export type CommissionPayoutStatus =
+  (typeof COMMISSION_PAYOUT_STATUSES)[number];
+
 /**
  * Política de comissionamento configurável por organização (Planos 04D/04E).
  * Proposta inicial padrão: base líquida do serviço após descontos (sem gorjeta/taxas)
@@ -249,9 +253,37 @@ export const commissionPayouts = pgTable(
     locationId: uuid("location_id").notNull(),
     professionalProfileId: uuid("professional_profile_id").notNull(),
     professionalNameSnapshot: text("professional_name_snapshot").notNull(),
+    fortnightKey: text("fortnight_key"),
+    periodStartDate: date("period_start_date", { mode: "string" }),
+    periodEndDate: date("period_end_date", { mode: "string" }),
     totalCommissionCents: integer("total_commission_cents").notNull(),
     totalTipsCents: integer("total_tips_cents").notNull().default(0),
+    totalAdjustmentsCents: integer("total_adjustments_cents")
+      .notNull()
+      .default(0),
+    totalConsumptionDeductionsCents: integer(
+      "total_consumption_deductions_cents",
+    )
+      .notNull()
+      .default(0),
+    totalAdvanceDeductionsCents: integer("total_advance_deductions_cents")
+      .notNull()
+      .default(0),
+    carryForwardDebtCents: integer("carry_forward_debt_cents")
+      .notNull()
+      .default(0),
     totalPayoutCents: integer("total_payout_cents").notNull(),
+    status: text("status")
+      .$type<CommissionPayoutStatus>()
+      .notNull()
+      .default("confirmed"),
+    reversedAt: timestamp("reversed_at", { withTimezone: true }),
+    reversedByUserId: text("reversed_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    reversalReason: text("reversal_reason"),
+    previewDigest: text("preview_digest"),
+    idempotencyKey: text("idempotency_key"),
     paymentReference: text("payment_reference"),
     notes: text("notes"),
     paidAt: timestamp("paid_at", { withTimezone: true }).notNull().defaultNow(),
@@ -282,10 +314,29 @@ export const commissionPayouts = pgTable(
       table.locationId,
       table.paidAt,
     ),
+    uniqueIndex("commission_payouts_org_loc_idem_uidx")
+      .on(table.organizationId, table.locationId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
     check("commission_payouts_tips_chk", sql`${table.totalTipsCents} >= 0`),
     check(
+      "commission_payouts_deductions_chk",
+      sql`${table.totalConsumptionDeductionsCents} >= 0 AND ${table.totalAdvanceDeductionsCents} >= 0 AND ${table.carryForwardDebtCents} >= 0`,
+    ),
+    check(
+      "commission_payouts_fortnight_chk",
+      sql`${table.fortnightKey} IS NULL OR ${table.fortnightKey} ~ '^[0-9]{4}-(0[1-9]|1[0-2])-Q[12]$'`,
+    ),
+    check(
+      "commission_payouts_status_chk",
+      sql`${table.status} IN ('confirmed', 'reversed')`,
+    ),
+    check(
+      "commission_payouts_reversal_chk",
+      sql`${table.status} <> 'reversed' OR (${table.reversalReason} IS NOT NULL AND length(btrim(${table.reversalReason})) >= 3)`,
+    ),
+    check(
       "commission_payouts_total_chk",
-      sql`${table.totalPayoutCents} = ${table.totalCommissionCents} + ${table.totalTipsCents} AND ${table.totalPayoutCents} >= 0`,
+      sql`${table.totalPayoutCents} = ${table.totalCommissionCents} + ${table.totalTipsCents} + ${table.totalAdjustmentsCents} - ${table.totalConsumptionDeductionsCents} - ${table.totalAdvanceDeductionsCents} AND ${table.totalPayoutCents} >= 0`,
     ),
   ],
 );

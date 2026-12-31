@@ -48,6 +48,7 @@ export const LEDGER_ENTRY_TYPES = [
   "transfer_in",
   "receivable_settlement",
   "payable_settlement",
+  "professional_advance",
   "refund",
   "adjustment",
 ] as const;
@@ -563,7 +564,7 @@ export const ledgerEntries = pgTable(
     index("ledger_entries_cmd_idx").on(table.organizationId, table.commandId),
     check(
       "ledger_entries_type_chk",
-      sql`${table.entryType} IN ('opening_balance', 'command_receipt', 'cash_supply', 'cash_withdrawal', 'transfer_out', 'transfer_in', 'receivable_settlement', 'payable_settlement', 'refund', 'adjustment')`,
+      sql`${table.entryType} IN ('opening_balance', 'command_receipt', 'cash_supply', 'cash_withdrawal', 'transfer_out', 'transfer_in', 'receivable_settlement', 'payable_settlement', 'professional_advance', 'refund', 'adjustment')`,
     ),
     check(
       "ledger_entries_direction_chk",

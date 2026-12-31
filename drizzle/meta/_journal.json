@@ -183,6 +183,13 @@
       "when": 1798750000000,
       "tag": "0025_commercial_conditions_04k",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1798760000000,
+      "tag": "0026_professional_consumption_settlement_04j",
+      "breakpoints": true
     }
   ]
 }

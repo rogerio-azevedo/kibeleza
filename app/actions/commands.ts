@@ -3,6 +3,7 @@
 import "server-only";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
+import type { CommandKind } from "@/db/schema/commands";
 import type { PersonStatus } from "@/db/schema/people";
 import { isDomainError } from "@/lib/errors";
 import { extractClientIp } from "@/modules/auth/rate-limit";
@@ -134,7 +135,9 @@ export async function updateProductAction(params: {
 export async function openCommandAction(params: {
   organizationSlug: string;
   locationSlug: string;
+  commandKind?: CommandKind;
   customerProfileId?: string | null;
+  consumerProfessionalProfileId?: string | null;
   appointmentIds?: string[];
   notes?: string | null;
   idempotencyKey?: string | null;
@@ -149,7 +152,10 @@ export async function openCommandAction(params: {
       organizationSlug: params.organizationSlug,
       locationSlug: params.locationSlug,
       input: {
+        commandKind: params.commandKind,
         customerProfileId: params.customerProfileId ?? null,
+        consumerProfessionalProfileId:
+          params.consumerProfessionalProfileId ?? null,
         appointmentIds: params.appointmentIds ?? [],
         notes: params.notes ?? null,
         idempotencyKey: params.idempotencyKey ?? null,

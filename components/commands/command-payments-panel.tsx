@@ -27,7 +27,11 @@ import {
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import type { CommandStatus } from "@/db/schema/commands";
+import type {
+  CommandKind,
+  CommandStatus,
+  ConsumptionSettlementMode,
+} from "@/db/schema/commands";
 import {
   calculateBpsCents,
   formatBpsPercentPtBr,
@@ -60,6 +64,8 @@ export function CommandPaymentsPanel({
   organizationSlug,
   locationSlug,
   commandId,
+  commandKind = "customer",
+  consumptionSettlementMode,
   commandStatus,
   commandVersion,
   canClose,
@@ -69,6 +75,7 @@ export function CommandPaymentsPanel({
   isLegacyCutover,
   unperformedCount,
   onCheckout,
+  onCloseCommissionDeduction,
   summary,
   methods,
   onPaymentsUpdated,
@@ -76,6 +83,8 @@ export function CommandPaymentsPanel({
   organizationSlug: string;
   locationSlug: string;
   commandId: string;
+  commandKind?: CommandKind;
+  consumptionSettlementMode?: ConsumptionSettlementMode;
   commandStatus: CommandStatus;
   commandVersion: number;
   canClose: boolean;
@@ -85,6 +94,7 @@ export function CommandPaymentsPanel({
   isLegacyCutover: boolean;
   unperformedCount: number;
   onCheckout: (nextSummary: CommandPaymentsSummaryDTO, nextVersion: number) => Promise<string | null>;
+  onCloseCommissionDeduction?: (nextVersion: number) => Promise<string | null>;
   summary: CommandPaymentsSummaryDTO;
   methods: PaymentMethodDTO[];
   onPaymentsUpdated: (
@@ -94,6 +104,10 @@ export function CommandPaymentsPanel({
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
+  const [consumptionModeChoice, setConsumptionModeChoice] = useState<
+    "standard_payment" | "commission_deduction"
+  >("standard_payment");
+  const isProfConsumption = commandKind === "professional_consumption";
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -140,9 +154,9 @@ export function CommandPaymentsPanel({
         (m) =>
           m.status === "active" &&
           (m.methodType !== "credit_receivable" ||
-            summary.permissions.canCreditSale),
+            (!isProfConsumption && summary.permissions.canCreditSale)),
       ),
-    [methods, summary.permissions.canCreditSale],
+    [methods, isProfConsumption, summary.permissions.canCreditSale],
   );
 
   const selectedMethod = useMemo(
@@ -377,12 +391,42 @@ export function CommandPaymentsPanel({
     (p) => p.status === "reversed" || p.status === "voided",
   );
 
+  function handleSubmitCommissionDeduction() {
+    if (
+      submitting.current ||
+      pending ||
+      parentPending ||
+      checkoutBlocked ||
+      !onCloseCommissionDeduction
+    ) {
+      return;
+    }
+    setFeedback(null);
+    submitting.current = true;
+    startTransition(async () => {
+      try {
+        const failure = await onCloseCommissionDeduction(commandVersion);
+        if (failure) setFeedback({ type: "error", message: failure });
+      } catch {
+        setFeedback({
+          type: "error",
+          message:
+            "Não foi possível encerrar descontando da comissão. Atualize a comanda antes de tentar novamente.",
+        });
+        router.refresh();
+      } finally {
+        submitting.current = false;
+      }
+    });
+  }
+
   return (
     <Card>
       <CardHeader className="px-3 py-3 sm:px-4">
         <CardTitle className="flex items-center gap-2 text-base">
           <CreditCard className="h-4 w-4 text-primary" aria-hidden="true" />
-          Pagamento {activePayments.length > 0 ? `(${activePayments.length} registrado(s))` : ""}
+          {isProfConsumption ? "Quitação de consumo profissional" : "Pagamento"}{" "}
+          {activePayments.length > 0 ? `(${activePayments.length} registrado(s))` : ""}
         </CardTitle>
       </CardHeader>
       <CardContent className="space-y-3 px-3 pb-3 sm:px-4 sm:pb-4">
@@ -392,6 +436,97 @@ export function CommandPaymentsPanel({
           >
             {feedback.message}
           </Alert>
+        ) : null}
+
+        {isProfConsumption &&
+        commandStatus === "closed" &&
+        consumptionSettlementMode === "commission_deduction" ? (
+          <Alert variant="info" title="Descontar da comissão">
+            Quitada por abatimento único de{" "}
+            <strong>{formatCurrencyCentsPtBr(summary.commandNetTotalCents)}</strong>{" "}
+            no acerto quinzenal do profissional consumidor. Sem entrada no caixa
+            e sem emissão fiscal.
+          </Alert>
+        ) : null}
+
+        {isProfConsumption && isMutable && canClose ? (
+          <div
+            className="grid grid-cols-2 rounded-[10px] border border-border bg-muted/50 p-1 text-xs font-medium"
+            role="radiogroup"
+            aria-label="Modalidade de quitação do consumo profissional"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={consumptionModeChoice === "standard_payment"}
+              onClick={() => setConsumptionModeChoice("standard_payment")}
+              className={`min-h-9 rounded-[8px] px-2.5 transition-colors cursor-pointer ${
+                consumptionModeChoice === "standard_payment"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted"
+              }`}
+            >
+              Pagamento normal
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={consumptionModeChoice === "commission_deduction"}
+              onClick={() => setConsumptionModeChoice("commission_deduction")}
+              className={`min-h-9 rounded-[8px] px-2.5 transition-colors cursor-pointer ${
+                consumptionModeChoice === "commission_deduction"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted"
+              }`}
+            >
+              Descontar da comissão
+            </button>
+          </div>
+        ) : null}
+
+        {isProfConsumption &&
+        isMutable &&
+        canClose &&
+        consumptionModeChoice === "commission_deduction" ? (
+          <div className="space-y-3 rounded-[10px] border border-info-border bg-info-surface/60 p-3 text-xs">
+            <p className="font-semibold text-foreground">
+              Abatimento direto no acerto quinzenal
+            </p>
+            <p className="text-muted-foreground">
+              Cria um débito único de{" "}
+              <strong className="text-foreground">
+                {formatCurrencyCentsPtBr(summary.commandNetTotalCents)}
+              </strong>{" "}
+              para o profissional consumidor, sem entrada fictícia no caixa e
+              sem emissão fiscal. O profissional executor mantém sua comissão
+              normalmente.
+            </p>
+            {activePayments.length > 0 ? (
+              <Alert variant="warning">
+                Remova os pagamentos já lançados abaixo antes de encerrar como
+                &ldquo;Descontar da comissão&rdquo;.
+              </Alert>
+            ) : null}
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              className="w-full"
+              disabled={
+                pending ||
+                parentPending ||
+                checkoutBlocked ||
+                activePayments.length > 0 ||
+                summary.commandNetTotalCents <= 0
+              }
+              onClick={handleSubmitCommissionDeduction}
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              {pending
+                ? "Encerrando..."
+                : `Encerrar descontando ${formatCurrencyCentsPtBr(summary.commandNetTotalCents)} da comissão`}
+            </Button>
+          </div>
         ) : null}
 
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -559,7 +694,13 @@ export function CommandPaymentsPanel({
           </div>
         )}
 
-        {isMutable && summary.permissions.canRecord && summary.remainingCents > 0 && availableMethods.length > 0 ? (
+        {isMutable &&
+        !(
+          isProfConsumption && consumptionModeChoice === "commission_deduction"
+        ) &&
+        summary.permissions.canRecord &&
+        summary.remainingCents > 0 &&
+        availableMethods.length > 0 ? (
         <div className="space-y-3 rounded-[10px] border border-border p-3">
           {sheetError ? <Alert variant="destructive">{sheetError}</Alert> : null}
 
@@ -743,7 +884,11 @@ export function CommandPaymentsPanel({
         </div>
         ) : null}
 
-        {isMutable && canClose ? (
+        {isMutable &&
+        canClose &&
+        !(
+          isProfConsumption && consumptionModeChoice === "commission_deduction"
+        ) ? (
           <div className="space-y-2 border-t border-border pt-3">
             {unperformedCount > 0 ? <Alert variant="warning">Há {unperformedCount} serviço(s) pendente(s). Confira os itens antes do recebimento.</Alert> : null}
             {isLegacyCutover ? <p className="text-xs text-info">Espelhamento AppBeleza: registre somente valores efetivamente recebidos, sem cobrar novamente. Emissão fiscal suspensa.</p> : null}

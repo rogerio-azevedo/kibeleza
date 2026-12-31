@@ -34,6 +34,14 @@ export type CommandOrigin = (typeof COMMAND_ORIGINS)[number];
 export const COMMAND_KINDS = ["customer", "professional_consumption"] as const;
 export type CommandKind = (typeof COMMAND_KINDS)[number];
 
+export const CONSUMPTION_SETTLEMENT_MODES = [
+  "none",
+  "direct_payment",
+  "commission_deduction",
+] as const;
+export type ConsumptionSettlementMode =
+  (typeof CONSUMPTION_SETTLEMENT_MODES)[number];
+
 export const COMMAND_STATUSES = [
   "open",
   "ready_for_payment",
@@ -266,6 +274,10 @@ export const commands = pgTable(
       .default("customer"),
     customerProfileId: uuid("customer_profile_id"),
     consumerProfessionalProfileId: uuid("consumer_professional_profile_id"),
+    consumptionSettlementMode: text("consumption_settlement_mode")
+      .$type<ConsumptionSettlementMode>()
+      .notNull()
+      .default("none"),
     isLegacyImport: boolean("is_legacy_import").notNull().default(false),
     legacyCommandCode: text("legacy_command_code"),
     originType: text("origin_type").$type<CommandOrigin>().notNull(),
@@ -393,6 +405,14 @@ export const commands = pgTable(
     check(
       "commands_owner_consistency_chk",
       sql`(${table.commandKind} = 'customer' AND ${table.consumerProfessionalProfileId} IS NULL AND (${table.customerProfileId} IS NOT NULL OR ${table.isLegacyImport} = true)) OR (${table.commandKind} = 'professional_consumption' AND ${table.consumerProfessionalProfileId} IS NOT NULL AND ${table.customerProfileId} IS NULL)`,
+    ),
+    check(
+      "commands_consumption_settlement_mode_chk",
+      sql`${table.consumptionSettlementMode} IN ('none', 'direct_payment', 'commission_deduction')`,
+    ),
+    check(
+      "commands_consumption_settlement_kind_chk",
+      sql`${table.consumptionSettlementMode} = 'none' OR ${table.commandKind} = 'professional_consumption'`,
     ),
     check(
       "commands_origin_chk",

@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ArrowDown,
   ArrowUp,
+  Calculator,
   ChevronLeft,
   ChevronRight,
   Coins,
@@ -14,6 +15,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Users,
+  Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
@@ -22,6 +24,8 @@ import {
   adjustCommissionEntryAction,
   createCommissionPayoutAction,
 } from "@/app/actions/commissions";
+import { FortnightlySettlementPanel } from "@/components/commissions/fortnightly-settlement-panel";
+import type { ProfessionalSettlementWorkspaceDTO } from "@/modules/professional-settlement/schemas";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -128,7 +132,9 @@ export function CommissionsReportManager({
   locationSlug,
   locationName,
   locationTimezone,
+  todayIso,
   report,
+  settlementWorkspace,
   initialTab = "summary",
   initialShowInactive = false,
 }: {
@@ -136,8 +142,16 @@ export function CommissionsReportManager({
   locationSlug: string;
   locationName: string;
   locationTimezone: string;
+  todayIso?: string;
   report: CommissionsReportDTO;
-  initialTab?: "summary" | "entries" | "tips" | "payouts";
+  settlementWorkspace?: ProfessionalSettlementWorkspaceDTO | null;
+  initialTab?:
+    | "summary"
+    | "entries"
+    | "tips"
+    | "payouts"
+    | "settlement"
+    | "advances";
   initialShowInactive?: boolean;
 }) {
   const router = useRouter();
@@ -156,7 +170,7 @@ export function CommissionsReportManager({
   const payNotesId = useId();
 
   const [activeTab, setActiveTab] = useState<
-    "summary" | "entries" | "tips" | "payouts"
+    "summary" | "entries" | "tips" | "payouts" | "settlement" | "advances"
   >(initialTab);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
   const [showInactive, setShowInactive] = useState(initialShowInactive);
@@ -616,6 +630,42 @@ export function CommissionsReportManager({
           <HandCoins className="h-4 w-4" aria-hidden="true" />
           Repasses recentes ({report.payouts.length})
         </button>
+
+        {settlementWorkspace ? (
+          <>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "settlement"}
+              onClick={() => setActiveTab("settlement")}
+              className={cn(
+                "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+                activeTab === "settlement"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-foreground hover:bg-secondary",
+              )}
+            >
+              <Calculator className="h-4 w-4" aria-hidden="true" />
+              Acerto quinzenal
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === "advances"}
+              onClick={() => setActiveTab("advances")}
+              className={cn(
+                "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+                activeTab === "advances"
+                  ? "bg-primary text-primary-foreground"
+                  : "bg-muted text-foreground hover:bg-secondary",
+              )}
+            >
+              <Wallet className="h-4 w-4" aria-hidden="true" />
+              Adiantamentos ({settlementWorkspace.advances.filter((a) => a.status === "active").length})
+            </button>
+          </>
+        ) : null}
       </div>
           <div className="flex shrink-0 items-center gap-2">
             <span className="hidden text-xs font-medium tabular-nums text-muted-foreground xl:inline" aria-label="Período aplicado">{appliedPeriodLabel}</span>
@@ -1101,6 +1151,20 @@ export function CommissionsReportManager({
             </CardContent>
           </Card>
         )
+      ) : null}
+
+      {settlementWorkspace &&
+      (activeTab === "settlement" || activeTab === "advances") ? (
+        <FortnightlySettlementPanel
+          organizationSlug={organizationSlug}
+          locationSlug={locationSlug}
+          locationTimezone={locationTimezone}
+          todayIso={todayIso ?? report.filters.endDate}
+          workspace={settlementWorkspace}
+          mode={activeTab}
+          canManagePayouts={report.canManagePayouts}
+          canAdjust={report.canAdjust}
+        />
       ) : null}
 
       {/* Sheet: Ajuste compensatório */}

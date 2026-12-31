@@ -57,9 +57,11 @@ export async function getAppointmentPackagePreview(params:Context & {appointment
   const today=getTodayIsoInTimeZone(scope.locationTimezone);
   const apptDate=utcToZonedDateMinute(appt.startsAt,scope.locationTimezone).dateIso;
   const consideredDate=today>apptDate?today:apptDate;
+  if(!appt.customerId) return {appointmentId:appt.id,serviceName:appt.serviceName,hasLegacyReference:false,status:"consultation_only",consideredDate,totalBalances:0,truncated:false,balances:[]};
+  const customerId=appt.customerId;
   // Snapshot consultive scoped only; do not expose imported source payload, sale/payment IDs or credits.
   const {rows,total}=await db.transaction(async tx=>{
-    const where=and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,appt.customerId));
+    const where=and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,customerId));
     const [count]=await tx.select({n:sql<number>`count(*)`.mapWith(Number)}).from(legacyPackageBalances).where(where);
     const rows=await tx.select(packageBalanceColumns).from(legacyPackageBalances).where(where)
       .orderBy(desc(operationalRemaining),asc(legacyPackageBalances.description),asc(legacyPackageBalances.id)).limit(100);

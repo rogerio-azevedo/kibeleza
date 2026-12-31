@@ -99,9 +99,14 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "product_categories",
         "product_location_stocks",
         "products",
+        "professional_advance_installments",
+        "professional_advances",
+        "professional_consumption_debits",
         "professional_profiles",
         "professional_schedule_exceptions",
         "professional_services",
+        "professional_settlement_adjustments",
+        "professional_settlement_deductions",
         "professional_weekly_schedules",
         "rate_limit",
         "receivables",
@@ -457,9 +462,69 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
       );
       await expect(pool.query(down0025)).rejects.toThrow(/Rollback 0025 bloqueado/);
 
+      // 0026 (04J): agendamento de consumo profissional sem auto-atendimento, débito único por comanda, adiantamento e proteção de rollback
+      const personA2 = await pool.query<{ id: string }>(
+        `INSERT INTO persons (organization_id, full_name, full_name_normalized, phone_raw, phone_e164) VALUES ($1, 'Colega Teste', 'colega teste', '(65) 99999-4444', '+5565999994444') RETURNING id;`,
+        [orgA.rows[0]!.id],
+      );
+      const staffA2 = await pool.query<{ id: string }>(
+        `INSERT INTO staff_members (organization_id, person_id, job_title) VALUES ($1, $2, 'Profissional') RETURNING id;`,
+        [orgA.rows[0]!.id, personA2.rows[0]!.id],
+      );
+      const profA2 = await pool.query<{ id: string }>(
+        `INSERT INTO professional_profiles (organization_id, person_id, staff_member_id, display_name) VALUES ($1, $2, $3, 'Prof B') RETURNING id;`,
+        [orgA.rows[0]!.id, personA2.rows[0]!.id, staffA2.rows[0]!.id],
+      );
+
+      // Bloqueia consumidor igual ao executor
+      await expect(
+        pool.query(
+          `INSERT INTO appointments (organization_id, location_id, appointment_kind, customer_profile_id, consumer_professional_profile_id, professional_profile_id, service_id, starts_at, ends_at, timezone, service_name_snapshot, duration_minutes_snapshot) VALUES ($1, $2, 'professional_consumption', NULL, $3, $3, $4, '2026-12-31T15:00:00Z', '2026-12-31T16:00:00Z', 'America/Cuiaba', 'Escova', 60);`,
+          [orgA.rows[0]!.id, locA.rows[0]!.id, profA.rows[0]!.id, svcA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/appointments_consumer_ne_executor_chk/);
+
+      // Permite agendamento de consumo profissional com consumidor != executor
+      await pool.query(
+        `INSERT INTO appointments (organization_id, location_id, appointment_kind, customer_profile_id, consumer_professional_profile_id, professional_profile_id, service_id, starts_at, ends_at, timezone, service_name_snapshot, duration_minutes_snapshot) VALUES ($1, $2, 'professional_consumption', NULL, $3, $4, $5, '2026-12-31T15:00:00Z', '2026-12-31T16:00:00Z', 'America/Cuiaba', 'Escova', 60);`,
+        [orgA.rows[0]!.id, locA.rows[0]!.id, profA2.rows[0]!.id, profA.rows[0]!.id, svcA.rows[0]!.id],
+      );
+
+      // Comanda de consumo profissional + débito único por comanda
+      const consCmdA = await pool.query<{ id: string }>(
+        `INSERT INTO commands (organization_id, location_id, command_number, command_kind, origin_type, customer_profile_id, consumer_professional_profile_id, consumption_settlement_mode, subtotal_services_cents, gross_subtotal_cents, net_total_cents, status, financial_status) VALUES ($1, $2, 2, 'professional_consumption', 'walk_in', NULL, $3, 'commission_deduction', 5000, 5000, 5000, 'closed', 'settled') RETURNING id;`,
+        [orgA.rows[0]!.id, locA.rows[0]!.id, profA2.rows[0]!.id],
+      );
+      await pool.query(
+        `INSERT INTO professional_consumption_debits (organization_id, location_id, professional_profile_id, professional_name_snapshot, command_id, command_number_snapshot, occurred_date, original_amount_cents, deducted_amount_cents, remaining_amount_cents) VALUES ($1, $2, $3, 'Prof B', $4, 2, '2026-12-31', 5000, 0, 5000);`,
+        [orgA.rows[0]!.id, locA.rows[0]!.id, profA2.rows[0]!.id, consCmdA.rows[0]!.id],
+      );
+      // Bloqueia débito duplicado na mesma comanda
+      await expect(
+        pool.query(
+          `INSERT INTO professional_consumption_debits (organization_id, location_id, professional_profile_id, professional_name_snapshot, command_id, command_number_snapshot, occurred_date, original_amount_cents, deducted_amount_cents, remaining_amount_cents) VALUES ($1, $2, $3, 'Prof B', $4, 2, '2026-12-31', 5000, 0, 5000);`,
+          [orgA.rows[0]!.id, locA.rows[0]!.id, profA2.rows[0]!.id, consCmdA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/prof_cons_debits_org_cmd_uq/);
+
+      // Bloqueia adiantamento com formato de quinzena inválido
+      await expect(
+        pool.query(
+          `INSERT INTO professional_advances (organization_id, location_id, professional_profile_id, professional_name_snapshot, total_amount_cents, installments_count, first_fortnight_key, disbursement_date, reason) VALUES ($1, $2, $3, 'Prof B', 10000, 2, '2026-13-Q1', '2026-12-20', 'Adiantamento teste');`,
+          [orgA.rows[0]!.id, locA.rows[0]!.id, profA2.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/prof_advances_fortnight_chk/);
+
+      // Bloqueia rollback 0026 quando há dados ativos
+      const down0026 = await readFile(
+        path.resolve(process.cwd(), "drizzle/rollback/0026_professional_consumption_settlement_04j_down.sql"),
+        "utf8",
+      );
+      await expect(pool.query(down0026)).rejects.toThrow(/Rollback 0026 bloqueado/);
+
       // Remove dados de teste para validar rollback limpo
       await pool.query(
-        "DELETE FROM person_commercial_condition_revisions; DELETE FROM person_commercial_conditions; DELETE FROM legacy_package_balances; DELETE FROM legacy_package_catalog; DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        "DELETE FROM professional_settlement_adjustments; DELETE FROM professional_settlement_deductions; DELETE FROM professional_advance_installments; DELETE FROM professional_advances; DELETE FROM professional_consumption_debits; DELETE FROM person_commercial_condition_revisions; DELETE FROM person_commercial_conditions; DELETE FROM legacy_package_balances; DELETE FROM legacy_package_catalog; DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
       // 5) Executa rollback SQL revisado na ordem reversa (0024 -> ... -> 0000)
@@ -606,6 +671,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
 
       const down0021=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0021_package_session_redemption_down.sql"),"utf8");
       const down0022=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0022_package_paid_allocation_down.sql"),"utf8");
+      await pool.query(down0026);
       await pool.query(down0025);
       await pool.query(await readFile(path.resolve(process.cwd(),"drizzle/rollback/0024_professional_portal_permissions_down.sql"),"utf8"));
       const priorRole = await pool.query<{permission_code:string}>("SELECT permission_code FROM role_permissions WHERE role_code='profissional' ORDER BY permission_code");

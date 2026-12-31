@@ -56,7 +56,7 @@ export async function readPackageAppointmentApproval(db:ReadDb,scope:Scope,a:App
   if(!packageRedemptionPilotEnabled(scope)||!eligibleLegacyAppointment(a,scope,forOpening)||await historicalReference(db,scope,a))return null;
   const [row]=await db.select().from(s.auditEvents).where(and(eq(s.auditEvents.organizationId,scope.organizationId),eq(s.auditEvents.locationId,scope.locationId),eq(s.auditEvents.targetId,a.id),eq(s.auditEvents.action,"package.appointment.approved"),eq(s.auditEvents.outcome,"succeeded"))).orderBy(desc(s.auditEvents.createdAt),desc(s.auditEvents.id)).limit(1);
   const p=approvalSchema.safeParse(row?.metadata);
-  if(!row||!p.success||p.data.fingerprint!==appointmentFingerprint(a)||p.data.dateIso!==getTodayIsoInTimeZone(scope.locationTimezone))return null;
+  if(!row||!p.success||p.data.fingerprint!==appointmentFingerprint(a)||p.data.dateIso!==getTodayIsoInTimeZone(scope.locationTimezone)||!a.customerProfileId)return null;
   const options=await eligibleOptions(db,scope,a.customerProfileId,a.serviceId);
   const option=options.find(x=>x.eligibilityId===p.data.eligibilityId&&x.serviceUnits===1);
   if(!option)return null;
@@ -79,7 +79,7 @@ export async function approvePackageAppointment(params:Context&{appointmentId:st
     await requirePackageActorTx(tx,sc,"services:manage",true);
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${`migration_05b:${scope.organizationId}`}))`);
     const [a]=await tx.select().from(s.appointments).where(and(eq(s.appointments.organizationId,scope.organizationId),eq(s.appointments.locationId,scope.locationId),eq(s.appointments.id,appointmentId))).for("update");
-    gate(a&&eligibleLegacyAppointment(a,scope,true)&&!await historicalReference(tx,scope,a),"Atendimento não é nova reserva pendente com marker genérico, sem histórico comercial.");
+    gate(a&&a.customerProfileId&&eligibleLegacyAppointment(a,scope,true)&&!await historicalReference(tx,scope,a),"Atendimento não é nova reserva pendente com marker genérico, sem histórico comercial.");
     const [linked]=await tx.select({id:s.commandItems.id}).from(s.commandItems).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.appointmentId,a.id))).limit(1);
     gate(!linked,"Atendimento já vinculado a comanda; preservar.");
     const opts=await eligibleOptions(tx,scope,a.customerProfileId,a.serviceId);
@@ -95,7 +95,7 @@ export async function getAppointmentOperationalPackage(params:Context&{appointme
   if(!a)return emptyAppointment;
   const [linked]=await db.select({id:s.commandItems.id}).from(s.commandItems).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.appointmentId,a.id))).limit(1);
   if(!a.isLegacyImport)return {...emptyAppointment,enabled:true,reason:"Agendamento novo: abra a comanda normalmente e selecione uma sessão elegível nela."};
-  if(linked||!eligibleLegacyAppointment(a,scope,true)||await historicalReference(db,scope,a))return {...emptyAppointment,enabled:true,reason:"Referência comercial, status ou data exige conciliação; não abrir pelo fluxo de pacote."};
+  if(!a.customerProfileId||linked||!eligibleLegacyAppointment(a,scope,true)||await historicalReference(db,scope,a))return {...emptyAppointment,enabled:true,reason:"Referência comercial, status ou data exige conciliação; não abrir pelo fluxo de pacote."};
   const opts=await eligibleOptions(db,scope,a.customerProfileId,a.serviceId),approval=await readPackageAppointmentApproval(db,scope,a,true);
   const manager=scope.roles.some(r=>r==="proprietario"||r==="gestor")&&scope.permissions.includes("services:manage");
   return {enabled:true,canApprove:manager,canOpen:scope.permissions.includes("commands:manage")&&!!approval,options:opts.filter(o=>o.serviceUnits===1),approvalId:approval?.id??null,requiredEligibilityId:approval?.eligibilityId??null,reason:opts.length?null:"Nenhum saldo aprovado para este serviço."};

@@ -46,6 +46,7 @@ export async function inspectLegacyCutoverGroup(db:Db,scope:Scope,code:string):P
   if(live.some(a=>!a.legacyAppointmentId||!a.itemId||!/^\d+$/.test(a.itemId)||a.price===null)||new Set(live.map(a=>a.itemId)).size!==live.length)return {eligible:false as const,reason:"Faltam IDs oficiais dos itens, ou preços válidos, para conferir esta comanda."};
   const ids=live.map(a=>a.id).sort();
   const customerId=live[0]!.customerId;
+  if(!customerId)return {eligible:false as const,reason:"Atendimento de consumo profissional não participa da virada legada de clientes."};
   const [existing]=await db.select({id:commands.id,locationId:commands.locationId,customerId:commands.customerProfileId,isLegacyImport:commands.isLegacyImport}).from(commands).where(and(eq(commands.organizationId,scope.organizationId),eq(commands.legacyCommandCode,code))).limit(1);
   if(existing){
     if(!existing.isLegacyImport&&existing.locationId===scope.locationId&&existing.customerId===customerId){

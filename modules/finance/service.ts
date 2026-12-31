@@ -45,6 +45,10 @@ import {
   handleReceivableSettledCommissionsTx,
 } from "@/modules/commissions/lifecycle";
 import { inspectCommandCommercialConditionsTx } from "@/modules/commercial-conditions/service";
+import {
+  recordProfessionalConsumptionDebitOnCloseTx,
+  reverseProfessionalConsumptionDebitOnRefundTx,
+} from "@/modules/professional-settlement/service";
 import { enqueueFiscalDocumentsOnCommandCloseTx } from "@/modules/fiscal/checkout-hook";
 import {applyPackageCheckoutTx,verifyPackageCheckoutRetryTx,validatePackageRefundTx,reversePackageRefundTx} from "@/modules/package-balances/checkout";
 import { dispatchFiscalJobsBestEffort } from "@/modules/fiscal/worker";
@@ -961,6 +965,18 @@ export async function closeCommandCheckout(params: {
         parsed.data.checkoutIdempotencyKey &&
         cmd.checkoutIdempotencyKey === parsed.data.checkoutIdempotencyKey
       ) {
+        const expectedMode =
+          parsed.data.settlementMode === "commission_deduction"
+            ? "commission_deduction"
+            : cmd.commandKind === "professional_consumption"
+              ? "direct_payment"
+              : "none";
+        if (cmd.consumptionSettlementMode !== expectedMode) {
+          throw new DomainError(
+            "CONFLICT",
+            "Esta chave de fechamento já foi utilizada com outra modalidade de quitação.",
+          );
+        }
         await verifyPackageCheckoutRetryTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey,parsed.data.expectedPayableCents);
         return { deduplicated: true };
       }
@@ -1055,6 +1071,139 @@ export async function closeCommandCheckout(params: {
           "CONFLICT",
           "As condições comerciais ou regras de comissão mudaram após o lançamento dos itens. Revalide os valores da comanda antes de finalizar o fechamento.",
         );
+      }
+
+      // =========================================================================
+      // MODALIDADE 04J: CONSUMO PROFISSIONAL -> "DESCONTAR DA COMISSÃO"
+      // Cria débito único do consumidor sem entrada fictícia no caixa e sem fiscal.
+      // =========================================================================
+      if (parsed.data.settlementMode === "commission_deduction") {
+        if (
+          cmd.commandKind !== "professional_consumption" ||
+          !cmd.consumerProfessionalProfileId
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "A modalidade 'Descontar da comissão' é exclusiva para comandas de consumo profissional.",
+          );
+        }
+        if (parsed.data.packageSelections.length > 0) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Comandas de consumo profissional não permitem resgate de pacotes.",
+          );
+        }
+        if (activeItems.length === 0 || cmd.netTotalCents <= 0) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "A comanda precisa ter serviços ativos com total líquido maior que zero para ser fechada.",
+          );
+        }
+        if (activeItems.some((item) => item.itemType !== "service")) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Comandas de consumo profissional para desconto em comissão suportam apenas serviços.",
+          );
+        }
+
+        const existingStaged = await tx
+          .select({ id: commandPayments.id })
+          .from(commandPayments)
+          .where(
+            and(
+              eq(commandPayments.organizationId, scope.organizationId),
+              eq(commandPayments.locationId, scope.locationId),
+              eq(commandPayments.commandId, cmd.id),
+              eq(commandPayments.status, "staged"),
+            ),
+          )
+          .limit(1);
+
+        if (existingStaged.length > 0) {
+          throw new DomainError(
+            "CONFLICT",
+            "Remova os pagamentos lançados antes de encerrar como 'Descontar da comissão' para evitar cobrança duplicada.",
+          );
+        }
+
+        const debit = await recordProfessionalConsumptionDebitOnCloseTx({
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          commandNumber: cmd.commandNumber,
+          consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+          occurredDate: todayIso,
+          amountCents: cmd.netTotalCents,
+          actorUserId: params.actor.userId,
+        });
+
+        await tx
+          .update(commands)
+          .set({
+            status: "closed",
+            financialStatus: "settled",
+            consumptionSettlementMode: "commission_deduction",
+            closedAt: now,
+            closedByUserId: params.actor.userId,
+            checkoutIdempotencyKey: parsed.data.checkoutIdempotencyKey,
+            version: cmd.version + 1,
+            updatedAt: now,
+          })
+          .where(
+            and(
+              eq(commands.organizationId, scope.organizationId),
+              eq(commands.id, cmd.id),
+            ),
+          );
+
+        await tx.insert(commandHistoryEvents).values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          eventType: "closed",
+          actorUserId: params.actor.userId,
+          summary: `Comanda #${cmd.commandNumber} de consumo profissional encerrada para desconto em comissão de ${debit.consumerName} (${formatCurrencyCentsPtBr(cmd.netTotalCents)} · sem entrada no caixa).`,
+          beforeSnapshot: {
+            status: cmd.status,
+            financialStatus: cmd.financialStatus,
+          },
+          afterSnapshot: {
+            status: "closed",
+            financialStatus: "settled",
+            consumptionSettlementMode: "commission_deduction",
+            consumptionDebitId: debit.debitId,
+            netTotalCents: cmd.netTotalCents,
+            servicesAutoRealized: autoRealized.length,
+          },
+        });
+
+        const closedHookPayload = {
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          locationTimezone: scope.locationTimezone,
+          commandId: cmd.id,
+          actorUserId: params.actor.userId,
+          closedAt: now,
+          closedDateIso: todayIso,
+          allPaymentsImmediate: true,
+          settledRatioNumerator: cmd.netTotalCents,
+          settledRatioDenominator: cmd.netTotalCents,
+        };
+        await handleCommandClosedInventoryTx(closedHookPayload);
+        await handleCommandClosedCommissionsTx(closedHookPayload);
+        // Fiscal estritamente omitido para consumo profissional (sem emissão nem simulação).
+
+        const hooks = getFinanceLifecycleHooks();
+        if (hooks.onCommandClosed) {
+          await hooks.onCommandClosed(closedHookPayload);
+        }
+
+        return {
+          deduplicated: false,
+          enqueuedFiscalDocumentIds: [] as string[],
+        };
       }
 
       const packageResult=await applyPackageCheckoutTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey??undefined,parsed.data.expectedPayableCents,todayIso,now);
@@ -1234,7 +1383,7 @@ export async function closeCommandCheckout(params: {
             direction: "in",
             amountCents: pay.appliedAmountCents,
             signedAmountCents: pay.appliedAmountCents,
-            affectsRevenue: true,
+            affectsRevenue: cmd.commandKind === "customer",
             description: `Comanda #${cmd.commandNumber} · ${pay.methodNameSnapshot}`,
             occurredAt: now,
             recordedByUserId: params.actor.userId,
@@ -1264,7 +1413,7 @@ export async function closeCommandCheckout(params: {
             direction: "in",
             amountCents: pay.netAmountCents,
             signedAmountCents: pay.netAmountCents,
-            affectsRevenue: true,
+            affectsRevenue: cmd.commandKind === "customer",
             description: `Comanda #${cmd.commandNumber} · ${pay.methodNameSnapshot}`,
             occurredAt: now,
             recordedByUserId: params.actor.userId,
@@ -1337,6 +1486,10 @@ export async function closeCommandCheckout(params: {
         .set({
           status: "closed",
           financialStatus,
+          consumptionSettlementMode:
+            cmd.commandKind === "professional_consumption"
+              ? "direct_payment"
+              : "none",
           closedAt: now,
           closedByUserId: params.actor.userId,
           checkoutIdempotencyKey: parsed.data.checkoutIdempotencyKey,
@@ -1730,6 +1883,17 @@ export async function refundClosedCommand(params: {
       actorUserId: params.actor.userId,
       reason: parsed.data.reason,
     };
+    if (cmd.consumptionSettlementMode === "commission_deduction") {
+      await reverseProfessionalConsumptionDebitOnRefundTx({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        occurredDate: getTodayIsoInTimeZone(scope.locationTimezone),
+        reason: parsed.data.reason,
+        actorUserId: params.actor.userId,
+      });
+    }
     await reversePackageRefundTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd.id,packagePrior,parsed.data.reason);
     await handleCommandRefundedCommissionsTx(refundHookPayload);
 

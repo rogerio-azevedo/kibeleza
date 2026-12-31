@@ -1,6 +1,7 @@
 import "server-only";
 import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { and, asc, desc, eq, gte, inArray, lt, ne } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { getDb } from "@/db";
 import {
   appointments,
@@ -156,29 +157,39 @@ export async function getUnitHomeDashboard(params: {
     let ownTipsDue: number | null = null;
 
     if (ownProf && canViewOwnSchedule) {
+      const consumerProf = alias(professionalProfiles, "consumer_prof");
       const rows = await db
         .select({
           id: appointments.id,
+          appointmentKind: appointments.appointmentKind,
           customerProfileId: appointments.customerProfileId,
           customerName: persons.fullName,
+          consumerProfName: consumerProf.displayName,
           customerPhone: persons.phoneRaw,
           serviceName: appointments.serviceNameSnapshot,
           startsAt: appointments.startsAt,
           status: appointments.status,
         })
         .from(appointments)
-        .innerJoin(
+        .leftJoin(
           customerProfiles,
           and(
             eq(customerProfiles.organizationId, appointments.organizationId),
             eq(customerProfiles.id, appointments.customerProfileId),
           ),
         )
-        .innerJoin(
+        .leftJoin(
           persons,
           and(
             eq(persons.organizationId, customerProfiles.organizationId),
             eq(persons.id, customerProfiles.personId),
+          ),
+        )
+        .leftJoin(
+          consumerProf,
+          and(
+            eq(consumerProf.organizationId, appointments.organizationId),
+            eq(consumerProf.id, appointments.consumerProfessionalProfileId),
           ),
         )
         .where(
@@ -199,9 +210,15 @@ export async function getUnitHomeDashboard(params: {
 
       todayAppts = rows.map((r) => ({
         appointmentId: r.id,
-        customerProfileId: r.customerProfileId,
-        customerName: r.customerName,
-        customerPhone: canViewClients ? r.customerPhone ?? PENDING_PHONE_DISPLAY : "",
+        customerProfileId: r.customerProfileId ?? "",
+        customerName:
+          r.appointmentKind === "professional_consumption"
+            ? `${r.consumerProfName ?? "Profissional"} (Consumo prof.)`
+            : (r.customerName ?? "Cliente"),
+        customerPhone:
+          r.appointmentKind === "customer" && canViewClients
+            ? (r.customerPhone ?? PENDING_PHONE_DISPLAY)
+            : "",
         serviceName: r.serviceName,
         professionalName: ownProf.displayName,
         startTimeLabel: formatUtcToTimeInTz(r.startsAt, tz),
@@ -344,6 +361,7 @@ export async function getUnitHomeDashboard(params: {
   // =========================================================================
   // MODO RECEPÇÃO / GESTÃO ("ALÔ, TEM DINHEIRO AQUI!")
   // =========================================================================
+  const dashConsumerProf = alias(professionalProfiles, "dash_consumer_prof");
   const [
     openCommandsRows,
     todayApptsRows,
@@ -398,8 +416,10 @@ export async function getUnitHomeDashboard(params: {
       ? db
           .select({
             id: appointments.id,
+            appointmentKind: appointments.appointmentKind,
             customerProfileId: appointments.customerProfileId,
             customerName: persons.fullName,
+            consumerProfName: dashConsumerProf.displayName,
             customerPhone: persons.phoneRaw,
             serviceName: appointments.serviceNameSnapshot,
             professionalName: professionalProfiles.displayName,
@@ -408,18 +428,25 @@ export async function getUnitHomeDashboard(params: {
             priceCents: appointments.priceCentsSnapshot,
           })
           .from(appointments)
-          .innerJoin(
+          .leftJoin(
             customerProfiles,
             and(
               eq(customerProfiles.organizationId, appointments.organizationId),
               eq(customerProfiles.id, appointments.customerProfileId),
             ),
           )
-          .innerJoin(
+          .leftJoin(
             persons,
             and(
               eq(persons.organizationId, customerProfiles.organizationId),
               eq(persons.id, customerProfiles.personId),
+            ),
+          )
+          .leftJoin(
+            dashConsumerProf,
+            and(
+              eq(dashConsumerProf.organizationId, appointments.organizationId),
+              eq(dashConsumerProf.id, appointments.consumerProfessionalProfileId),
             ),
           )
           .innerJoin(
@@ -552,6 +579,7 @@ export async function getUnitHomeDashboard(params: {
           .where(
             and(
               eq(appointments.organizationId, scope.organizationId),
+              eq(appointments.appointmentKind, "customer"),
               eq(appointments.status, "completed"),
             ),
           )
@@ -603,6 +631,7 @@ export async function getUnitHomeDashboard(params: {
           .where(
             and(
               eq(appointments.organizationId, scope.organizationId),
+              eq(appointments.appointmentKind, "customer"),
               gte(appointments.startsAt, startOfTodayUtc),
               inArray(appointments.status, ["scheduled", "confirmed"]),
             ),
@@ -652,15 +681,19 @@ export async function getUnitHomeDashboard(params: {
 
   for (const a of todayApptsRows) {
     const hasCmd = linkedApptSet.has(a.id);
+    const resolvedName =
+      a.appointmentKind === "professional_consumption"
+        ? `${a.consumerProfName ?? "Profissional"} (Consumo prof.)`
+        : (a.customerName ?? "Cliente");
     if (a.status === "confirmed") appointmentsTodayConfirmed += 1;
     else if (a.status === "scheduled") appointmentsTodayPending += 1;
     else if (a.status === "completed") {
       appointmentsTodayCompleted += 1;
-      if (!hasCmd) {
+      if (!hasCmd && a.customerProfileId) {
         completedTodayWithoutCommand.push({
           appointmentId: a.id,
           customerProfileId: a.customerProfileId,
-          customerName: a.customerName,
+          customerName: resolvedName,
           serviceName: a.serviceName,
           professionalName: a.professionalName,
           startTimeLabel: formatUtcToTimeInTz(a.startsAt, tz),
@@ -671,9 +704,12 @@ export async function getUnitHomeDashboard(params: {
 
     todaySchedule.push({
       appointmentId: a.id,
-      customerProfileId: a.customerProfileId,
-      customerName: a.customerName,
-      customerPhone: a.customerPhone ?? PENDING_PHONE_DISPLAY,
+      customerProfileId: a.customerProfileId ?? "",
+      customerName: resolvedName,
+      customerPhone:
+        a.appointmentKind === "customer"
+          ? (a.customerPhone ?? PENDING_PHONE_DISPLAY)
+          : "",
       serviceName: a.serviceName,
       professionalName: a.professionalName,
       startTimeLabel: formatUtcToTimeInTz(a.startsAt, tz),
@@ -686,6 +722,7 @@ export async function getUnitHomeDashboard(params: {
   const upcomingCustomerSet = new Set<string>();
   const upcomingCustomerServiceSet = new Set<string>();
   for (const u of upcomingApptsRows) {
+    if (!u.customerProfileId) continue;
     upcomingCustomerSet.add(u.customerProfileId);
     upcomingCustomerServiceSet.add(`${u.customerProfileId}:${u.serviceId}`);
   }
@@ -728,6 +765,7 @@ export async function getUnitHomeDashboard(params: {
   };
 
   for (const h of historicalCompletedAppts) {
+    if (!h.customerProfileId) continue;
     registerVisit(
       h.customerProfileId,
       h.serviceId,

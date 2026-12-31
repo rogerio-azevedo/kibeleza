@@ -173,6 +173,7 @@ export async function closeCommandCheckoutAction(params: {
   checkoutIdempotencyKey?: string | null;
   packageSelections?:PackageSelection[];
   expectedPayableCents?:number;
+  settlementMode?: "standard_payment" | "commission_deduction";
 }): Promise<FinanceMutationResult<CommandDetailDTO>> {
   try {
     const hdrs = await headers();
@@ -187,6 +188,7 @@ export async function closeCommandCheckoutAction(params: {
         checkoutIdempotencyKey: params.checkoutIdempotencyKey ?? null,
         packageSelections:params.packageSelections??[],
         expectedPayableCents:params.expectedPayableCents,
+        settlementMode: params.settlementMode ?? "standard_payment",
       },
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),

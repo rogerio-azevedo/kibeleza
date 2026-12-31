@@ -7,10 +7,13 @@ import { CommissionsReportManager } from "@/components/commissions/commissions-r
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isDomainError } from "@/lib/errors";
+import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CommissionsReportDTO } from "@/modules/commissions/schemas";
 import { getCommissionsReport } from "@/modules/commissions/service";
+import type { ProfessionalSettlementWorkspaceDTO } from "@/modules/professional-settlement/schemas";
+import { getProfessionalSettlementWorkspace } from "@/modules/professional-settlement/service";
 
 export const instant = false;
 
@@ -80,21 +83,29 @@ async function CommissionsPageContent({
   }
 
   let report: CommissionsReportDTO | null = null;
+  let settlementWorkspace: ProfessionalSettlementWorkspaceDTO | null = null;
   try {
-    report = await getCommissionsReport({
-      actor,
-      organizationSlug,
-      locationSlug,
-      period: sp.period,
-      startDate: sp.startDate,
-      endDate: sp.endDate,
-      professionalProfileId: sp.professionalProfileId,
-      serviceId: sp.serviceId,
-      status: sp.status,
-      entryPage: Number(sp.entryPage ?? "1"),
-      tipPage: Number(sp.tipPage ?? "1"),
-      pageSize: sp.pageSize === "25" ? 25 : 50,
-    });
+    [report, settlementWorkspace] = await Promise.all([
+      getCommissionsReport({
+        actor,
+        organizationSlug,
+        locationSlug,
+        period: sp.period,
+        startDate: sp.startDate,
+        endDate: sp.endDate,
+        professionalProfileId: sp.professionalProfileId,
+        serviceId: sp.serviceId,
+        status: sp.status,
+        entryPage: Number(sp.entryPage ?? "1"),
+        tipPage: Number(sp.tipPage ?? "1"),
+        pageSize: sp.pageSize === "25" ? 25 : 50,
+      }),
+      getProfessionalSettlementWorkspace({
+        actor,
+        organizationSlug,
+        locationSlug,
+      }),
+    ]);
   } catch (error) {
     if (!isDomainError(error) || error.code !== "FORBIDDEN") {
       throw error;
@@ -110,6 +121,8 @@ async function CommissionsPageContent({
     );
   }
 
+  const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
+
   return (
     <CommissionsReportManager
       key={JSON.stringify([report.filters, sp.showInactive === "1"])}
@@ -117,9 +130,19 @@ async function CommissionsPageContent({
       locationSlug={scope.locationSlug}
       locationName={scope.locationName}
       locationTimezone={scope.locationTimezone}
+      todayIso={todayIso}
       report={report}
+      settlementWorkspace={settlementWorkspace}
       initialShowInactive={sp.showInactive === "1"}
-      initialTab={sp.tab === "entries" || sp.tab === "tips" || sp.tab === "payouts" ? sp.tab : "summary"}
+      initialTab={
+        sp.tab === "entries" ||
+        sp.tab === "tips" ||
+        sp.tab === "payouts" ||
+        sp.tab === "settlement" ||
+        sp.tab === "advances"
+          ? sp.tab
+          : "summary"
+      }
     />
   );
 }

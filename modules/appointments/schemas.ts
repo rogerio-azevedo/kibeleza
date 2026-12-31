@@ -1,7 +1,9 @@
 import { z } from "zod";
 import {
+  APPOINTMENT_KINDS,
   APPOINTMENT_STATUSES,
   BOOKING_SOURCES,
+  type AppointmentKind,
   type AppointmentStatus,
   type BookingSource,
   type LegacyAppointmentExceptionFlag,
@@ -78,24 +80,85 @@ const optionalNotesSchema = z
     return t.length > 0 ? t.slice(0, 500) : null;
   });
 
-export const createAppointmentInputSchema = z.object({
-  customerProfileId: z.string().uuid("Selecione um cliente válido."),
-  professionalProfileId: z.string().uuid("Selecione um profissional válido."),
-  serviceId: z.string().uuid("Selecione um serviço válido."),
-  date: z
-    .string()
-    .trim()
-    .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
-  startTime: startTimeSchema,
-  bookingSource: z.enum(BOOKING_SOURCES).optional().default("reception"),
-  isSqueezeIn: z.boolean().optional().default(false),
-  notes: optionalNotesSchema,
-  idempotencyKey: z
-    .string()
-    .optional()
-    .nullable()
-    .transform((v) => (v && v.trim() ? v.trim().slice(0, 120) : null)),
-});
+const optionalUuidSchema = z
+  .string()
+  .optional()
+  .nullable()
+  .transform((v) => (v && v.trim() ? v.trim() : null))
+  .refine(
+    (v) => v === null || z.string().uuid().safeParse(v).success,
+    "Identificador inválido.",
+  );
+
+export const createAppointmentInputSchema = z
+  .object({
+    appointmentKind: z.enum(APPOINTMENT_KINDS).optional().default("customer"),
+    customerProfileId: optionalUuidSchema,
+    consumerProfessionalProfileId: optionalUuidSchema,
+    professionalProfileId: z
+      .string()
+      .uuid("Selecione um profissional executor válido."),
+    serviceId: z.string().uuid("Selecione um serviço válido."),
+    date: z
+      .string()
+      .trim()
+      .refine(isValidIsoDateString, "Informe uma data válida (AAAA-MM-DD)."),
+    startTime: startTimeSchema,
+    bookingSource: z.enum(BOOKING_SOURCES).optional().default("reception"),
+    isSqueezeIn: z.boolean().optional().default(false),
+    notes: optionalNotesSchema,
+    idempotencyKey: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.trim() ? v.trim().slice(0, 120) : null)),
+  })
+  .superRefine((val, ctx) => {
+    if (val.appointmentKind === "customer") {
+      if (!val.customerProfileId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["customerProfileId"],
+          message: "Selecione um cliente válido.",
+        });
+      }
+      if (val.consumerProfessionalProfileId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["consumerProfessionalProfileId"],
+          message:
+            "Agendamento de cliente não pode informar profissional consumidor.",
+        });
+      }
+    } else {
+      if (!val.consumerProfessionalProfileId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["consumerProfessionalProfileId"],
+          message: "Selecione o profissional consumidor da unidade.",
+        });
+      }
+      if (val.customerProfileId) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["customerProfileId"],
+          message:
+            "Agendamento de consumo profissional não deve informar cliente.",
+        });
+      }
+      if (
+        val.consumerProfessionalProfileId &&
+        val.consumerProfessionalProfileId === val.professionalProfileId
+      ) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ["professionalProfileId"],
+          message:
+            "O profissional consumidor não pode ser o mesmo profissional executor do atendimento.",
+        });
+      }
+    }
+  });
 
 export const rescheduleAppointmentInputSchema = z.object({
   expectedVersion: z.coerce
@@ -155,7 +218,9 @@ export type AppointmentDTO = {
   id: string;
   locationId: string;
   locationName: string;
-  customerProfileId: string;
+  appointmentKind: AppointmentKind;
+  customerProfileId: string | null;
+  consumerProfessionalProfileId: string | null;
   customerName: string;
   customerPhoneDisplay: string | null;
   professionalProfileId: string;
@@ -244,6 +309,11 @@ export type DayAgendaBoardDTO = {
   isOwnScheduleOnly: boolean;
   ownProfessionalMissing: boolean;
   professionals: AgendaProfessionalColumnDTO[];
+  activeUnitProfessionals: Array<{
+    professionalProfileId: string;
+    displayName: string;
+    specialty: string | null;
+  }>;
   appointments: AppointmentDTO[];
   bookableServices: AgendaBookableServiceDTO[];
 };

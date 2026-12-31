@@ -25,7 +25,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CommandStatus } from "@/db/schema/commands";
+import type { CommandKind, CommandStatus } from "@/db/schema/commands";
 import { cn } from "@/lib/cn";
 import { formatDateTimePtBr } from "@/lib/format";
 import { formatCurrencyCentsPtBr } from "@/lib/money";
@@ -124,6 +124,7 @@ export function CommandsDirectory({
   currentMonth,
   periodError,
   professionals,
+  activeUnitProfessionals = [],
   canManageCommands,
   canManageCustomers,
 }: {
@@ -141,6 +142,11 @@ export function CommandsDirectory({
   currentMonth: CommandPeriod & { mode: "month" };
   periodError?: string;
   professionals: CommandListPageDTO["professionalOptions"];
+  activeUnitProfessionals?: Array<{
+    professionalProfileId: string;
+    displayName: string;
+    specialty: string | null;
+  }>;
   canManageCommands: boolean;
   canManageCustomers: boolean;
 }) {
@@ -157,8 +163,11 @@ export function CommandsDirectory({
   const [filterError, setFilterError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
 
-  // Sheet: Nova comanda avulsa
+  // Sheet: Nova comanda avulsa (Cliente padrão | Profissional consumo interno)
   const [openSheet, setOpenSheet] = useState(false);
+  const [newCmdKind, setNewCmdKind] = useState<CommandKind>("customer");
+  const [selectedConsumerProfId, setSelectedConsumerProfId] = useState("");
+  const consumerProfSelectId = useId();
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerResults, setCustomerResults] = useState<CustomerSummaryDTO[]>(
     [],
@@ -182,16 +191,23 @@ export function CommandsDirectory({
 
   const commands = data.items;
   const { counts } = data;
-  const { search = "", status: statusFilter = "all", professionalProfileId: profFilter = "" } = filters;
+  const {
+    search = "",
+    status: statusFilter = "all",
+    commandKind: kindFilter = "customer",
+    professionalProfileId: profFilter = "",
+  } = filters;
   function buildUrl(next: CommandListFilters & { page?: number; pageSize?: number; periodMode?: CommandPeriodMode }) {
     const params = new URLSearchParams();
     const s = (next.search ?? search ?? "").trim();
     const st = next.status ?? statusFilter;
+    const kind = next.commandKind ?? kindFilter;
     const mode = next.periodMode ?? period.mode;
     const from = next.dateFrom ?? period.from;
     const to = next.dateTo ?? period.to;
     const prof = next.professionalProfileId ?? profFilter;
     const ps = next.pageSize ?? data.pageSize;
+    if (kind === "professional_consumption") params.set("tipo", "consumo");
     if (s) params.set("busca", s);
     if (st && st !== "all") params.set("situacao", st);
     if (mode === "all") params.set("periodo", "todos");
@@ -421,6 +437,8 @@ export function CommandsDirectory({
   }
 
   function openNewCommandSheet() {
+    setNewCmdKind("customer");
+    setSelectedConsumerProfId("");
     setSelectedCustomer(null);
     setCustomerQuery("");
     setCustomerResults([]);
@@ -434,8 +452,12 @@ export function CommandsDirectory({
   }
 
   function handleCreateWalkInCommand() {
-    if (!selectedCustomer) {
+    if (newCmdKind === "customer" && !selectedCustomer) {
       setSheetError("Selecione um cliente ou faça o cadastro rápido.");
+      return;
+    }
+    if (newCmdKind === "professional_consumption" && !selectedConsumerProfId) {
+      setSheetError("Selecione um profissional ativo da unidade.");
       return;
     }
     setSheetError(null);
@@ -443,8 +465,14 @@ export function CommandsDirectory({
       const res = await openCommandAction({
         organizationSlug,
         locationSlug,
-        customerProfileId: selectedCustomer.id,
-        appointmentIds: selectedApptIds,
+        commandKind: newCmdKind,
+        customerProfileId:
+          newCmdKind === "customer" ? selectedCustomer!.id : null,
+        consumerProfessionalProfileId:
+          newCmdKind === "professional_consumption"
+            ? selectedConsumerProfId
+            : null,
+        appointmentIds: newCmdKind === "customer" ? selectedApptIds : [],
         notes: walkInNotes.trim() || null,
         idempotencyKey,
       });
@@ -518,10 +546,48 @@ export function CommandsDirectory({
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
-        <h1 className="min-w-0 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
-          Comandas
-        </h1>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="min-w-0 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+            Comandas
+          </h1>
+          <nav
+            className="inline-flex rounded-[10px] border border-border bg-muted/50 p-0.5 text-xs"
+            aria-label="Tipo de comandas"
+          >
+            <Link
+              href={buildUrl({ commandKind: "customer", page: 1 })}
+              aria-current={
+                kindFilter !== "professional_consumption" ? "page" : undefined
+              }
+              className={cn(
+                "inline-flex min-h-8 items-center rounded-[8px] px-3 font-medium transition-colors",
+                kindFilter !== "professional_consumption"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted",
+              )}
+            >
+              Clientes
+            </Link>
+            <Link
+              href={buildUrl({
+                commandKind: "professional_consumption",
+                page: 1,
+              })}
+              aria-current={
+                kindFilter === "professional_consumption" ? "page" : undefined
+              }
+              className={cn(
+                "inline-flex min-h-8 items-center rounded-[8px] px-3 font-medium transition-colors",
+                kindFilter === "professional_consumption"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted",
+              )}
+            >
+              Consumo profissional
+            </Link>
+          </nav>
+        </div>
         {canManageCommands ? (
           <Button variant="primary" size="sm" className="min-h-11 shrink-0 md:min-h-9" onClick={openNewCommandSheet}>
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -689,6 +755,12 @@ export function CommandsDirectory({
                         <div className="flex flex-wrap gap-1">
                           <Badge className="max-w-full whitespace-normal px-1.5 md:px-2.5" variant={commandStatusVariant(cmd.status)}>{COMMAND_STATUS_LABELS[cmd.status]}</Badge>
                           <Badge variant="outline">{COMMAND_ORIGIN_LABELS[cmd.originType]}</Badge>
+                          {cmd.commandKind === "professional_consumption" ? (
+                            <Badge variant="secondary">Consumo prof.</Badge>
+                          ) : null}
+                          {cmd.consumptionSettlementMode === "commission_deduction" ? (
+                            <Badge variant="info">Descontado da comissão</Badge>
+                          ) : null}
                           {cmd.unperformedServicesCount > 0 && cmd.status !== "cancelled" ? (
                             <Badge variant="warning" className="max-w-full whitespace-normal px-1.5 md:px-2.5">
                               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
@@ -725,17 +797,96 @@ export function CommandsDirectory({
             </>
           )}
 
-      {/* Sheet: Nova comanda avulsa */}
+      {/* Sheet: Nova comanda avulsa (Cliente padrão | Profissional) */}
       <Sheet
         open={openSheet}
         onOpenChange={setOpenSheet}
         size="md"
-        title="Nova comanda avulsa"
-        description="Selecione um cliente do salão ou faça um cadastro rápido na recepção. Se houver agendamentos do dia sem comanda, você pode agrupá-los explicitamente."
+        title="Nova comanda"
+        description="Escolha Cliente (padrão) ou Profissional para consumo interno da equipe, sem duplicar cadastro."
       >
         <div className="space-y-4">
           {sheetError ? <Alert variant="destructive">{sheetError}</Alert> : null}
 
+          <div
+            className="grid grid-cols-2 rounded-[10px] border border-border bg-muted/50 p-1 text-xs font-medium"
+            role="radiogroup"
+            aria-label="Titular da comanda"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={newCmdKind === "customer"}
+              onClick={() => {
+                setNewCmdKind("customer");
+                setSelectedConsumerProfId("");
+                setSheetError(null);
+              }}
+              className={cn(
+                "min-h-9 rounded-[8px] px-3 transition-colors cursor-pointer",
+                newCmdKind === "customer"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted",
+              )}
+            >
+              Cliente
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={newCmdKind === "professional_consumption"}
+              onClick={() => {
+                setNewCmdKind("professional_consumption");
+                setSelectedCustomer(null);
+                setCustomerQuery("");
+                setCustomerResults([]);
+                setGroupableAppts([]);
+                setSelectedApptIds([]);
+                setQuickCreateOpen(false);
+                setSheetError(null);
+              }}
+              className={cn(
+                "min-h-9 rounded-[8px] px-3 transition-colors cursor-pointer",
+                newCmdKind === "professional_consumption"
+                  ? "bg-primary text-primary-foreground"
+                  : "text-foreground hover:bg-muted",
+              )}
+            >
+              Profissional
+            </button>
+          </div>
+
+          {newCmdKind === "professional_consumption" ? (
+            <div className="space-y-2">
+              <Field
+                label="Profissional consumidor (ativo nesta unidade)"
+                htmlFor={consumerProfSelectId}
+                required
+                hint="Separado do faturamento de clientes e sem duplicar ficha. O executor do serviço deverá ser outro profissional."
+              >
+                <select
+                  id={consumerProfSelectId}
+                  value={selectedConsumerProfId}
+                  onChange={(e) => {
+                    setSelectedConsumerProfId(e.target.value);
+                    setSheetError(null);
+                  }}
+                  className={selectClassName}
+                >
+                  <option value="">Selecione o profissional...</option>
+                  {activeUnitProfessionals.map((p) => (
+                    <option
+                      key={p.professionalProfileId}
+                      value={p.professionalProfileId}
+                    >
+                      {p.displayName}
+                      {p.specialty ? ` · ${p.specialty}` : ""}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </div>
+          ) : (
           <div className="space-y-2">
             <Field label="Cliente" htmlFor={custSearchId} required>
               <Input
@@ -852,8 +1003,9 @@ export function CommandsDirectory({
               </div>
             ) : null}
           </div>
+          )}
 
-          {groupableAppts.length > 0 ? (
+          {newCmdKind === "customer" && groupableAppts.length > 0 ? (
             <div className="space-y-2 rounded-[10px] border border-border bg-muted/40 p-3">
               <p className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                 <CalendarDays className="h-3.5 w-3.5 text-primary" aria-hidden="true" />
@@ -918,10 +1070,19 @@ export function CommandsDirectory({
             variant="primary"
             size="md"
             className="w-full"
-            disabled={pending || !selectedCustomer}
+            disabled={
+              pending ||
+              (newCmdKind === "customer"
+                ? !selectedCustomer
+                : !selectedConsumerProfId)
+            }
             onClick={handleCreateWalkInCommand}
           >
-            {pending ? "Abrindo comanda..." : "Abrir comanda"}
+            {pending
+              ? "Abrindo comanda..."
+              : newCmdKind === "professional_consumption"
+                ? "Abrir comanda de consumo profissional"
+                : "Abrir comanda"}
             <ArrowRight className="h-4 w-4" aria-hidden="true" />
           </Button>
         </div>

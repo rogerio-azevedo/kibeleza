@@ -4,6 +4,7 @@ import "server-only";
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import type {
+  AppointmentKind,
   AppointmentStatus,
   BookingSource,
 } from "@/db/schema/appointments";
@@ -28,7 +29,9 @@ export type AppointmentMutationResult = {
 export async function createAppointmentAction(params: {
   organizationSlug: string;
   locationSlug: string;
-  customerProfileId: string;
+  appointmentKind?: AppointmentKind;
+  customerProfileId?: string | null;
+  consumerProfessionalProfileId?: string | null;
   professionalProfileId: string;
   serviceId: string;
   date: string;
@@ -46,7 +49,10 @@ export async function createAppointmentAction(params: {
       organizationSlug: params.organizationSlug,
       locationSlug: params.locationSlug,
       input: {
-        customerProfileId: params.customerProfileId,
+        appointmentKind: params.appointmentKind ?? "customer",
+        customerProfileId: params.customerProfileId ?? null,
+        consumerProfessionalProfileId:
+          params.consumerProfessionalProfileId ?? null,
         professionalProfileId: params.professionalProfileId,
         serviceId: params.serviceId,
         date: params.date,

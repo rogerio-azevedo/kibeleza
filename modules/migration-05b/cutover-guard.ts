@@ -25,8 +25,8 @@ export async function assertNoOperationalCutoverOverlap(db:Pick<Database,"select
   for(const c of plan.commands)if(c.items.some(i=>liveItemIds.has(i.legacyItemId)||(i.legacyAppointmentId&&legacyAppointments.has(i.legacyAppointmentId))))overlappingCodes.add(c.legacyCommandCode);
   const withoutCode=linkedRows.filter(r=>r.code===null);
   if(withoutCode.length){
-    const customerIds=[...new Set(withoutCode.map(r=>r.customerId))];
-    const customerMaps=await db.select({id:legacyEntityMappings.targetEntityId,legacyId:legacyEntityMappings.legacyId}).from(legacyEntityMappings).where(and(eq(legacyEntityMappings.organizationId,orgId),eq(legacyEntityMappings.sourceSystem,"appbeleza"),eq(legacyEntityMappings.entityType,"customer_profile"),ne(legacyEntityMappings.resolutionStatus,"rolled_back"),inArray(legacyEntityMappings.targetEntityId,customerIds)));
+    const customerIds=[...new Set(withoutCode.map(r=>r.customerId).filter((id):id is string=>Boolean(id)))];
+    const customerMaps=customerIds.length?await db.select({id:legacyEntityMappings.targetEntityId,legacyId:legacyEntityMappings.legacyId}).from(legacyEntityMappings).where(and(eq(legacyEntityMappings.organizationId,orgId),eq(legacyEntityMappings.sourceSystem,"appbeleza"),eq(legacyEntityMappings.entityType,"customer_profile"),ne(legacyEntityMappings.resolutionStatus,"rolled_back"),inArray(legacyEntityMappings.targetEntityId,customerIds))):[];
     for(const c of plan.commands){
       // If the legacy payload is missing item appointment IDs, there is no
       // reliable way to distinguish the same customer/day mirrored sale.

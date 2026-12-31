@@ -56,6 +56,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useProfessionalFilter } from "./use-professional-filter";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
 import type {
+  AppointmentKind,
   AppointmentStatus,
   BookingSource,
 } from "@/db/schema/appointments";
@@ -363,7 +364,10 @@ export function AgendaBoard({
   const [bookingIsConflict, setBookingIsConflict] = useState(false);
   const [conflictSuggestions, setConflictSuggestions] = useState<number[]>([]);
 
-  // Seleção/cadastro rápido de cliente dentro do agendamento
+  // Seleção/cadastro rápido de cliente ou profissional consumidor dentro do agendamento
+  const [bookingKind, setBookingKind] = useState<AppointmentKind>("customer");
+  const [selectedConsumerProfId, setSelectedConsumerProfId] = useState("");
+  const consumerProfBookingId = useId();
   const [customerQuery, setCustomerQuery] = useState("");
   const [customerResults, setCustomerResults] = useState<CustomerSummaryDTO[]>(
     [],
@@ -1030,6 +1034,8 @@ export function AgendaBoard({
     setBookingError(null);
     setBookingIsConflict(false);
     setConflictSuggestions([]);
+    setBookingKind("customer");
+    setSelectedConsumerProfId("");
     setQuickCreateError(null);
     setQuickDupMatches([]);
     setQuickCreateOpen(false);
@@ -1125,12 +1131,25 @@ export function AgendaBoard({
   }
 
   function handleSubmitBooking(forceSqueezeIn?: boolean) {
-    if (!selectedCustomer) {
+    if (bookingKind === "customer" && !selectedCustomer) {
       setBookingError("Selecione um cliente ou cadastre rapidamente acima.");
+      return;
+    }
+    if (bookingKind === "professional_consumption" && !selectedConsumerProfId) {
+      setBookingError("Selecione o profissional consumidor da unidade.");
       return;
     }
     if (!selectedServiceId || !selectedBookingProfId) {
       setBookingError("Selecione um serviço e um profissional habilitado.");
+      return;
+    }
+    if (
+      bookingKind === "professional_consumption" &&
+      selectedConsumerProfId === selectedBookingProfId
+    ) {
+      setBookingError(
+        "O profissional consumidor não pode ser o mesmo profissional executor do atendimento.",
+      );
       return;
     }
 
@@ -1143,7 +1162,13 @@ export function AgendaBoard({
       const res = await createAppointmentAction({
         organizationSlug,
         locationSlug,
-        customerProfileId: selectedCustomer.id,
+        appointmentKind: bookingKind,
+        customerProfileId:
+          bookingKind === "customer" ? selectedCustomer!.id : null,
+        consumerProfessionalProfileId:
+          bookingKind === "professional_consumption"
+            ? selectedConsumerProfId
+            : null,
         professionalProfileId: selectedBookingProfId,
         serviceId: selectedServiceId,
         date: bookingDate,
@@ -1165,6 +1190,8 @@ export function AgendaBoard({
       setBookingOpen(false);
       setBookingNotes("");
       setBookingIsSqueezeIn(false);
+      setBookingKind("customer");
+      setSelectedConsumerProfId("");
       setSelectedCustomer(null);
       setFeedback({
         type: "success",
@@ -1196,7 +1223,11 @@ export function AgendaBoard({
     const siblingUnlinked = board.appointments
       .filter(
         (other) =>
-          other.customerProfileId === appt.customerProfileId &&
+          other.appointmentKind === appt.appointmentKind &&
+          (appt.appointmentKind === "customer"
+            ? other.customerProfileId === appt.customerProfileId
+            : other.consumerProfessionalProfileId ===
+              appt.consumerProfessionalProfileId) &&
           other.dateIso === appt.dateIso &&
           other.status !== "cancelled" &&
           other.status !== "no_show" &&
@@ -1221,7 +1252,10 @@ export function AgendaBoard({
       const res = await openCommandAction({
         organizationSlug,
         locationSlug,
+        commandKind: activeAppointment.appointmentKind,
         customerProfileId: activeAppointment.customerProfileId,
+        consumerProfessionalProfileId:
+          activeAppointment.consumerProfessionalProfileId,
         appointmentIds: apptIds,
         confirmLegacyCutover,
       });
@@ -2707,27 +2741,107 @@ export function AgendaBoard({
             </Alert>
           ) : null}
 
-          {/* Passo 1: Cliente */}
+          {/* Passo 1: Cliente (padrão) ou Profissional (consumo interno) */}
           <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-sm font-semibold text-foreground">
-                1. Cliente
+                1. {bookingKind === "customer" ? "Cliente" : "Profissional consumidor"}
               </span>
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  setQuickCreateOpen((v) => !v);
-                  setQuickCreateError(null);
-                  setQuickDupMatches([]);
-                }}
+              <div
+                className="inline-flex rounded-[8px] border border-border bg-card p-0.5 text-xs font-medium"
+                role="radiogroup"
+                aria-label="Tipo de consumidor do agendamento"
               >
-                <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
-                {quickCreateOpen ? "Voltar para busca" : "Cadastro rápido"}
-              </Button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={bookingKind === "customer"}
+                  onClick={() => {
+                    setBookingKind("customer");
+                    setSelectedConsumerProfId("");
+                    setBookingError(null);
+                  }}
+                  className={cn(
+                    "min-h-8 rounded-[6px] px-2.5 transition-colors cursor-pointer",
+                    bookingKind === "customer"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-foreground hover:bg-muted",
+                  )}
+                >
+                  Cliente
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={bookingKind === "professional_consumption"}
+                  onClick={() => {
+                    setBookingKind("professional_consumption");
+                    setSelectedCustomer(null);
+                    setQuickCreateOpen(false);
+                    setBookingError(null);
+                  }}
+                  className={cn(
+                    "min-h-8 rounded-[6px] px-2.5 transition-colors cursor-pointer",
+                    bookingKind === "professional_consumption"
+                      ? "bg-primary text-primary-foreground"
+                      : "text-foreground hover:bg-muted",
+                  )}
+                >
+                  Profissional
+                </button>
+              </div>
+              {bookingKind === "customer" ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => {
+                    setQuickCreateOpen((v) => !v);
+                    setQuickCreateError(null);
+                    setQuickDupMatches([]);
+                  }}
+                >
+                  <UserPlus className="h-3.5 w-3.5" aria-hidden="true" />
+                  {quickCreateOpen ? "Voltar para busca" : "Cadastro rápido"}
+                </Button>
+              ) : null}
             </div>
 
-            {selectedCustomer && !quickCreateOpen ? (
+            {bookingKind === "professional_consumption" ? (
+              <Field
+                label="Profissional ativo da unidade"
+                htmlFor={consumerProfBookingId}
+                required
+                hint="Consumo interno sem duplicar pessoa/cliente. O executor deve ser outro profissional."
+              >
+                <select
+                  id={consumerProfBookingId}
+                  value={selectedConsumerProfId}
+                  onChange={(e) => {
+                    setSelectedConsumerProfId(e.target.value);
+                    setBookingError(null);
+                  }}
+                  className={selectClassName}
+                >
+                  <option value="">Selecione o profissional consumidor...</option>
+                  {board.activeUnitProfessionals.map((p) => (
+                    <option
+                      key={p.professionalProfileId}
+                      value={p.professionalProfileId}
+                      disabled={
+                        p.professionalProfileId === selectedBookingProfId
+                      }
+                    >
+                      {p.displayName}
+                      {p.professionalProfileId === selectedBookingProfId
+                        ? " (executor selecionado)"
+                        : p.specialty
+                          ? ` · ${p.specialty}`
+                          : ""}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            ) : selectedCustomer && !quickCreateOpen ? (
               <div className="flex items-center justify-between gap-2 rounded-[8px] border border-success-border bg-success-surface px-3 py-2 text-xs">
                 <div className="min-w-0">
                   <p className="font-semibold text-foreground truncate">
@@ -2950,9 +3064,17 @@ export function AgendaBoard({
                   <option
                     key={p.professionalProfileId}
                     value={p.professionalProfileId}
+                    disabled={
+                      bookingKind === "professional_consumption" &&
+                      p.professionalProfileId === selectedConsumerProfId
+                    }
                   >
                     {p.displayName} ({p.effectiveDurationMinutes} min ·{" "}
                     {formatPriceCentsPtBr(p.effectivePriceCents)})
+                    {bookingKind === "professional_consumption" &&
+                    p.professionalProfileId === selectedConsumerProfId
+                      ? " · consumidor selecionado"
+                      : ""}
                   </option>
                 ))}
               </select>

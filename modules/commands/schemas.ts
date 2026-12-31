@@ -1,13 +1,15 @@
 import { z } from "zod";
-import type {
-  CommandFinancialStatus,
-  CommandHistoryEventType,
-  CommandItemOrigin,
-  CommandItemStatus,
-  CommandItemType,
-  CommandKind,
-  CommandOrigin,
-  CommandStatus,
+import {
+  COMMAND_KINDS,
+  type CommandFinancialStatus,
+  type CommandHistoryEventType,
+  type CommandItemOrigin,
+  type CommandItemStatus,
+  type CommandItemType,
+  type CommandKind,
+  type CommandOrigin,
+  type CommandStatus,
+  type ConsumptionSettlementMode,
 } from "@/db/schema/commands";
 import type {
   CommercialConditionMode,
@@ -172,6 +174,7 @@ export const updateProductSchema = z.object({
 
 export const openCommandSchema = z
   .object({
+    commandKind: z.enum(COMMAND_KINDS).optional(),
     customerProfileId: z
       .string()
       .optional()
@@ -180,6 +183,15 @@ export const openCommandSchema = z
       .refine(
         (v) => v === null || z.string().uuid().safeParse(v).success,
         "Selecione um cliente válido.",
+      ),
+    consumerProfessionalProfileId: z
+      .string()
+      .optional()
+      .nullable()
+      .transform((v) => (v && v.trim() ? v.trim() : null))
+      .refine(
+        (v) => v === null || z.string().uuid().safeParse(v).success,
+        "Selecione um profissional consumidor válido.",
       ),
     appointmentIds: z
       .array(z.string().uuid("Agendamento inválido."))
@@ -191,13 +203,46 @@ export const openCommandSchema = z
     confirmLegacyCutover: z.boolean().optional().default(false),
     packageAppointmentApprovalId:z.string().uuid().optional().nullable(),
   })
-  .refine(
-    (data) => data.customerProfileId !== null || data.appointmentIds.length > 0,
-    {
-      message:
-        "Selecione um cliente para comanda avulsa ou ao menos um agendamento.",
-    },
-  );
+  .superRefine((data, ctx) => {
+    if (data.customerProfileId && data.consumerProfessionalProfileId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Informe cliente OU profissional consumidor, nunca ambos simultaneamente.",
+      });
+    }
+    if (
+      data.customerProfileId === null &&
+      data.consumerProfessionalProfileId === null &&
+      data.appointmentIds.length === 0
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Selecione um cliente, um profissional consumidor ou ao menos um agendamento.",
+      });
+    }
+    if (
+      data.commandKind === "professional_consumption" &&
+      data.customerProfileId !== null
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Comanda de consumo profissional não aceita cliente vinculado.",
+      });
+    }
+    if (
+      data.commandKind === "customer" &&
+      data.consumerProfessionalProfileId !== null
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message:
+          "Comanda de cliente não aceita profissional consumidor vinculado.",
+      });
+    }
+  });
 
 export const linkAppointmentsSchema = z.object({
   expectedVersion: z.coerce
@@ -469,6 +514,7 @@ export type CommandSummaryDTO = {
   locationName: string;
   customerProfileId: string | null;
   consumerProfessionalProfileId?: string | null;
+  consumptionSettlementMode?: ConsumptionSettlementMode;
   customerName: string;
   customerPhoneDisplay: string | null;
   originType: CommandOrigin;
@@ -497,6 +543,7 @@ export type CommandSummaryDTO = {
 export type CommandListFilters = {
   search?: string | null;
   status?: CommandStatus | "all" | null;
+  commandKind?: CommandKind | "all" | null;
   dateIso?: string | null;
   dateFrom?: string | null;
   dateTo?: string | null;

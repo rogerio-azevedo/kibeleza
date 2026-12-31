@@ -1260,6 +1260,12 @@ export async function recordCommandPayment(params: {
 
       const isCreditReceivable = method.methodType === "credit_receivable";
       if (isCreditReceivable) {
+        if (cmd.commandKind === "professional_consumption") {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Para consumo profissional sem pagamento imediato, utilize a opção 'Descontar da comissão' no fechamento da comanda.",
+          );
+        }
         if (!permissions.canCreditSale) {
           throw new DomainError(
             "FORBIDDEN",

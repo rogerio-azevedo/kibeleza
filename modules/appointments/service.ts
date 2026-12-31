@@ -5,7 +5,8 @@ import { requireOwnBookingContext, ownBookingCustomerConditions, type BookingCon
 import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { inspectLegacyCutoverGroup } from "@/modules/commands/legacy-cutover";
 import { listScopedPositivePackageCustomerIds } from "@/modules/package-balances/service";
-import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, ne, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { getDb, type Database } from "@/db";
 import {
   appointments,
@@ -149,10 +150,14 @@ async function loadOccupyingBusyIntervalsForProfessionalOnDate(params: {
 async function loadReturningCustomerIdsBeforeDate(params: {
   db: DbOrTx;
   organizationId: string;
-  customerProfileIds: string[];
+  customerProfileIds: Array<string | null>;
   beforeUtc: Date;
 }): Promise<Set<string>> {
-  const uniqueIds = Array.from(new Set(params.customerProfileIds));
+  const uniqueIds = Array.from(
+    new Set(
+      params.customerProfileIds.filter((id): id is string => Boolean(id)),
+    ),
+  );
   if (uniqueIds.length === 0) return new Set();
 
   const rows = await params.db
@@ -163,13 +168,19 @@ async function loadReturningCustomerIdsBeforeDate(params: {
     .where(
       and(
         eq(appointments.organizationId, params.organizationId),
+        eq(appointments.appointmentKind, "customer"),
+        isNotNull(appointments.customerProfileId),
         inArray(appointments.customerProfileId, uniqueIds),
         inArray(appointments.status, [...OCCUPYING_APPOINTMENT_STATUSES]),
         lt(appointments.startsAt, params.beforeUtc),
       ),
     );
 
-  return new Set(rows.map((r) => r.customerProfileId));
+  return new Set(
+    rows
+      .map((r) => r.customerProfileId)
+      .filter((id): id is string => Boolean(id)),
+  );
 }
 
 async function loadAppointmentDtoById(
@@ -178,14 +189,18 @@ async function loadAppointmentDtoById(
   appointmentId: string,
   includePhone: boolean,
 ): Promise<AppointmentDTO | null> {
+  const consumerProf = alias(professionalProfiles, "consumer_prof");
   const [row] = await db
     .select({
       id: appointments.id,
       locationId: appointments.locationId,
       locationName: locations.name,
+      appointmentKind: appointments.appointmentKind,
       customerProfileId: appointments.customerProfileId,
+      consumerProfessionalProfileId: appointments.consumerProfessionalProfileId,
       customerName: persons.fullName,
       customerPhoneE164: persons.phoneE164,
+      consumerProfDisplayName: consumerProf.displayName,
       professionalProfileId: appointments.professionalProfileId,
       professionalDisplayName: professionalProfiles.displayName,
       professionalColorToken: professionalProfiles.colorToken,
@@ -219,18 +234,25 @@ async function loadAppointmentDtoById(
         eq(locations.organizationId, appointments.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       customerProfiles,
       and(
         eq(customerProfiles.id, appointments.customerProfileId),
         eq(customerProfiles.organizationId, appointments.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       persons,
       and(
         eq(persons.id, customerProfiles.personId),
         eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .leftJoin(
+      consumerProf,
+      and(
+        eq(consumerProf.id, appointments.consumerProfessionalProfileId),
+        eq(consumerProf.organizationId, appointments.organizationId),
       ),
     )
     .innerJoin(
@@ -258,12 +280,14 @@ async function loadAppointmentDtoById(
       : Math.min(1440, localStart.minuteOfDay + row.durationMinutesSnapshot);
 
   const dayStartUtc = zonedDateMinuteToUtc(localStart.dateIso, 0, row.timezone);
-  const returningIds = await loadReturningCustomerIdsBeforeDate({
-    db,
-    organizationId,
-    customerProfileIds: [row.customerProfileId],
-    beforeUtc: dayStartUtc,
-  });
+  const returningIds = row.customerProfileId
+    ? await loadReturningCustomerIdsBeforeDate({
+        db,
+        organizationId,
+        customerProfileIds: [row.customerProfileId],
+        beforeUtc: dayStartUtc,
+      })
+    : new Set<string>();
 
   const [linkedCmd] = await db
     .select({
@@ -288,15 +312,23 @@ async function loadAppointmentDtoById(
     )
     .limit(1);
 
+  const resolvedCustomerName =
+    row.appointmentKind === "professional_consumption"
+      ? (row.consumerProfDisplayName ?? "Profissional")
+      : (row.customerName ?? "Cliente");
+
   return {
     id: row.id,
     locationId: row.locationId,
     locationName: row.locationName,
+    appointmentKind: row.appointmentKind,
     customerProfileId: row.customerProfileId,
-    customerName: row.customerName,
-    customerPhoneDisplay: includePhone
-      ? formatPhoneOrPending(row.customerPhoneE164)
-      : null,
+    consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+    customerName: resolvedCustomerName,
+    customerPhoneDisplay:
+      row.appointmentKind === "customer" && includePhone
+        ? formatPhoneOrPending(row.customerPhoneE164)
+        : null,
     professionalProfileId: row.professionalProfileId,
     professionalDisplayName: row.professionalDisplayName,
     professionalColorToken: row.professionalColorToken,
@@ -313,7 +345,9 @@ async function loadAppointmentDtoById(
     status: row.status,
     bookingSource: row.bookingSource,
     isSqueezeIn: row.isSqueezeIn,
-    isFirstVisit: !returningIds.has(row.customerProfileId),
+    isFirstVisit: row.customerProfileId
+      ? !returningIds.has(row.customerProfileId)
+      : false,
     isLegacyImport: row.isLegacyImport,
     legacyAppointmentId: row.legacyAppointmentId,
     legacyCommandCode: row.legacyCommandCode,
@@ -505,12 +539,14 @@ export async function getDayAgendaBoard(params: {
 
   const visibleProfIds = visibleProfs.map((p) => p.professionalProfileId);
   const weekday = getWeekdayForIsoDate(dateIso);
+  const consumerProf = alias(professionalProfiles, "consumer_prof");
 
   const [
     unitOperatingRows,
     profAvailabilities,
     appointmentRows,
     bookableServices,
+    activeUnitProfessionals,
   ] = await Promise.all([
     db
       .select({
@@ -544,9 +580,13 @@ export async function getDayAgendaBoard(params: {
               id: appointments.id,
               locationId: appointments.locationId,
               locationName: locations.name,
+              appointmentKind: appointments.appointmentKind,
               customerProfileId: appointments.customerProfileId,
+              consumerProfessionalProfileId:
+                appointments.consumerProfessionalProfileId,
               customerName: persons.fullName,
               customerPhoneE164: persons.phoneE164,
+              consumerProfDisplayName: consumerProf.displayName,
               professionalProfileId: appointments.professionalProfileId,
               professionalDisplayName: professionalProfiles.displayName,
               professionalColorToken: professionalProfiles.colorToken,
@@ -580,18 +620,25 @@ export async function getDayAgendaBoard(params: {
                 eq(locations.organizationId, appointments.organizationId),
               ),
             )
-            .innerJoin(
+            .leftJoin(
               customerProfiles,
               and(
                 eq(customerProfiles.id, appointments.customerProfileId),
                 eq(customerProfiles.organizationId, appointments.organizationId),
               ),
             )
-            .innerJoin(
+            .leftJoin(
               persons,
               and(
                 eq(persons.id, customerProfiles.personId),
                 eq(persons.organizationId, customerProfiles.organizationId),
+              ),
+            )
+            .leftJoin(
+              consumerProf,
+              and(
+                eq(consumerProf.id, appointments.consumerProfessionalProfileId),
+                eq(consumerProf.organizationId, appointments.organizationId),
               ),
             )
             .innerJoin(
@@ -622,6 +669,53 @@ export async function getDayAgendaBoard(params: {
             scope.locationId,
           )
         : Promise.resolve([]),
+      canManage
+        ? db
+            .select({
+              professionalProfileId: professionalProfiles.id,
+              displayName: professionalProfiles.displayName,
+              specialty: professionalProfiles.specialty,
+            })
+            .from(professionalProfiles)
+            .innerJoin(
+              staffMembers,
+              and(
+                eq(staffMembers.id, professionalProfiles.staffMemberId),
+                eq(
+                  staffMembers.organizationId,
+                  professionalProfiles.organizationId,
+                ),
+                eq(staffMembers.status, "active"),
+              ),
+            )
+            .innerJoin(
+              staffLocationLinks,
+              and(
+                eq(staffLocationLinks.staffMemberId, staffMembers.id),
+                eq(
+                  staffLocationLinks.organizationId,
+                  staffMembers.organizationId,
+                ),
+                eq(staffLocationLinks.locationId, scope.locationId),
+                eq(staffLocationLinks.status, "active"),
+              ),
+            )
+            .innerJoin(
+              persons,
+              and(
+                eq(persons.id, professionalProfiles.personId),
+                eq(persons.organizationId, professionalProfiles.organizationId),
+                eq(persons.status, "active"),
+              ),
+            )
+            .where(
+              and(
+                eq(professionalProfiles.organizationId, scope.organizationId),
+                eq(professionalProfiles.status, "active"),
+              ),
+            )
+            .orderBy(asc(professionalProfiles.displayName))
+        : Promise.resolve([]),
     ]);
 
   const includeCustomerPhone =
@@ -630,11 +724,15 @@ export async function getDayAgendaBoard(params: {
   const canConsultPackages = canViewAll && scope.permissions.includes("clients:view");
   const canManageCommands = scope.permissions.includes("commands:manage");
 
+  const customerProfileIdsOnDay = appointmentRows
+    .map((r) => r.customerProfileId)
+    .filter((id): id is string => Boolean(id));
+
   const [returningCustomerIds, linkedCommandRows, packageCustomerIds] = await Promise.all([
     loadReturningCustomerIdsBeforeDate({
       db,
       organizationId: scope.organizationId,
-      customerProfileIds: appointmentRows.map((row) => row.customerProfileId),
+      customerProfileIds: customerProfileIdsOnDay,
       beforeUtc: dayStartUtc,
     }),
     (canViewCommands || canManage) && appointmentRows.length > 0
@@ -665,7 +763,7 @@ export async function getDayAgendaBoard(params: {
             ),
           )
       : Promise.resolve([]),
-    canConsultPackages ? listScopedPositivePackageCustomerIds({db,organizationId:scope.organizationId,locationId:scope.locationId,customerIds:appointmentRows.map(r=>r.customerProfileId)}) : Promise.resolve(new Set<string>()),
+    canConsultPackages ? listScopedPositivePackageCustomerIds({db,organizationId:scope.organizationId,locationId:scope.locationId,customerIds:customerProfileIdsOnDay}) : Promise.resolve(new Set<string>()),
   ]);
 
   const linkedCommandByApptId = new Map(
@@ -706,11 +804,17 @@ export async function getDayAgendaBoard(params: {
       id: row.id,
       locationId: row.locationId,
       locationName: row.locationName,
+      appointmentKind: row.appointmentKind,
       customerProfileId: row.customerProfileId,
-      customerName: row.customerName,
-      customerPhoneDisplay: includeCustomerPhone
-        ? formatPhoneOrPending(row.customerPhoneE164)
-        : null,
+      consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+      customerName:
+        row.appointmentKind === "professional_consumption"
+          ? (row.consumerProfDisplayName ?? "Profissional")
+          : (row.customerName ?? "Cliente"),
+      customerPhoneDisplay:
+        row.appointmentKind === "customer" && includeCustomerPhone
+          ? formatPhoneOrPending(row.customerPhoneE164)
+          : null,
       professionalProfileId: row.professionalProfileId,
       professionalDisplayName: row.professionalDisplayName,
       professionalColorToken: row.professionalColorToken,
@@ -727,13 +831,17 @@ export async function getDayAgendaBoard(params: {
       status: row.status,
       bookingSource: row.bookingSource,
       isSqueezeIn: row.isSqueezeIn,
-      isFirstVisit: !returningCustomerIds.has(row.customerProfileId),
+      isFirstVisit: row.customerProfileId
+        ? !returningCustomerIds.has(row.customerProfileId)
+        : false,
       isLegacyImport: row.isLegacyImport,
       legacyAppointmentId: row.legacyAppointmentId,
       legacyCommandCode: row.legacyCommandCode,
       legacyCommandItemId: row.legacyCommandItemId,
       legacyPackageRef: row.legacyPackageRef,
-      hasConsultivePackageBalance: packageCustomerIds.has(row.customerProfileId),
+      hasConsultivePackageBalance: row.customerProfileId
+        ? packageCustomerIds.has(row.customerProfileId)
+        : false,
       legacyCutoverAppointmentIds: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
         ? cutoverByCode.get(row.legacyCommandCode)?.appointmentIds : undefined,
       legacyCutoverBlockedReason: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible===false
@@ -840,6 +948,7 @@ export async function getDayAgendaBoard(params: {
     isOwnScheduleOnly,
     ownProfessionalMissing,
     professionals: columns,
+    activeUnitProfessionals,
     appointments: formattedAppointments,
     bookableServices,
   };
@@ -1104,6 +1213,12 @@ async function createAppointmentInternal(params: BookingContext & {input:unknown
     }
 
     if (ownOnly) {
+      if (data.appointmentKind !== "customer" || !data.customerProfileId) {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Agendamentos pelo portal profissional são exclusivos para clientes.",
+        );
+      }
       const ownLocked=await resolveActiveOwnProfessional({organizationId:scope.organizationId,locationId:scope.locationId,userId:params.actor.userId,db:tx});
       if(ownLocked?.id!==data.professionalProfileId||data.isSqueezeIn||data.bookingSource!=="professional") throw new DomainError("FORBIDDEN","Você só pode agendar na sua própria agenda.");
       const [eligible]=await tx.select({id:customerProfiles.id}).from(customerProfiles)
@@ -1121,26 +1236,84 @@ async function createAppointmentInternal(params: BookingContext & {input:unknown
       if(zonedDateMinuteToUtc(data.date,data.startTime,scope.locationTimezone).getTime()<=Date.now()) throw new DomainError("VALIDATION_ERROR","Escolha um horário futuro.");
     }
 
-    // 3) Valida cliente ativo no mesmo salão
-    const [validCustomer] = await tx
-      .select({ id: customerProfiles.id, status: customerProfiles.status })
-      .from(customerProfiles)
-      .where(
-        and(
-          eq(customerProfiles.organizationId, scope.organizationId),
-          eq(customerProfiles.id, data.customerProfileId),
-        ),
-      )
-      .limit(1);
+    // 3) Valida consumidor (cliente ativo OU profissional ativo da unidade, sem duplicar cadastro)
+    if (data.appointmentKind === "customer") {
+      const [validCustomer] = await tx
+        .select({ id: customerProfiles.id, status: customerProfiles.status })
+        .from(customerProfiles)
+        .where(
+          and(
+            eq(customerProfiles.organizationId, scope.organizationId),
+            eq(customerProfiles.id, data.customerProfileId!),
+          ),
+        )
+        .limit(1);
 
-    if (!validCustomer) {
-      throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
-    }
-    if (validCustomer.status !== "active") {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Este cliente está inativo. Reative a ficha antes de agendar.",
-      );
+      if (!validCustomer) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Cliente não encontrado neste salão.",
+        );
+      }
+      if (validCustomer.status !== "active") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Este cliente está inativo. Reative a ficha antes de agendar.",
+        );
+      }
+    } else {
+      if (data.consumerProfessionalProfileId === data.professionalProfileId) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "O profissional consumidor não pode ser o mesmo profissional executor do atendimento.",
+        );
+      }
+      const [validConsumerProf] = await tx
+        .select({ id: professionalProfiles.id })
+        .from(professionalProfiles)
+        .innerJoin(
+          staffMembers,
+          and(
+            eq(staffMembers.id, professionalProfiles.staffMemberId),
+            eq(
+              staffMembers.organizationId,
+              professionalProfiles.organizationId,
+            ),
+            eq(staffMembers.status, "active"),
+          ),
+        )
+        .innerJoin(
+          staffLocationLinks,
+          and(
+            eq(staffLocationLinks.staffMemberId, staffMembers.id),
+            eq(staffLocationLinks.organizationId, staffMembers.organizationId),
+            eq(staffLocationLinks.locationId, scope.locationId),
+            eq(staffLocationLinks.status, "active"),
+          ),
+        )
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, professionalProfiles.personId),
+            eq(persons.organizationId, professionalProfiles.organizationId),
+            eq(persons.status, "active"),
+          ),
+        )
+        .where(
+          and(
+            eq(professionalProfiles.organizationId, scope.organizationId),
+            eq(professionalProfiles.id, data.consumerProfessionalProfileId!),
+            eq(professionalProfiles.status, "active"),
+          ),
+        )
+        .limit(1);
+
+      if (!validConsumerProf) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "O profissional consumidor selecionado não está ativo nesta unidade.",
+        );
+      }
     }
 
     // 4) Carrega reservas ocupantes (em TODAS as unidades do salão!) e valida disponibilidade real
@@ -1245,7 +1418,13 @@ async function createAppointmentInternal(params: BookingContext & {input:unknown
       .values({
         organizationId: scope.organizationId,
         locationId: scope.locationId,
-        customerProfileId: data.customerProfileId,
+        appointmentKind: data.appointmentKind,
+        customerProfileId:
+          data.appointmentKind === "customer" ? data.customerProfileId : null,
+        consumerProfessionalProfileId:
+          data.appointmentKind === "professional_consumption"
+            ? data.consumerProfessionalProfileId
+            : null,
         professionalProfileId: data.professionalProfileId,
         serviceId: data.serviceId,
         startsAt: startsAtUtc,
@@ -1386,6 +1565,15 @@ export async function rescheduleAppointment(params: {
       throw new DomainError(
         "CONFLICT",
         "Somente agendamentos em aberto ou confirmados podem ser remarcados.",
+      );
+    }
+    if (
+      existing.appointmentKind === "professional_consumption" &&
+      existing.consumerProfessionalProfileId === data.professionalProfileId
+    ) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "O profissional executor não pode ser o mesmo profissional consumidor.",
       );
     }
     let legacyOpenApproval: Extract<Awaited<ReturnType<typeof inspectLegacyCutoverGroup>>,{eligible:true}> | null=null;
@@ -1796,6 +1984,7 @@ export async function listCustomerAppointments(params: {
     .where(
       and(
         eq(appointments.organizationId, scope.organizationId),
+        eq(appointments.appointmentKind, "customer"),
         eq(appointments.customerProfileId, validCustomerId.data),
       ),
     )

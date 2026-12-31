@@ -400,21 +400,41 @@ export function CommandDetailManager({
     [activeProducts, selectedProductId],
   );
 
+  const isProfConsumption = command.commandKind === "professional_consumption";
+
   const enabledProfsForSelectedService = useMemo(() => {
     if (!selectedServiceId) return [];
     return servicesCatalog.professionalLinks.filter(
-      (l) => l.serviceId === selectedServiceId && l.status === "active",
+      (l) =>
+        l.serviceId === selectedServiceId &&
+        l.status === "active" &&
+        (!isProfConsumption ||
+          l.professionalProfileId !== command.consumerProfessionalProfileId),
     );
-  }, [selectedServiceId, servicesCatalog.professionalLinks]);
+  }, [
+    selectedServiceId,
+    servicesCatalog.professionalLinks,
+    isProfConsumption,
+    command.consumerProfessionalProfileId,
+  ]);
 
   const enabledProfsForEditingService = useMemo(() => {
     if (!editingItem || editingItem.itemType !== "service" || !editingItem.serviceId) {
       return [];
     }
     return servicesCatalog.professionalLinks.filter(
-      (l) => l.serviceId === editingItem.serviceId && l.status === "active",
+      (l) =>
+        l.serviceId === editingItem.serviceId &&
+        l.status === "active" &&
+        (!isProfConsumption ||
+          l.professionalProfileId !== command.consumerProfessionalProfileId),
     );
-  }, [editingItem, servicesCatalog.professionalLinks]);
+  }, [
+    editingItem,
+    servicesCatalog.professionalLinks,
+    isProfConsumption,
+    command.consumerProfessionalProfileId,
+  ]);
 
   function openAddSheet(mode: "service" | "product" | "tip") {
     setAddMode(mode);
@@ -848,6 +868,39 @@ export function CommandDetailManager({
     return null;
   }
 
+  async function handleCloseAsCommissionDeduction(
+    nextVersion: number,
+  ): Promise<string | null> {
+    setFeedback(null);
+    const res = await closeCommandCheckoutAction({
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+      expectedCommandVersion: nextVersion,
+      checkoutIdempotencyKey: checkoutKey,
+      settlementMode: "commission_deduction",
+    });
+    if (!res.ok || !res.data) {
+      setFeedback({
+        type: "error",
+        message:
+          res.error ??
+          "Não foi possível encerrar descontando da comissão.",
+      });
+      return (
+        res.error ??
+        "Não foi possível encerrar descontando da comissão."
+      );
+    }
+    setCommand(res.data);
+    setFeedback({
+      type: "success",
+      message: `Comanda #${res.data.commandNumber} encerrada para desconto em comissão (sem entrada fictícia no caixa e sem documento fiscal).`,
+    });
+    router.refresh();
+    return null;
+  }
+
   function handleConfirmRefundCommand() {
     setRefundError(null);
     if(receiptRows.some(r=>!r.reversed)&&!refundConfirmed){setRefundError("Confirme que todos os serviços cobertos não foram realizados.");return;}
@@ -1158,6 +1211,14 @@ export function CommandDetailManager({
               <Badge variant="outline">
                 {COMMAND_ORIGIN_LABELS[command.originType]}
               </Badge>
+              {isProfConsumption ? (
+                <Badge variant="secondary">Consumo profissional</Badge>
+              ) : null}
+              {command.consumptionSettlementMode === "commission_deduction" ? (
+                <Badge variant="info">Descontado da comissão</Badge>
+              ) : command.consumptionSettlementMode === "direct_payment" ? (
+                <Badge variant="success">Pago no balcão</Badge>
+              ) : null}
               {command.consumerCommercialCondition ? (
                 <Badge variant="accent">
                   <Percent className="h-3 w-3" aria-hidden="true" />
@@ -1302,12 +1363,15 @@ export function CommandDetailManager({
                 disabled={
                   pending ||
                   activeProducts.length === 0 ||
-                  hasActiveCommercialCondition
+                  hasActiveCommercialCondition ||
+                  isProfConsumption
                 }
                 title={
-                  hasActiveCommercialCondition
-                    ? "Produtos não possuem regra automática para condição comercial especial."
-                    : undefined
+                  isProfConsumption
+                    ? "Produtos de revenda não são permitidos em consumo profissional."
+                    : hasActiveCommercialCondition
+                      ? "Produtos não possuem regra automática para condição comercial especial."
+                      : undefined
                 }
                 onClick={() => openAddSheet("product")}
               >
@@ -1317,7 +1381,14 @@ export function CommandDetailManager({
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={pending || professionals.length === 0}
+                disabled={
+                  pending || professionals.length === 0 || isProfConsumption
+                }
+                title={
+                  isProfConsumption
+                    ? "Gorjetas não são permitidas em comandas de consumo profissional."
+                    : undefined
+                }
                 onClick={() => openAddSheet("tip")}
               >
                 <HeartHandshake className="h-4 w-4" aria-hidden="true" />+
@@ -1571,6 +1642,8 @@ export function CommandDetailManager({
             organizationSlug={organizationSlug}
             locationSlug={locationSlug}
             commandId={command.id}
+            commandKind={command.commandKind}
+            consumptionSettlementMode={command.consumptionSettlementMode}
             commandStatus={command.status}
             commandVersion={command.version}
             canClose={command.permissions.canClose}
@@ -1580,6 +1653,7 @@ export function CommandDetailManager({
             isLegacyCutover={!!command.fiscalCutoverHold}
             unperformedCount={command.unperformedServicesCount}
             onCheckout={handleCloseCommandCheckout}
+            onCloseCommissionDeduction={handleCloseAsCommissionDeduction}
             summary={effectivePaymentsSummary}
             methods={paymentMethods}
             onPaymentsUpdated={(nextSummary, nextVersion) => {

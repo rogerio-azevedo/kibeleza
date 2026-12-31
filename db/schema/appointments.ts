@@ -19,6 +19,12 @@ import { services } from "./services";
 import { professionalProfiles } from "./team";
 import { locations, organizations } from "./tenants";
 
+export const APPOINTMENT_KINDS = [
+  "customer",
+  "professional_consumption",
+] as const;
+export type AppointmentKind = (typeof APPOINTMENT_KINDS)[number];
+
 export const APPOINTMENT_STATUSES = [
   "scheduled",
   "confirmed",
@@ -72,7 +78,12 @@ export const appointments = pgTable(
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
     locationId: uuid("location_id").notNull(),
-    customerProfileId: uuid("customer_profile_id").notNull(),
+    appointmentKind: text("appointment_kind")
+      .$type<AppointmentKind>()
+      .notNull()
+      .default("customer"),
+    customerProfileId: uuid("customer_profile_id"),
+    consumerProfessionalProfileId: uuid("consumer_professional_profile_id"),
     professionalProfileId: uuid("professional_profile_id").notNull(),
     serviceId: uuid("service_id").notNull(),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
@@ -133,6 +144,14 @@ export const appointments = pgTable(
       foreignColumns: [customerProfiles.organizationId, customerProfiles.id],
     }).onDelete("restrict"),
     foreignKey({
+      name: "appointments_org_consumer_prof_fk",
+      columns: [table.organizationId, table.consumerProfessionalProfileId],
+      foreignColumns: [
+        professionalProfiles.organizationId,
+        professionalProfiles.id,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
       name: "appointments_org_prof_fk",
       columns: [table.organizationId, table.professionalProfileId],
       foreignColumns: [
@@ -167,7 +186,24 @@ export const appointments = pgTable(
       table.customerProfileId,
       table.startsAt,
     ),
+    index("appointments_org_consumer_prof_time_idx").on(
+      table.organizationId,
+      table.consumerProfessionalProfileId,
+      table.startsAt,
+    ),
     check("appointments_time_order_chk", sql`${table.endsAt} > ${table.startsAt}`),
+    check(
+      "appointments_kind_chk",
+      sql`${table.appointmentKind} IN ('customer', 'professional_consumption')`,
+    ),
+    check(
+      "appointments_owner_consistency_chk",
+      sql`(${table.appointmentKind} = 'customer' AND ${table.customerProfileId} IS NOT NULL AND ${table.consumerProfessionalProfileId} IS NULL) OR (${table.appointmentKind} = 'professional_consumption' AND ${table.consumerProfessionalProfileId} IS NOT NULL AND ${table.customerProfileId} IS NULL)`,
+    ),
+    check(
+      "appointments_consumer_ne_executor_chk",
+      sql`${table.consumerProfessionalProfileId} IS NULL OR ${table.consumerProfessionalProfileId} <> ${table.professionalProfileId}`,
+    ),
     check(
       "appointments_duration_snapshot_chk",
       sql`${table.durationMinutesSnapshot} >= 5 AND ${table.durationMinutesSnapshot} <= 600`,

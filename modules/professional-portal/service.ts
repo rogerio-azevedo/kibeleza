@@ -1,5 +1,6 @@
 import "server-only";
 import { and, asc, eq, gt, lt } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { getDb, type Database } from "@/db";
 import { appointments, customerProfiles, persons, professionalProfiles, staffLocationLinks, staffMembers } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
@@ -67,21 +68,28 @@ export async function getOwnAgenda(params: {
   if (!own) return { ...context, appointments: [] };
   const start = zonedDateMinuteToUtc(dateIso, 0, timeZone);
   const end = zonedDateMinuteToUtc(addDaysToIsoDate(dateIso, 1), 0, timeZone);
+  const consumerProf = alias(professionalProfiles, "consumer_prof");
   const rows = await getDb().select({
+    appointmentKind: appointments.appointmentKind,
     customerName: persons.fullName,
+    consumerProfName: consumerProf.displayName,
     serviceName: appointments.serviceNameSnapshot,
     startsAt: appointments.startsAt,
     endsAt: appointments.endsAt,
     status: appointments.status,
   }).from(appointments)
-    .innerJoin(customerProfiles, and(eq(customerProfiles.id, appointments.customerProfileId), eq(customerProfiles.organizationId, appointments.organizationId)))
-    .innerJoin(persons, and(eq(persons.id, customerProfiles.personId), eq(persons.organizationId, customerProfiles.organizationId)))
+    .leftJoin(customerProfiles, and(eq(customerProfiles.id, appointments.customerProfileId), eq(customerProfiles.organizationId, appointments.organizationId)))
+    .leftJoin(persons, and(eq(persons.id, customerProfiles.personId), eq(persons.organizationId, customerProfiles.organizationId)))
+    .leftJoin(consumerProf, and(eq(consumerProf.id, appointments.consumerProfessionalProfileId), eq(consumerProf.organizationId, appointments.organizationId)))
     .where(and(eq(appointments.organizationId, scope.organizationId), eq(appointments.locationId, scope.locationId),
       eq(appointments.professionalProfileId, own.id), lt(appointments.startsAt, end), gt(appointments.endsAt, start)))
     .orderBy(asc(appointments.startsAt), asc(appointments.id));
   const format = new Intl.DateTimeFormat("pt-BR", {timeZone, hour:"2-digit", minute:"2-digit", hourCycle:"h23"});
   return {...context, appointments: rows.map(row => ({
-    customerName: row.customerName, serviceName: row.serviceName, status: row.status,
+    customerName: row.appointmentKind === "professional_consumption"
+      ? `${row.consumerProfName ?? "Profissional"} (Consumo interno)`
+      : (row.customerName ?? "Cliente"),
+    serviceName: row.serviceName, status: row.status,
     startTime: format.format(row.startsAt < start ? start : row.startsAt),
     endTime: row.endsAt >= end ? "24:00" : format.format(row.endsAt),
     upcoming: (row.status === "scheduled" || row.status === "confirmed") && row.endsAt.getTime() > Date.now(),

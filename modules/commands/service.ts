@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import {assertPackageAppointmentOpeningTx} from "@/modules/package-balances/operational-service";
 import { hasProtectedLegacyReference, inspectLegacyCutoverGroup, assertExactCutoverGroup, isMirrorFiscalAppointment } from "./legacy-cutover";
 import { and, asc, count, desc, eq, exists, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
+import { alias } from "drizzle-orm/pg-core";
 import { getDb, type Database } from "@/db";
 import {
   appointments,
@@ -523,9 +524,13 @@ async function loadGroupableAppointmentsInternal(params: {
   organizationId: string;
   locationId: string;
   locationTimezone: string;
-  customerProfileId: string;
+  customerProfileId?: string | null;
+  consumerProfessionalProfileId?: string | null;
   dateIso: string;
 }): Promise<GroupableAppointmentDTO[]> {
+  if (!params.customerProfileId && !params.consumerProfessionalProfileId) {
+    return [];
+  }
   const dayStartUtc = zonedDateMinuteToUtc(
     params.dateIso,
     0,
@@ -536,6 +541,19 @@ async function loadGroupableAppointmentsInternal(params: {
     0,
     params.locationTimezone,
   );
+
+  const ownerCondition = params.consumerProfessionalProfileId
+    ? and(
+        eq(appointments.appointmentKind, "professional_consumption"),
+        eq(
+          appointments.consumerProfessionalProfileId,
+          params.consumerProfessionalProfileId,
+        ),
+      )
+    : and(
+        eq(appointments.appointmentKind, "customer"),
+        eq(appointments.customerProfileId, params.customerProfileId!),
+      );
 
   const dayAppts = await params.db
     .select({
@@ -566,7 +584,7 @@ async function loadGroupableAppointmentsInternal(params: {
       and(
         eq(appointments.organizationId, params.organizationId),
         eq(appointments.locationId, params.locationId),
-        eq(appointments.customerProfileId, params.customerProfileId),
+        ownerCondition,
         inArray(appointments.status, ["scheduled", "confirmed", "completed"]),
         gte(appointments.startsAt, dayStartUtc),
         lt(appointments.startsAt, dayEndUtc),
@@ -677,6 +695,7 @@ async function loadCommandDetailInternal(params: {
       locationTimezone: locations.timezone,
       customerProfileId: commands.customerProfileId,
       consumerProfessionalProfileId: commands.consumerProfessionalProfileId,
+      consumptionSettlementMode: commands.consumptionSettlementMode,
       customerName: persons.fullName,
       customerPhoneE164: persons.phoneE164,
       consumerProfName: professionalProfiles.displayName,
@@ -903,13 +922,14 @@ async function loadCommandDetailInternal(params: {
 
   const groupableAppointments =
     (row.status === "open" || row.status === "ready_for_payment") &&
-    row.customerProfileId
+    (row.customerProfileId || row.consumerProfessionalProfileId)
       ? await loadGroupableAppointmentsInternal({
           db: params.db,
           organizationId: params.organizationId,
           locationId: params.locationId,
           locationTimezone: row.locationTimezone,
           customerProfileId: row.customerProfileId,
+          consumerProfessionalProfileId: row.consumerProfessionalProfileId,
           dateIso: referenceDateIso,
         })
       : [];
@@ -1008,6 +1028,9 @@ async function loadCommandDetailInternal(params: {
     locationTimezone: row.locationTimezone,
     customerProfileId: row.customerProfileId,
     consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+    ...(row.consumptionSettlementMode !== "none"
+      ? { consumptionSettlementMode: row.consumptionSettlementMode }
+      : {}),
     customerName: resolvedCustomerName,
     customerPhoneDisplay: row.customerProfileId
       ? formatPhoneOrPending(row.customerPhoneE164)
@@ -1130,8 +1153,13 @@ export async function listLocationCommandsPage(params: {
   const baseConditions = [
     eq(commands.organizationId, scope.organizationId),
     eq(commands.locationId, scope.locationId),
-    eq(commands.commandKind, "customer"),
   ];
+  const requestedKind = params.filters?.commandKind;
+  if (requestedKind === "professional_consumption") {
+    baseConditions.push(eq(commands.commandKind, "professional_consumption"));
+  } else if (requestedKind !== "all") {
+    baseConditions.push(eq(commands.commandKind, "customer"));
+  }
 
   // Contadores e opções históricas obedecem ao mesmo período da lista. Limites
   // de calendário inclusivos em Cuiabá (ou fuso da unidade), comparados em UTC
@@ -1167,12 +1195,14 @@ export async function listLocationCommandsPage(params: {
     conditions.push(lt(commands.openedAt, endUtc));
   }
 
+  const consumerProf = alias(professionalProfiles, "cmd_consumer_prof");
+
   // Importe o histórico completo para a busca, sem limitar os candidatos antes
   // de filtrar. Use identidade profissional (não nome/snapshot mutável).
   const normalizedSearch = normalizeSearchText(params.filters?.search ?? "");
   const numericSearch = params.filters?.search?.replace(/\D+/g, "") ?? "";
   if (normalizedSearch) {
-    const matchesName = sql`strpos(coalesce(${persons.fullNameNormalized}, 'cliente avulso (legado)'), ${normalizedSearch}) > 0`;
+    const matchesName = sql`strpos(coalesce(${persons.fullNameNormalized}, lower(coalesce(${consumerProf.displayName}, '')), 'cliente avulso (legado)'), ${normalizedSearch}) > 0`;
     const matchesNumber = numericSearch
       ? sql`(strpos(${commands.commandNumber}::text, ${numericSearch}) > 0 or strpos(coalesce(${commands.legacyCommandCode}, ''), ${numericSearch}) > 0)`
       : undefined;
@@ -1201,12 +1231,17 @@ export async function listLocationCommandsPage(params: {
     eq(persons.organizationId, customerProfiles.organizationId),
   );
 
+  const consumerProfJoin = and(
+    eq(consumerProf.id, commands.consumerProfessionalProfileId),
+    eq(consumerProf.organizationId, commands.organizationId),
+  );
+
   const [statusCounts, [totalRow], historicalProfessionals] = await Promise.all([
     db.select({ status: commands.status, count: count() })
       .from(commands).where(and(...baseConditions)).groupBy(commands.status),
     db.select({ total: count() })
       .from(commands).leftJoin(customerProfiles, customerJoin)
-      .leftJoin(persons, personJoin).where(and(...conditions)),
+      .leftJoin(persons, personJoin).leftJoin(consumerProf, consumerProfJoin).where(and(...conditions)),
     db.selectDistinct({
       professionalProfileId: professionalProfiles.id,
       displayName: professionalProfiles.displayName,
@@ -1245,9 +1280,12 @@ export async function listLocationCommandsPage(params: {
       locationId: commands.locationId,
       locationName: locations.name,
       customerProfileId: commands.customerProfileId,
+      consumerProfessionalProfileId: commands.consumerProfessionalProfileId,
+      consumptionSettlementMode: commands.consumptionSettlementMode,
       customerName: persons.fullName,
       customerNameNormalized: persons.fullNameNormalized,
       customerPhoneE164: persons.phoneE164,
+      consumerProfName: consumerProf.displayName,
       originType: commands.originType,
       status: commands.status,
       financialStatus: commands.financialStatus,
@@ -1289,6 +1327,7 @@ export async function listLocationCommandsPage(params: {
         eq(persons.organizationId, customerProfiles.organizationId),
       ),
     )
+    .leftJoin(consumerProf, consumerProfJoin)
     .leftJoin(user, eq(user.id, commands.attendantUserId))
     .where(and(...conditions))
     .orderBy(desc(commands.openedAt), desc(commands.commandNumber))
@@ -1339,7 +1378,14 @@ export async function listLocationCommandsPage(params: {
         locationId: row.locationId,
         locationName: row.locationName,
         customerProfileId: row.customerProfileId,
-        customerName: row.customerName ?? "Cliente avulso (legado)",
+        consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+        ...(row.consumptionSettlementMode !== "none"
+          ? { consumptionSettlementMode: row.consumptionSettlementMode }
+          : {}),
+        customerName:
+          row.commandKind === "professional_consumption"
+            ? `${row.consumerProfName ?? "Profissional"} (consumo interno)`
+            : (row.customerName ?? "Cliente avulso (legado)"),
         customerPhoneDisplay: row.customerProfileId
           ? formatPhoneOrPending(row.customerPhoneE164)
           : null,
@@ -1719,7 +1765,13 @@ export async function openCommand(params: {
         }
       }
 
+      let resolvedKind: "customer" | "professional_consumption" =
+        parsed.data.commandKind ??
+        (parsed.data.consumerProfessionalProfileId
+          ? "professional_consumption"
+          : "customer");
       let resolvedCustomerId = parsed.data.customerProfileId;
+      let resolvedConsumerProfId = parsed.data.consumerProfessionalProfileId;
       let adoptedCode: string | null = null;
       let adoptedSourceStatus: "open"|"closed"|null = null;
       let adoptedSnapshot: string | null = null;
@@ -1737,7 +1789,9 @@ export async function openCommand(params: {
       type LoadedAppt = {
         id: string;
         locationId: string;
-        customerProfileId: string;
+        appointmentKind: "customer" | "professional_consumption";
+        customerProfileId: string | null;
+        consumerProfessionalProfileId: string | null;
         professionalProfileId: string;
         professionalDisplayName: string;
         serviceId: string;
@@ -1756,7 +1810,10 @@ export async function openCommand(params: {
           .select({
             id: appointments.id,
             locationId: appointments.locationId,
+            appointmentKind: appointments.appointmentKind,
             customerProfileId: appointments.customerProfileId,
+            consumerProfessionalProfileId:
+              appointments.consumerProfessionalProfileId,
             professionalProfileId: appointments.professionalProfileId,
             serviceId: appointments.serviceId,
             serviceNameSnapshot: appointments.serviceNameSnapshot,
@@ -1782,6 +1839,32 @@ export async function openCommand(params: {
           throw new DomainError(
             "NOT_FOUND",
             "Um ou mais agendamentos informados não pertencem a este salão.",
+          );
+        }
+
+        const firstKind = lockedRows[0]!.appointmentKind;
+        if (lockedRows.some((r) => r.appointmentKind !== firstKind)) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Não é permitido misturar agendamentos de cliente e de consumo profissional na mesma comanda.",
+          );
+        }
+        if (parsed.data.commandKind && parsed.data.commandKind !== firstKind) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "O tipo da comanda informado não corresponde ao tipo do agendamento selecionado.",
+          );
+        }
+        resolvedKind = firstKind;
+
+        if (
+          resolvedKind === "professional_consumption" &&
+          (parsed.data.confirmLegacyCutover ||
+            parsed.data.packageAppointmentApprovalId)
+        ) {
+          throw new DomainError(
+            "CONFLICT",
+            "Comandas de consumo profissional não participam de virada legada nem resgate de pacote.",
           );
         }
 
@@ -1845,13 +1928,32 @@ export async function openCommand(params: {
             );
           }
 
-          if (!resolvedCustomerId) {
-            resolvedCustomerId = a.customerProfileId;
-          } else if (resolvedCustomerId !== a.customerProfileId) {
-            throw new DomainError(
-              "VALIDATION_ERROR",
-              "Não é permitido agrupar agendamentos de clientes diferentes na mesma comanda.",
-            );
+          if (resolvedKind === "customer") {
+            if (!resolvedCustomerId) {
+              resolvedCustomerId = a.customerProfileId;
+            } else if (resolvedCustomerId !== a.customerProfileId) {
+              throw new DomainError(
+                "VALIDATION_ERROR",
+                "Não é permitido agrupar agendamentos de clientes diferentes na mesma comanda.",
+              );
+            }
+          } else {
+            if (!resolvedConsumerProfId) {
+              resolvedConsumerProfId = a.consumerProfessionalProfileId;
+            } else if (
+              resolvedConsumerProfId !== a.consumerProfessionalProfileId
+            ) {
+              throw new DomainError(
+                "VALIDATION_ERROR",
+                "Não é permitido agrupar agendamentos de profissionais consumidores diferentes na mesma comanda.",
+              );
+            }
+            if (a.professionalProfileId === resolvedConsumerProfId) {
+              throw new DomainError(
+                "VALIDATION_ERROR",
+                "O profissional consumidor não pode ser o mesmo profissional executor do serviço.",
+              );
+            }
           }
 
           dayIsoSet.add(utcToZonedDateMinute(a.startsAt, a.timezone).dateIso);
@@ -1890,54 +1992,124 @@ export async function openCommand(params: {
         }
       }
 
-      if (!resolvedCustomerId) {
-        throw new DomainError(
-          "VALIDATION_ERROR",
-          "Selecione um cliente válido para abrir a comanda.",
-        );
-      }
+      let consumerPersonId: string;
+      let insertCustomerProfileId: string | null = null;
+      let insertConsumerProfessionalProfileId: string | null = null;
 
-      // Valida que o cliente pertence à organização e está ativo
-      const [customer] = await tx
-        .select({
-          id: customerProfiles.id,
-          personId: customerProfiles.personId,
-          status: customerProfiles.status,
-          fullName: persons.fullName,
-        })
-        .from(customerProfiles)
-        .innerJoin(
-          persons,
-          and(
-            eq(persons.id, customerProfiles.personId),
-            eq(persons.organizationId, customerProfiles.organizationId),
-          ),
-        )
-        .where(
-          and(
-            eq(customerProfiles.organizationId, scope.organizationId),
-            eq(customerProfiles.id, resolvedCustomerId),
-          ),
-        )
-        .limit(1);
+      if (resolvedKind === "customer") {
+        if (!resolvedCustomerId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Selecione um cliente válido para abrir a comanda.",
+          );
+        }
 
-      if (!customer) {
-        throw new DomainError(
-          "NOT_FOUND",
-          "Cliente não encontrado neste salão.",
-        );
-      }
-      if (customer.status !== "active") {
-        throw new DomainError(
-          "VALIDATION_ERROR",
-          "Não é possível abrir nova comanda para um cliente inativo.",
-        );
+        // Valida que o cliente pertence à organização e está ativo
+        const [customer] = await tx
+          .select({
+            id: customerProfiles.id,
+            personId: customerProfiles.personId,
+            status: customerProfiles.status,
+            fullName: persons.fullName,
+          })
+          .from(customerProfiles)
+          .innerJoin(
+            persons,
+            and(
+              eq(persons.id, customerProfiles.personId),
+              eq(persons.organizationId, customerProfiles.organizationId),
+            ),
+          )
+          .where(
+            and(
+              eq(customerProfiles.organizationId, scope.organizationId),
+              eq(customerProfiles.id, resolvedCustomerId),
+            ),
+          )
+          .limit(1);
+
+        if (!customer) {
+          throw new DomainError(
+            "NOT_FOUND",
+            "Cliente não encontrado neste salão.",
+          );
+        }
+        if (customer.status !== "active") {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Não é possível abrir nova comanda para um cliente inativo.",
+          );
+        }
+        consumerPersonId = customer.personId;
+        insertCustomerProfileId = customer.id;
+      } else {
+        if (!resolvedConsumerProfId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Selecione um profissional ativo da unidade para abrir a comanda de consumo profissional.",
+          );
+        }
+        const [consumerProfRow] = await tx
+          .select({
+            id: professionalProfiles.id,
+            personId: professionalProfiles.personId,
+            displayName: professionalProfiles.displayName,
+          })
+          .from(professionalProfiles)
+          .innerJoin(
+            staffMembers,
+            and(
+              eq(staffMembers.id, professionalProfiles.staffMemberId),
+              eq(
+                staffMembers.organizationId,
+                professionalProfiles.organizationId,
+              ),
+              eq(staffMembers.status, "active"),
+            ),
+          )
+          .innerJoin(
+            staffLocationLinks,
+            and(
+              eq(staffLocationLinks.staffMemberId, staffMembers.id),
+              eq(
+                staffLocationLinks.organizationId,
+                staffMembers.organizationId,
+              ),
+              eq(staffLocationLinks.locationId, scope.locationId),
+              eq(staffLocationLinks.status, "active"),
+            ),
+          )
+          .innerJoin(
+            persons,
+            and(
+              eq(persons.id, professionalProfiles.personId),
+              eq(persons.organizationId, professionalProfiles.organizationId),
+              eq(persons.status, "active"),
+            ),
+          )
+          .where(
+            and(
+              eq(professionalProfiles.organizationId, scope.organizationId),
+              eq(professionalProfiles.id, resolvedConsumerProfId),
+              eq(professionalProfiles.status, "active"),
+            ),
+          )
+          .limit(1);
+
+        if (!consumerProfRow) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Profissional consumidor não encontrado ou inativo nesta unidade.",
+          );
+        }
+        consumerPersonId = consumerProfRow.personId;
+        insertConsumerProfessionalProfileId = consumerProfRow.id;
       }
 
       const consumerCondition = await loadActivePersonCommercialConditionTx({
         tx,
         organizationId: scope.organizationId,
-        personId: customer.personId,
+        personId: consumerPersonId,
       });
       const commCtx =
         consumerCondition && loadedAppointments.length > 0
@@ -1963,7 +2135,10 @@ export async function openCommand(params: {
           organizationId: scope.organizationId,
           locationId: scope.locationId,
           commandNumber,
-          customerProfileId: customer.id,
+          commandKind: resolvedKind,
+          customerProfileId: insertCustomerProfileId,
+          consumerProfessionalProfileId: insertConsumerProfessionalProfileId,
+          consumptionSettlementMode: "none",
           originType,
           status: "open",
           openedByUserId: params.actor.userId,
@@ -1989,7 +2164,7 @@ export async function openCommand(params: {
 
         if (consumerCondition && commCtx && !adoptedCode && !parsed.data.packageAppointmentApprovalId) {
           const evaluated = evaluateCommercialConditionForServiceItem({
-            commandKind: "customer",
+            commandKind: resolvedKind,
             condition: consumerCondition,
             catalogUnitPriceCents: unitPrice,
             quantity: 1,
@@ -2202,7 +2377,10 @@ export async function linkAppointmentsToCommand(params: {
         .select({
           id: appointments.id,
           locationId: appointments.locationId,
+          appointmentKind: appointments.appointmentKind,
           customerProfileId: appointments.customerProfileId,
+          consumerProfessionalProfileId:
+            appointments.consumerProfessionalProfileId,
           professionalProfileId: appointments.professionalProfileId,
           serviceId: appointments.serviceId,
           serviceNameSnapshot: appointments.serviceNameSnapshot,
@@ -2294,7 +2472,27 @@ export async function linkAppointmentsToCommand(params: {
             "Não é permitido agrupar agendamentos de outra unidade.",
           );
         }
-        if (appt.customerProfileId !== cmd.customerProfileId) {
+        if (cmd.commandKind === "professional_consumption") {
+          if (
+            appt.appointmentKind !== "professional_consumption" ||
+            appt.consumerProfessionalProfileId !==
+              cmd.consumerProfessionalProfileId
+          ) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Somente agendamentos de consumo do mesmo profissional podem ser agrupados nesta comanda.",
+            );
+          }
+          if (appt.professionalProfileId === cmd.consumerProfessionalProfileId) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "O profissional consumidor não pode ser o mesmo profissional executor do serviço.",
+            );
+          }
+        } else if (
+          appt.appointmentKind !== "customer" ||
+          appt.customerProfileId !== cmd.customerProfileId
+        ) {
           throw new DomainError(
             "VALIDATION_ERROR",
             "Somente agendamentos do mesmo cliente podem ser agrupados nesta comanda.",
@@ -2498,6 +2696,15 @@ export async function addCommandItem(params: {
       : null;
 
     if (data.itemType === "service") {
+      if (
+        cmd.commandKind === "professional_consumption" &&
+        data.professionalProfileId === cmd.consumerProfessionalProfileId
+      ) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "O profissional consumidor não pode ser o mesmo profissional executor do serviço.",
+        );
+      }
       const resolved = await resolveActiveServiceAndEnabledProfessional({
         tx,
         organizationId: scope.organizationId,
@@ -2682,6 +2889,12 @@ export async function addCommandItem(params: {
         },
       });
     } else if (data.itemType === "product") {
+      if (cmd.commandKind === "professional_consumption") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Produtos de revenda em consumo profissional exigem regra específica definida pela gestão. Registre a venda de produto separadamente.",
+        );
+      }
       if (consumerCondition) {
         throw new DomainError(
           "VALIDATION_ERROR",
@@ -2836,6 +3049,12 @@ export async function addCommandItem(params: {
       });
     } else {
       // Gorjeta
+      if (cmd.commandKind === "professional_consumption") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Gorjetas não são permitidas em comandas de consumo profissional.",
+        );
+      }
       const prof = await verifyProfessionalInLocation({
         tx,
         organizationId: scope.organizationId,
@@ -3027,6 +3246,15 @@ export async function updateCommandItem(params: {
           throw new DomainError(
             "VALIDATION_ERROR",
             "Informe o motivo da troca de profissional (mínimo 3 caracteres).",
+          );
+        }
+        if (
+          cmd.commandKind === "professional_consumption" &&
+          data.professionalProfileId === cmd.consumerProfessionalProfileId
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "O profissional consumidor não pode ser o mesmo profissional executor do serviço.",
           );
         }
         const resolved = await resolveActiveServiceAndEnabledProfessional({

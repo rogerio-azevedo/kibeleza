@@ -34,6 +34,7 @@ export const LEDGER_ENTRY_TYPE_LABELS: Record<LedgerEntryType, string> = {
   transfer_in: "Transferência (entrada)",
   receivable_settlement: "Baixa de conta a receber",
   payable_settlement: "Pagamento de conta a pagar",
+  professional_advance: "Adiantamento a profissional",
   refund: "Estorno compensatório",
   adjustment: "Ajuste autorizado",
 };
@@ -198,6 +199,10 @@ export const closeCommandCheckoutSchema = z.object({
   checkoutIdempotencyKey: optionalTrimmed(120),
   packageSelections:z.array(z.object({commandItemId:z.uuid(),eligibilityId:z.uuid(),expectedItemQuantity:z.number().int().min(1).max(100),expectedLegacyPackageRef:z.string().max(120).nullable().optional(),reason:z.string().trim().min(8).max(240)}).strict()).max(100).default([]),
   expectedPayableCents:z.number().int().nonnegative().optional(),
+  settlementMode: z
+    .enum(["standard_payment", "commission_deduction"] as const)
+    .optional()
+    .default("standard_payment"),
   terminalCode: z
     .string()
     .trim()
