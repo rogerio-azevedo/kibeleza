@@ -13,6 +13,7 @@ import {
   Clock,
   ExternalLink,
   GripVertical,
+  LockKeyhole,
   Monitor,
   Plus,
   ReceiptText,
@@ -258,7 +259,8 @@ type HoveredCardTooltip = {
 function rescheduleBlockReason(board:DayAgendaBoardDTO, appt:AppointmentDTO): string | null {
   if (!board.canManage || (appt.status !== "scheduled" && appt.status !== "confirmed")) return "Somente agendamentos em aberto ou confirmados podem ser remarcados.";
   if (appt.rescheduleBlockedReason) return appt.rescheduleBlockedReason;
-  if (appt.legacyCommandCode || appt.legacyCommandItemId || appt.legacyPackageRef) return "Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.";
+  if ((appt.legacyCommandCode || appt.legacyCommandItemId || appt.legacyPackageRef) && !appt.legacyOpenRescheduleAllowed) return "Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.";
+  if (appt.legacyPackageRef) return "Pacote legado protegido.";
   if (appt.linkedCommand) return "Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar.";
   const col = board.professionals.find(p=>p.professionalProfileId===appt.professionalProfileId);
   if (!col || col.acceptsBookings === false) return "Profissional ainda não habilitado para agendamentos. Consulte Serviços e horários.";
@@ -274,11 +276,13 @@ function validateDragDestination(board:DayAgendaBoardDTO, drag:DragInteraction) 
   const col=board.professionals.find(p=>p.professionalProfileId===drag.previewProfId);
   if(!col || col.acceptsBookings===false)return {valid:false,reason:"Profissional não habilitado para agendamentos"};
   const svc=board.bookableServices.find(s=>s.id===appt.serviceId);
-  if(!svc || !svc.enabledProfessionals.some(p=>p.professionalProfileId===drag.previewProfId))return {valid:false,reason:`${col.displayName} não está habilitado(a) para ${appt.serviceNameSnapshot}`};
+  const target=svc?.enabledProfessionals.find(p=>p.professionalProfileId===drag.previewProfId);
+  if(!target)return {valid:false,reason:`${col.displayName} não está habilitado(a) para ${appt.serviceNameSnapshot}`};
+  if(appt.legacyOpenRescheduleAllowed&&drag.previewProfId!==appt.professionalProfileId&&target.effectivePriceCents!==appt.priceCentsSnapshot)return {valid:false,reason:"Preço difere do registrado no AppBeleza"};
   const start=drag.previewStartMinute,end=start+drag.previewDuration;
   if(end>1440)return {valid:false,reason:"Ultrapassa o fim do dia"};
   // Encaixe preserva regra já existente; elegibilidade nunca é dispensada.
-  if(appt.isSqueezeIn)return {valid:true,reason:null};
+  if(appt.isSqueezeIn&&!appt.legacyOpenRescheduleAllowed)return {valid:true,reason:null};
   if(!isRangeCoveredByIntervals(col.workingIntervals,start,end))return {valid:false,reason:"Fora do expediente / pausa"};
   if(col.blockedIntervals.some(b=>start<b.endMinute&&end>b.startMinute))return {valid:false,reason:"Horário bloqueado"};
   if(board.appointments.some(other=>other.id!==appt.id&&other.professionalProfileId===drag.previewProfId&&other.status!=="cancelled"&&other.status!=="no_show"&&start<other.endMinute&&end>other.startMinute))return {valid:false,reason:"Horário já ocupado"};
@@ -321,7 +325,9 @@ export function AgendaBoard({
   const hoverTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
 
-  const [selectedProfFilter, setSelectedProfFilter] = useState<string>("all");
+  // "Todos" é a seleção padrão. Excluir/incluir cada ID não converte
+  // seleção vazia em "todos"; novos profissionais de outro dia entram por padrão.
+  const [excludedProfIds, setExcludedProfIds] = useState<string[]>([]);
   const [showCancelled, setShowCancelled] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileProfId, setMobileProfId] = useState<string>(
@@ -414,12 +420,14 @@ export function AgendaBoard({
     number[]
   >([]);
 
-  const visibleProfessionals = useMemo(() => {
-    if (selectedProfFilter === "all") return board.professionals;
-    return board.professionals.filter(
-      (p) => p.professionalProfileId === selectedProfFilter,
-    );
-  }, [board.professionals, selectedProfFilter]);
+  const visibleProfessionals = useMemo(
+    () => board.professionals.filter(p => !excludedProfIds.includes(p.professionalProfileId)),
+    [board.professionals, excludedProfIds],
+  );
+  const allProfessionalsSelected = visibleProfessionals.length === board.professionals.length;
+  const toggleProfessionalFilter = (id:string) => setExcludedProfIds(prev =>
+    prev.includes(id) ? prev.filter(x=>x!==id) : [...prev,id]
+  );
 
   const effectiveAppointments = useMemo(() => {
     if (!optimisticMove) return board.appointments;
@@ -444,15 +452,10 @@ export function AgendaBoard({
   const visibleAppointments = useMemo(() => {
     return effectiveAppointments.filter((a) => {
       if (!showCancelled && a.status === "cancelled") return false;
-      if (
-        selectedProfFilter !== "all" &&
-        a.professionalProfileId !== selectedProfFilter
-      ) {
-        return false;
-      }
+      if (excludedProfIds.includes(a.professionalProfileId)) return false;
       return true;
     });
-  }, [effectiveAppointments, selectedProfFilter, showCancelled]);
+  }, [effectiveAppointments, excludedProfIds, showCancelled]);
 
   const timeTicks = useMemo(() => {
     const ticks: number[] = [];
@@ -491,7 +494,7 @@ export function AgendaBoard({
   }, [currentService, selectedBookingProfId]);
 
   const activeFiltersCount =
-    (selectedProfFilter !== "all" ? 1 : 0) + (showCancelled ? 1 : 0);
+    (!allProfessionalsSelected ? 1 : 0) + (showCancelled ? 1 : 0);
 
   const clearHoverTooltip = useCallback(() => {
     if (hoverTimerRef.current !== null) {
@@ -1305,7 +1308,9 @@ export function AgendaBoard({
       (s) => s.id === activeAppointment.serviceId,
     );
     if (svc && svc.enabledProfessionals.length > 0) {
-      return svc.enabledProfessionals.map((p) => ({
+      return svc.enabledProfessionals.filter(p=>!activeAppointment.legacyOpenRescheduleAllowed ||
+        p.professionalProfileId===activeAppointment.professionalProfileId ||
+        p.effectivePriceCents===activeAppointment.priceCentsSnapshot).map((p) => ({
         id: p.professionalProfileId,
         name: p.displayName,
       }));
@@ -1314,8 +1319,8 @@ export function AgendaBoard({
   }, [activeAppointment, board.bookableServices]);
 
   const activeMobileProf: AgendaProfessionalColumnDTO | null =
-    board.professionals.find((p) => p.professionalProfileId === mobileProfId) ??
-    board.professionals[0] ??
+    visibleProfessionals.find((p) => p.professionalProfileId === mobileProfId) ??
+    visibleProfessionals[0] ??
     null;
 
   const activeMobileFreeStarts = useMemo(() => {
@@ -1401,18 +1406,11 @@ export function AgendaBoard({
             </Button>
           ) : null}
 
-          {selectedProfFilter !== "all" ? (
-            <button
-              type="button"
-              onClick={() => setSelectedProfFilter("all")}
-              title="Remover filtro de profissional"
-              className="hidden lg:inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover cursor-pointer"
-            >
-              <span>
-                {board.professionals.find(
-                  (p) => p.professionalProfileId === selectedProfFilter,
-                )?.displayName ?? "Profissional"}
-              </span>
+          {!allProfessionalsSelected ? (
+            <button type="button" onClick={()=>setExcludedProfIds([])}
+              title="Mostrar todos os profissionais"
+              className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover cursor-pointer">
+              <span>{visibleProfessionals.length}/{board.professionals.length} profissionais</span>
               <X className="h-3 w-3" aria-hidden="true" />
             </button>
           ) : null}
@@ -1546,15 +1544,16 @@ export function AgendaBoard({
                 {!board.isOwnScheduleOnly && board.professionals.length > 1 ? (
                   <div className="space-y-2 border-t border-border/70 pt-3">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Profissionais
+                      Profissionais · {visibleProfessionals.length}/{board.professionals.length} selecionados
                     </p>
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div role="group" aria-label="Selecionar profissionais visíveis" className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setSelectedProfFilter("all")}
+                        aria-pressed={allProfessionalsSelected}
+                        onClick={() => setExcludedProfIds([])}
                         className={cn(
                           "min-h-8 rounded-full border px-3 text-xs font-medium cursor-pointer",
-                          selectedProfFilter === "all"
+                          allProfessionalsSelected
                             ? "border-primary bg-primary text-primary-foreground"
                             : "border-border bg-background text-foreground hover:bg-muted",
                         )}
@@ -1568,12 +1567,11 @@ export function AgendaBoard({
                           <button
                             key={p.professionalProfileId}
                             type="button"
-                            onClick={() =>
-                              setSelectedProfFilter(p.professionalProfileId)
-                            }
+                            aria-pressed={!excludedProfIds.includes(p.professionalProfileId)}
+                            onClick={() => toggleProfessionalFilter(p.professionalProfileId)}
                             className={cn(
                               "inline-flex min-h-8 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
-                              selectedProfFilter === p.professionalProfileId
+                              !excludedProfIds.includes(p.professionalProfileId)
                                 ? "border-primary bg-primary text-primary-foreground"
                                 : "border-border bg-background text-foreground hover:bg-muted",
                             )}
@@ -1583,6 +1581,7 @@ export function AgendaBoard({
                               aria-hidden="true"
                             />
                             <span>{p.displayName}</span>
+                            {!excludedProfIds.includes(p.professionalProfileId) ? <Check className="h-3 w-3" aria-hidden="true" /> : null}
                           </button>
                         );
                       })}
@@ -1605,7 +1604,7 @@ export function AgendaBoard({
                     <button
                       type="button"
                       onClick={() => {
-                        setSelectedProfFilter("all");
+                        setExcludedProfIds([]);
                         setShowCancelled(false);
                       }}
                       className="text-xs font-medium text-primary hover:underline cursor-pointer"
@@ -1723,6 +1722,10 @@ export function AgendaBoard({
           title="Nenhum profissional elegível nesta unidade"
           description="Cadastre profissionais ativos em Equipe e configure seus horários e serviços para iniciar os agendamentos."
         />
+      ) : visibleProfessionals.length === 0 ? (
+        <EmptyState icon={<CalendarDays className="h-5 w-5" aria-hidden="true" />}
+          title="Nenhum profissional selecionado" description="Selecione quem deseja visualizar nos filtros da agenda."
+          action={<Button variant="primary" size="sm" onClick={()=>setExcludedProfIds([])}>Mostrar todos</Button>} />
       ) : (
         <>
           {/* VISUALIZAÇÃO DESKTOP: GRADE POR PROFISSIONAL COM DRAG & DROP + RESIZE */}
@@ -2068,7 +2071,10 @@ export function AgendaBoard({
                         appt.status,
                         appt.bookingSource,
                       );
-                      const canDragOrResize = !rescheduleBlockReason(board,appt);
+                      const dragBlockReason = rescheduleBlockReason(board,appt);
+                      const canDragOrResize = !dragBlockReason;
+                      const showLocked = !!dragBlockReason && board.canManage &&
+                        (appt.status==="scheduled"||appt.status==="confirmed");
                       const isConfirmedOnBlue =
                         visual.isProfessionalHighlight &&
                         appt.status === "confirmed";
@@ -2111,6 +2117,7 @@ export function AgendaBoard({
                           onBlur={clearHoverTooltip}
                           aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}${appointmentPackageLabel(appt) ? ", " + appointmentPackageLabel(appt) : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}`}
                           role="button"
+                          title={showLocked ? dragBlockReason ?? undefined : undefined}
                           tabIndex={0}
                           onPointerDown={
                             canDragOrResize
@@ -2241,6 +2248,7 @@ export function AgendaBoard({
                               >
                                 {appt.customerName}
                               </p>
+                              {showLocked ? <span title={dragBlockReason ?? undefined} aria-label={dragBlockReason ?? "Remarcação bloqueada"} className="shrink-0"><LockKeyhole className="h-3.5 w-3.5" aria-hidden="true" /></span> : null}
                               <AppointmentPackageBadge appt={appt} compact={isSideBySide} />
                               {showInlineTags ? (
                                 <div className="flex shrink-0 items-center gap-0.5">
@@ -2371,9 +2379,9 @@ export function AgendaBoard({
 
           {/* VISUALIZAÇÃO MOBILE (< lg): ABAS POR PROFISSIONAL + LISTA LIMPA */}
           <div className="lg:hidden space-y-4">
-            {board.professionals.length > 1 ? (
+            {visibleProfessionals.length > 1 ? (
               <div className="flex flex-wrap gap-1.5">
-                {board.professionals.map((p) => {
+                {visibleProfessionals.map((p) => {
                   const swatch = PROFESSIONAL_COLOR_SWATCH_CLASSES[p.colorToken];
                   const selected =
                     activeMobileProf?.professionalProfileId ===
@@ -2382,6 +2390,7 @@ export function AgendaBoard({
                     <button
                       key={p.professionalProfileId}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => setMobileProfId(p.professionalProfileId)}
                       className={cn(
                         "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 text-xs font-medium cursor-pointer",
@@ -2492,6 +2501,8 @@ export function AgendaBoard({
                                   {formatMinutesToHHMM(appt.endMinute)}
                                 </span>
                                 <div className="flex flex-wrap items-center gap-1">
+                                  {board.canManage && (appt.status==="scheduled"||appt.status==="confirmed") && rescheduleBlockReason(board,appt) ?
+                                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground" title={rescheduleBlockReason(board,appt)??undefined}><LockKeyhole className="h-3.5 w-3.5" aria-hidden="true"/> Protegido</span> : null}
                                   <AppointmentPackageBadge appt={appt}/>
                                   {appt.isSqueezeIn ? (
                                     <span
@@ -3496,6 +3507,7 @@ export function AgendaBoard({
                 {/* Formulário de remarcação e ajuste de duração */}
                 {rescheduleMode && !rescheduleBlockReason(board,activeAppointment) ? (
                   <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
+                    {activeAppointment.legacyOpenRescheduleAllowed ? <p className="text-xs text-info">Comanda ainda aberta no AppBeleza. Ajuste somente neste dia; referências e valor original preservados.</p> : null}
                     <Field label="Profissional" htmlFor={reschedProfId}>
                       <select
                         id={reschedProfId}
@@ -3515,6 +3527,7 @@ export function AgendaBoard({
                       <Field label="Data" htmlFor={reschedDateId}>
                         <Input
                           id={reschedDateId}
+                          disabled={!!activeAppointment.legacyOpenRescheduleAllowed}
                           type="date"
                           autoComplete="off"
                           value={reschedDateVal}
@@ -3571,6 +3584,7 @@ export function AgendaBoard({
                       <input
                         type="checkbox"
                         checked={reschedIsSqueezeIn}
+                        disabled={!!activeAppointment.legacyOpenRescheduleAllowed}
                         onChange={(e) =>
                           setReschedIsSqueezeIn(e.target.checked)
                         }
@@ -3588,6 +3602,7 @@ export function AgendaBoard({
                     <Field label="Observações" htmlFor={reschedNotesId}>
                       <Input
                         id={reschedNotesId}
+                        disabled={!!activeAppointment.legacyOpenRescheduleAllowed}
                         type="text"
                         autoComplete="off"
                         value={reschedNotesVal}
