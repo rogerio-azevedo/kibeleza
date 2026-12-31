@@ -17,15 +17,15 @@ export function OwnCommissions({report,baseHref}:{report:OwnCommissionsDTO;baseH
     </div>
     <p className="text-sm text-muted-foreground">{dateLabel(report.startDate)} a {dateLabel(report.endDate)} · competência dos atendimentos</p>
     <div className="grid grid-cols-2 gap-2">
-      <Card className="p-3"><p className="text-xs text-muted-foreground">A receber</p><p className="text-lg font-semibold tabular-nums break-words">{formatPriceCentsPtBr(report.due)}</p></Card>
-      <Card className="p-3"><p className="text-xs text-muted-foreground">Já liquidado</p><p className="text-lg font-semibold tabular-nums break-words">{formatPriceCentsPtBr(report.settled)}</p></Card>
-      <Card className="p-3 col-span-2"><p className="text-xs text-muted-foreground">Histórico a conciliar · não é valor a pagar</p><p className="text-lg font-semibold tabular-nums">{formatPriceCentsPtBr(report.legacy)}</p></Card>
+      <Card className="p-3"><p className="text-xs text-muted-foreground">{report.heldDue!==0?"A receber (bruto)":"A receber"}</p><p className="text-lg font-semibold tabular-nums break-words">{formatPriceCentsPtBr(report.due)}</p>{report.heldDue!==0?<p className="text-xs text-warning mt-1">Aguarda conferência dos abatimentos</p>:null}</Card>
+      <Card className="p-3"><p className="text-xs text-muted-foreground">Já liquidado</p><p className="text-lg font-semibold tabular-nums break-words">{formatPriceCentsPtBr(report.settled)}</p>{report.declaredPaid!==0?<p className="text-xs text-muted-foreground mt-1">{formatPriceCentsPtBr(report.declaredPaid)} por declaração, sem conciliação bancária</p>:null}</Card>
+      {report.legacy!==0?<Card className="p-3 col-span-2"><p className="text-xs text-muted-foreground">Histórico a conciliar · não é valor a pagar</p><p className="text-lg font-semibold tabular-nums">{formatPriceCentsPtBr(report.legacy)}</p></Card>:null}
       {(report.tipsDue!==0||report.tipsSettled!==0)&&<Card className="p-3 col-span-2"><p className="text-xs text-muted-foreground">Gorjetas a receber / liquidadas</p><p className="font-semibold">{formatPriceCentsPtBr(report.tipsDue)} / {formatPriceCentsPtBr(report.tipsSettled)}</p></Card>}
     </div>
     <div className="flex justify-between gap-2 items-center"><h2 className="font-semibold">Apurações reconhecidas</h2><p className="text-xs text-muted-foreground">{report.total}</p></div>
     {report.items.length===0?<Card className="p-5 text-sm text-muted-foreground text-center">Nenhuma comissão reconhecida nesta quinzena.</Card>:
       <ol className="space-y-2">{report.items.map((row,i)=><li key={i}><Card className="p-3 flex justify-between items-start gap-3">
-        <div className="min-w-0"><p className="font-medium break-words">{row.service}</p><p className="text-xs text-muted-foreground">{dateLabel(row.date)}</p><Badge variant={row.category==="settled"?"success":row.category==="legacy"?"warning":"info"}>{row.category==="settled"?"Liquidado":row.category==="legacy"?"A conciliar":"A receber"}</Badge></div>
+        <div className="min-w-0"><p className="font-medium break-words">{row.service}</p><p className="text-xs text-muted-foreground">{dateLabel(row.date)}</p><Badge variant={row.category==="settled"||row.category==="declared_paid"?"success":row.category==="legacy"||row.category==="due_held"?"warning":"info"}>{row.category==="declared_paid"?"Quitado por declaração":row.category==="settled"?"Liquidado":row.category==="legacy"?"A conciliar":row.category==="due_held"?"Devida · abatimentos pendentes":"A receber"}</Badge></div>
         <p className="font-semibold shrink-0 tabular-nums">{formatPriceCentsPtBr(row.amount)}</p>
       </Card></li>)}</ol>}
     {report.pages>1&&<nav aria-label="Paginação das comissões" className="flex justify-between items-center gap-2">

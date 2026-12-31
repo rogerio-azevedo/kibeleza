@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { DECLARED_SETTLED_REASON, DECLARED_DUE_REASON } from "./legacy-cutoff-labels";
 import { getOwnCommissions } from "@/modules/professional-portal/commissions";
 import { requireAuthenticatedActor } from "@/modules/auth/session";
 import { hashPassword } from "better-auth/crypto";
@@ -1348,6 +1349,20 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(mobileReport.items.every(item=>item.amount===900||item.amount===600)).toBe(true);
     expect(await getOwnCommissions({...ownParams,period:"previous"})).toMatchObject({legacy:225000,due:0,settled:0,total:450,pages:18});
     expect(await getOwnCommissions({...ownParams,page:100})).toMatchObject({page:5,total:110,due:9000});
+    // Somente fixture sintética: estado pós declaração, sem criar repasse.
+    await db.update(commissionEntries).set({status:"settled",reason:DECLARED_SETTLED_REASON})
+      .where(and(eq(commissionEntries.organizationId,f.org.id),eq(commissionEntries.locationId,f.loc1.id),
+        eq(commissionEntries.professionalProfileId,f.profAId),eq(commissionEntries.occurredDate,legacyTime),eq(commissionEntries.status,"legacy_pending_reconciliation")));
+    await db.update(commissionEntries).set({status:"due",dueCents:600,reason:DECLARED_DUE_REASON})
+      .where(and(eq(commissionEntries.organizationId,f.org.id),eq(commissionEntries.locationId,f.loc1.id),
+        eq(commissionEntries.professionalProfileId,f.profAId),eq(commissionEntries.occurredDate,recentTime),eq(commissionEntries.status,"legacy_pending_reconciliation")));
+    const declared=await getOwnCommissions({...ownParams,period:"previous"});
+    expect(declared).toMatchObject({declaredPaid:225000,settled:225000,legacy:0,due:0});
+    expect(declared.items.every(item=>item.category==="declared_paid")).toBe(true);
+    const held=await getOwnCommissions(ownParams);
+    expect(held).toMatchObject({due:69000,heldDue:60000,legacy:0});
+    expect(held.items.some(item=>item.category==="due_held")).toBe(true);
+
     await expect(getOwnCommissions({...ownParams,organizationSlug:other.org.slug,locationSlug:other.loc1.slug})).rejects.toMatchObject({code:"FORBIDDEN"});
     const deniedActor=await requireAuthenticatedActor(new Headers({cookie:f.recepCookie}));
     await expect(getOwnCommissions({...ownParams,actor:deniedActor})).rejects.toMatchObject({code:"FORBIDDEN"});
