@@ -36,6 +36,8 @@ import {
 } from "@/app/actions/finance";
 import { CommandFiscalPanel } from "@/components/commands/command-fiscal-panel";
 import { CommandInventoryPanel } from "@/components/commands/command-inventory-panel";
+import { RepairMissingCommissionButton } from "@/components/commands/repair-missing-commission-button";
+import type { MirrorRepairCandidate } from "@/modules/commissions/repair-candidate";
 import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
 import { triggerFiscalNotificationsPoll } from "@/components/fiscal/fiscal-toast-center";
 import { Alert } from "@/components/ui/alert";
@@ -114,6 +116,7 @@ export function CommandDetailManager({
   professionals,
   inventoryContext,
   fiscalStatus,
+  repairCandidate,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -127,6 +130,7 @@ export function CommandDetailManager({
   professionals: EligibleProfessionalDTO[];
   inventoryContext?: CommandInventoryContextDTO;
   fiscalStatus?: CommandFiscalStatusDTO;
+  repairCandidate?: MirrorRepairCandidate | null;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -1048,6 +1052,13 @@ export function CommandDetailManager({
               · Versão {command.version}
             </p>
           </div>
+          {repairCandidate && command.status === "closed" && command.items.some(item => item.id === repairCandidate.commandItemId && !item.servicePerformed) ? (
+            <RepairMissingCommissionButton
+              organizationSlug={organizationSlug}
+              locationSlug={locationSlug}
+              candidate={repairCandidate}
+            />
+          ) : null}
         </div>
       </div>
 

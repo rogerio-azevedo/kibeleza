@@ -7,7 +7,9 @@ import { resetAndMigrateTestDatabase,TEST_DATABASE_URL } from "@/tests/helpers/t
 import { seedSynthetic05ABaseFor05C } from "@/modules/migration-05c/synthetic-fixtures";
 import { getTodayIsoInTimeZone,zonedDateMinuteToUtc } from "@/lib/time-slots";
 import type { AuthenticatedActor } from "@/modules/auth/session";
-import { openCommand } from "./service";
+import { getMissingMirrorRepairCandidate } from "@/modules/commissions/repair-candidate";
+import { requireLocationAccess } from "@/modules/authorization/service";
+import { openCommand, getCommandDetail } from "./service";
 import { inspectLegacyCutoverGroup } from "./legacy-cutover";
 import { assertNoOperationalCutoverOverlap } from "@/modules/migration-05b/cutover-guard";
 import type { Analyzed05BPlan } from "@/modules/migration-05b/types";
@@ -124,6 +126,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da a
     const beforeLedger=await db.select().from(s.ledgerEntries).where(eq(s.ledgerEntries.commandId,target.id));
     const fields={expectedLegacyCommandCode:"50008",expectedLegacyItemCode:"51009",expectedDate:today,expectedCents:500};
     const run=(input:unknown)=>repairMissingMirrorCommission({...context,commandId:target.id,input});
+    const ownerScope=await requireLocationAccess({userId:actor.userId,organizationSlug:org,locationSlug:location,requiredPermission:"commands:view"});
+    const ownerDetail=await getCommandDetail({...context,commandId:target.id});
+    expect(await getMissingMirrorRepairCandidate(ownerScope,ownerDetail)).toEqual({
+      commandId:target.id,commandItemId:targetItem!.id,expectedLegacyCommandCode:"50008",expectedLegacyItemCode:"51009",expectedDate:today
+    });
+    expect(await getMissingMirrorRepairCandidate({...ownerScope,permissions:ownerScope.permissions.filter(p=>p!=="commissions:adjust")},ownerDetail)).toBeNull();
+    expect(await getMissingMirrorRepairCandidate({...ownerScope,locationId:crypto.randomUUID()},ownerDetail)).toBeNull();
+
     await expect(run({operation:"preview",...fields,expectedCents:501})).rejects.toMatchObject({code:"CONFLICT"});
     const pre=await run({operation:"preview",...fields});
     expect(pre).toMatchObject({status:"preview",commissionCents:500});
@@ -133,6 +143,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Comanda de virada a partir da a
     const repairInput={operation:"apply",...fields,previewDigest:pre.previewDigest,confirmation:"RECUPERAR_COMISSAO",reason:"Confirmação sintética"};
     const result=await run(repairInput);expect(result).toMatchObject({status:"applied",commissionCents:500});
     expect(await run(repairInput)).toMatchObject({status:"already_applied",commissionCents:500});
+    expect(await getMissingMirrorRepairCandidate(ownerScope,await getCommandDetail({...context,commandId:target.id}))).toBeNull();
+
     const healed=await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,target.id));
     expect(healed).toHaveLength(1);expect(healed[0]).toMatchObject({status:"due",commissionCents:500,dueCents:500});
     expect(await db.select().from(s.commandPayments).where(eq(s.commandPayments.commandId,target.id))).toEqual(beforePayment);

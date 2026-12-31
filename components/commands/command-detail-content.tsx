@@ -9,6 +9,7 @@ import { isDomainError } from "@/lib/errors";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CommandDetailDTO } from "@/modules/commands/schemas";
+import { getMissingMirrorRepairCandidate } from "@/modules/commissions/repair-candidate";
 import { getCommandDetail, listProducts } from "@/modules/commands/service";
 import { getCommandFiscalStatus } from "@/modules/fiscal/operations-service";
 import { getCommandInventoryContext } from "@/modules/inventory/service";
@@ -107,6 +108,7 @@ export async function CommandDetailContent({
     paymentMethods,
     inventoryContext,
     fiscalStatus,
+    repairCandidate,
   ] = await Promise.all([
     scope.permissions.includes("services:view")
       ? listLocationServicesCatalog({
@@ -155,6 +157,7 @@ export async function CommandDetailContent({
       locationSlug,
       commandId: command.id,
     }),
+    getMissingMirrorRepairCandidate(scope, command),
   ]);
 
   return (
@@ -177,6 +180,7 @@ export async function CommandDetailContent({
       professionals={professionals}
       inventoryContext={inventoryContext}
       fiscalStatus={fiscalStatus}
+      repairCandidate={repairCandidate}
     />
   );
 }
