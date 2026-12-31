@@ -634,7 +634,7 @@ export async function getDayAgendaBoard(params: {
       customerProfileIds: appointmentRows.map((row) => row.customerProfileId),
       beforeUtc: dayStartUtc,
     }),
-    canViewCommands && appointmentRows.length > 0
+    (canViewCommands || canManage) && appointmentRows.length > 0
       ? db
           .select({
             appointmentId: commandItems.appointmentId,
@@ -729,6 +729,13 @@ export async function getDayAgendaBoard(params: {
       legacyCutoverSourceStatus: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
         ? (cutoverByCode.get(row.legacyCommandCode) as {sourceStatus:"open"|"closed"}).sourceStatus : undefined,
       legacyExceptionFlags: row.legacyExceptionFlags ?? [],
+      rescheduleBlockedReason: canManage
+        ? (row.legacyCommandCode || row.legacyCommandItemId || row.legacyPackageRef)
+          ? "Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar."
+          : linkedCommandByApptId.has(row.id)
+            ? "Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar."
+            : undefined
+        : undefined,
       notes: row.notes,
       cancellationReason: row.cancellationReason,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -1297,6 +1304,9 @@ export async function rescheduleAppointment(params: {
           eq(appointments.id, validId.data),
         ),
       )
+      // O comando de abertura/agrupamento também bloqueia as linhas dos
+      // agendamentos: não permitir vinculação comercial concorrente à remarcação.
+      .for("update")
       .limit(1);
 
     if (!existing) {
@@ -1306,11 +1316,20 @@ export async function rescheduleAppointment(params: {
       );
     }
 
-    if (existing.status === "cancelled" || existing.status === "completed") {
+    if (existing.status !== "scheduled" && existing.status !== "confirmed") {
       throw new DomainError(
         "CONFLICT",
-        "Agendamentos concluídos ou cancelados não podem ser remarcados.",
+        "Somente agendamentos em aberto ou confirmados podem ser remarcados.",
       );
+    }
+    if (existing.legacyCommandCode || existing.legacyCommandItemId || existing.legacyPackageRef) {
+      throw new DomainError("CONFLICT","Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.");
+    }
+    const [commercialLink] = await tx.select({id:commandItems.id}).from(commandItems)
+      .where(and(eq(commandItems.organizationId,scope.organizationId),eq(commandItems.locationId,scope.locationId),
+        eq(commandItems.appointmentId,existing.id),eq(commandItems.appointmentLinkActive,true))).limit(1);
+    if (commercialLink) {
+      throw new DomainError("CONFLICT","Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar.");
     }
 
     // Lock determinístico em ordem lexicográfica para impedir deadlocks

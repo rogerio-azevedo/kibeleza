@@ -255,6 +255,36 @@ type HoveredCardTooltip = {
   };
 };
 
+function rescheduleBlockReason(board:DayAgendaBoardDTO, appt:AppointmentDTO): string | null {
+  if (!board.canManage || (appt.status !== "scheduled" && appt.status !== "confirmed")) return "Somente agendamentos em aberto ou confirmados podem ser remarcados.";
+  if (appt.rescheduleBlockedReason) return appt.rescheduleBlockedReason;
+  if (appt.legacyCommandCode || appt.legacyCommandItemId || appt.legacyPackageRef) return "Atendimento vinculado a registro comercial do AppBeleza. Solicite revisão da gestão antes de remarcar.";
+  if (appt.linkedCommand) return "Atendimento vinculado a comanda. Revise o vínculo financeiro antes de remarcar.";
+  const col = board.professionals.find(p=>p.professionalProfileId===appt.professionalProfileId);
+  if (!col || col.acceptsBookings === false) return "Profissional ainda não habilitado para agendamentos. Consulte Serviços e horários.";
+  const svc = board.bookableServices.find(s=>s.id===appt.serviceId);
+  if (!svc || !svc.enabledProfessionals.some(p=>p.professionalProfileId===appt.professionalProfileId)) return "Serviço ainda não habilitado para este profissional na agenda.";
+  return null;
+}
+
+function validateDragDestination(board:DayAgendaBoardDTO, drag:DragInteraction) {
+  const appt=drag.appointment;
+  const blocked=rescheduleBlockReason(board,appt);
+  if(blocked)return {valid:false,reason:blocked};
+  const col=board.professionals.find(p=>p.professionalProfileId===drag.previewProfId);
+  if(!col || col.acceptsBookings===false)return {valid:false,reason:"Profissional não habilitado para agendamentos"};
+  const svc=board.bookableServices.find(s=>s.id===appt.serviceId);
+  if(!svc || !svc.enabledProfessionals.some(p=>p.professionalProfileId===drag.previewProfId))return {valid:false,reason:`${col.displayName} não está habilitado(a) para ${appt.serviceNameSnapshot}`};
+  const start=drag.previewStartMinute,end=start+drag.previewDuration;
+  if(end>1440)return {valid:false,reason:"Ultrapassa o fim do dia"};
+  // Encaixe preserva regra já existente; elegibilidade nunca é dispensada.
+  if(appt.isSqueezeIn)return {valid:true,reason:null};
+  if(!isRangeCoveredByIntervals(col.workingIntervals,start,end))return {valid:false,reason:"Fora do expediente / pausa"};
+  if(col.blockedIntervals.some(b=>start<b.endMinute&&end>b.startMinute))return {valid:false,reason:"Horário bloqueado"};
+  if(board.appointments.some(other=>other.id!==appt.id&&other.professionalProfileId===drag.previewProfId&&other.status!=="cancelled"&&other.status!=="no_show"&&start<other.endMinute&&end>other.startMinute))return {valid:false,reason:"Horário já ocupado"};
+  return {valid:true,reason:null};
+}
+
 export function AgendaBoard({
   organizationSlug,
   locationSlug,
@@ -555,6 +585,11 @@ export function AgendaBoard({
         return;
       }
 
+      const destination=validateDragDestination(board,finalInteraction);
+      if(!destination.valid){
+        setFeedback({type:"error",message:destination.reason??"Horário indisponível."});
+        return;
+      }
       const targetProfName =
         board.professionals.find(
           (p) => p.professionalProfileId === finalInteraction.previewProfId,
@@ -612,72 +647,11 @@ export function AgendaBoard({
         router.refresh();
       });
     },
-    [board.professionals, locationSlug, organizationSlug, router],
+    [board, locationSlug, organizationSlug, router],
   );
 
-  // Avalia visualmente se o destino do Drag & Drop / Resize está livre
-  const dragPreviewStatus = useMemo(() => {
-    if (!dragState?.hasMoved) {
-      return { valid: true, reason: null as string | null };
-    }
-    const appt = dragState.appointment;
-    const targetCol = board.professionals.find(
-      (p) => p.professionalProfileId === dragState.previewProfId,
-    );
-    if (!targetCol) {
-      return { valid: false, reason: "Profissional indisponível" };
-    }
-
-    if (dragState.previewProfId !== appt.professionalProfileId) {
-      const svc = board.bookableServices.find((s) => s.id === appt.serviceId);
-      if (
-        svc &&
-        !svc.enabledProfessionals.some(
-          (p) => p.professionalProfileId === dragState.previewProfId,
-        )
-      ) {
-        return {
-          valid: false,
-          reason: `${targetCol.displayName} não faz ${appt.serviceNameSnapshot}`,
-        };
-      }
-    }
-
-    const startM = dragState.previewStartMinute;
-    const endM = startM + dragState.previewDuration;
-    if (endM > 1440) {
-      return { valid: false, reason: "Ultrapassa o fim do dia" };
-    }
-
-    // Encaixes permitem sobrepor outro horário/pausa/bloqueio na coluna
-    if (appt.isSqueezeIn) {
-      return { valid: true, reason: null as string | null };
-    }
-
-    if (!isRangeCoveredByIntervals(targetCol.workingIntervals, startM, endM)) {
-      return { valid: false, reason: "Fora do expediente / pausa" };
-    }
-    const hitsBlock = targetCol.blockedIntervals.some(
-      (b) => startM < b.endMinute && endM > b.startMinute,
-    );
-    if (hitsBlock) {
-      return { valid: false, reason: "Horário bloqueado" };
-    }
-    const hitsAppt = board.appointments.some(
-      (other) =>
-        other.id !== appt.id &&
-        other.professionalProfileId === dragState.previewProfId &&
-        other.status !== "cancelled" &&
-        other.status !== "no_show" &&
-        startM < other.endMinute &&
-        endM > other.startMinute,
-    );
-    if (hitsAppt) {
-      return { valid: false, reason: "Horário já ocupado" };
-    }
-
-    return { valid: true, reason: null as string | null };
-  }, [dragState, board.professionals, board.bookableServices, board.appointments]);
+  // Prévia e commit usam a mesma elegibilidade; ainda validada no servidor.
+  const dragPreviewStatus=useMemo(()=>dragState?.hasMoved ? validateDragDestination(board,dragState) : {valid:true,reason:null},[board,dragState]);
 
   // Listeners globais de pointer + auto-scroll suave nas bordas para arrastar de manhã até a tarde
   const isInteracting = dragState !== null;
@@ -899,8 +873,7 @@ export function AgendaBoard({
     appt: AppointmentDTO,
     mode: "move" | "resize",
   ) {
-    if (!board.canManage) return;
-    if (appt.status !== "scheduled" && appt.status !== "confirmed") return;
+    if (rescheduleBlockReason(board,appt)) return;
     if (e.button !== 0) return;
 
     if (mode === "resize") {
@@ -1286,6 +1259,8 @@ export function AgendaBoard({
 
   function handleSubmitReschedule() {
     if (!activeAppointment) return;
+    const blocked=rescheduleBlockReason(board,activeAppointment);
+    if(blocked){setDetailError(blocked);return;}
     setDetailError(null);
     setDetailConflictSuggestions([]);
     const parsedDur = Number(reschedDurVal);
@@ -1335,11 +1310,8 @@ export function AgendaBoard({
         name: p.displayName,
       }));
     }
-    return board.professionals.map((p) => ({
-      id: p.professionalProfileId,
-      name: p.displayName,
-    }));
-  }, [activeAppointment, board.bookableServices, board.professionals]);
+    return [];
+  }, [activeAppointment, board.bookableServices]);
 
   const activeMobileProf: AgendaProfessionalColumnDTO | null =
     board.professionals.find((p) => p.professionalProfileId === mobileProfId) ??
@@ -2096,11 +2068,7 @@ export function AgendaBoard({
                         appt.status,
                         appt.bookingSource,
                       );
-                      const canDragOrResize =
-                        board.canManage &&
-                        col.acceptsBookings !== false &&
-                        (appt.status === "scheduled" ||
-                          appt.status === "confirmed");
+                      const canDragOrResize = !rescheduleBlockReason(board,appt);
                       const isConfirmedOnBlue =
                         visual.isProfessionalHighlight &&
                         appt.status === "confirmed";
@@ -3499,6 +3467,7 @@ export function AgendaBoard({
                   <Button
                     variant="outline"
                     size="sm"
+                    disabled={!!rescheduleBlockReason(board,activeAppointment)}
                     onClick={() => {
                       setRescheduleMode((v) => !v);
                       setCancelMode(false);
@@ -3523,8 +3492,9 @@ export function AgendaBoard({
                   </Button>
                 </div>
 
+                {rescheduleBlockReason(board,activeAppointment) ? <p className="text-xs text-muted-foreground">{rescheduleBlockReason(board,activeAppointment)}</p> : null}
                 {/* Formulário de remarcação e ajuste de duração */}
-                {rescheduleMode ? (
+                {rescheduleMode && !rescheduleBlockReason(board,activeAppointment) ? (
                   <div className="rounded-[10px] border border-border bg-muted/35 p-3.5 space-y-3">
                     <Field label="Profissional" htmlFor={reschedProfId}>
                       <select

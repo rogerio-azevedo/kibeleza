@@ -186,6 +186,8 @@ export type AppointmentDTO = {
   legacyCutoverBlockedReason?: string;
   legacyCutoverSourceStatus?: "open"|"closed";
   legacyExceptionFlags?: LegacyAppointmentExceptionFlag[];
+  /** Motivo operacional, sem expor dados de comandas a perfis sem permissão. */
+  rescheduleBlockedReason?: string;
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;

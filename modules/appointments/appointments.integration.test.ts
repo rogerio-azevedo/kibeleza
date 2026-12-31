@@ -6,6 +6,7 @@ import {
   GET as getAgendaRoute,
   POST as createAppointmentRoute,
 } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/route";
+import { POST as openCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/route";
 import { PATCH as rescheduleAppointmentRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/route";
 import { POST as transitionAppointmentStatusRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/status/route";
 import { PUT as setLocationHoursRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/availability/location-hours/route";
@@ -1228,6 +1229,34 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
     expect(moved.endMinute).toBe(15 * 60 + 15);
     expect(moved.bookingSource).toBe("professional");
     expect(moved.isFirstVisit).toBe(true);
+
+    // Após habilitar a agenda, referência comercial legada continua protegida,
+    // mesmo com horários livres e profissional/serviço ativos.
+    const apiParams={params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA1.slug,appointmentId:blueAppt.id})};
+    const rescheduleAfterLink=()=>rescheduleAppointmentRoute(jsonReq(
+      "http://localhost/api/appointments","PATCH",recepCookie,{
+        expectedVersion:moved.version,professionalProfileId:prof2Id,date:TEST_DATE,startTime:"16:00",durationMinutes:75,
+      }),apiParams);
+    await getDb().update(appointments).set({isLegacyImport:true,legacyAppointmentId:"synthetic-protected",legacyCommandCode:"synthetic-commercial"})
+      .where(eq(appointments.id,blueAppt.id));
+    expect((await rescheduleAfterLink()).status).toBe(409);
+    const protectedBoard=await getAgendaRoute(jsonReq(
+      `http://localhost/api/appointments?date=${TEST_DATE}`,"GET",recepCookie),
+      {params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA1.slug})});
+    const protectedDto=(await protectedBoard.json()).appointments.find((a:{id:string})=>a.id===blueAppt.id);
+    expect(protectedDto.rescheduleBlockedReason).toMatch(/registro comercial/);
+    await getDb().update(appointments).set({legacyCommandCode:null,legacyAppointmentId:null,isLegacyImport:false})
+      .where(eq(appointments.id,blueAppt.id));
+    // Um agendamento local com comanda vinculada também não pode mudar
+    // profissional/horário independentemente dos snapshots comerciais.
+    const linked=await openCommandRoute(jsonReq("http://localhost/api/commands","POST",recepCookie,{appointmentIds:[blueAppt.id]}),
+      {params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA1.slug})});
+    expect(linked.status).toBe(201);
+    expect((await rescheduleAfterLink()).status).toBe(409);
+    const [afterBlocked]=await getDb().select().from(appointments).where(eq(appointments.id,blueAppt.id));
+    expect(afterBlocked!.version).toBe(moved.version);
+    expect(afterBlocked!.professionalProfileId).toBe(prof2Id);
+    expect(afterBlocked!.durationMinutesSnapshot).toBe(75);
 
     // 6) Valida cálculo dinâmico de "1ª vez" (isFirstVisit):
     // Habilita expediente na quinta-feira (weekday = 4 -> 2026-07-16) para testar retorno em data futura
