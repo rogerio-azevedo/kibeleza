@@ -180,6 +180,9 @@ export type AppointmentDTO = {
   legacyCommandCode?: string | null;
   legacyCommandItemId?: string | null;
   legacyPackageRef?: string | null;
+  legacyCutoverAppointmentIds?: string[];
+  legacyCutoverBlockedReason?: string;
+  legacyCutoverSourceStatus?: "open"|"closed";
   legacyExceptionFlags?: LegacyAppointmentExceptionFlag[];
   notes: string | null;
   cancellationReason: string | null;

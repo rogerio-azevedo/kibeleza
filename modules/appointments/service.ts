@@ -1,4 +1,5 @@
 import "server-only";
+import { inspectLegacyCutoverGroup } from "@/modules/commands/legacy-cutover";
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
@@ -671,6 +672,12 @@ export async function getDayAgendaBoard(params: {
       ]),
   );
 
+  const cutoverByCode = new Map<string,Awaited<ReturnType<typeof inspectLegacyCutoverGroup>>>();
+  if(canViewCommands&&canManageCommands&&dateIso===getTodayIsoInTimeZone(scope.locationTimezone)){
+    const codes=[...new Set(appointmentRows.filter(r=>r.isLegacyImport&&r.legacyCommandCode&&!r.legacyPackageRef).map(r=>r.legacyCommandCode!))];
+    await Promise.all(codes.map(async code=>cutoverByCode.set(code,await inspectLegacyCutoverGroup(db,scope,code))));
+  }
+
   const formattedAppointments: AppointmentDTO[] = appointmentRows.map((row) => {
     const localStart = utcToZonedDateMinute(row.startsAt, scope.locationTimezone);
     const localEnd = utcToZonedDateMinute(row.endsAt, scope.locationTimezone);
@@ -710,6 +717,12 @@ export async function getDayAgendaBoard(params: {
       legacyCommandCode: row.legacyCommandCode,
       legacyCommandItemId: row.legacyCommandItemId,
       legacyPackageRef: row.legacyPackageRef,
+      legacyCutoverAppointmentIds: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
+        ? cutoverByCode.get(row.legacyCommandCode)?.appointmentIds : undefined,
+      legacyCutoverBlockedReason: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible===false
+        ? (cutoverByCode.get(row.legacyCommandCode) as {reason:string}).reason : undefined,
+      legacyCutoverSourceStatus: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
+        ? (cutoverByCode.get(row.legacyCommandCode) as {sourceStatus:"open"|"closed"}).sourceStatus : undefined,
       legacyExceptionFlags: row.legacyExceptionFlags ?? [],
       notes: row.notes,
       cancellationReason: row.cancellationReason,

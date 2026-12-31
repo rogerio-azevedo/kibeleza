@@ -738,7 +738,7 @@ export function CommandDetailManager({
       });
       setFeedback({
         type: "success",
-        message: `Comanda #${res.data.commandNumber} encerrada! Caixa, baixa de estoque e fila fiscal enfileirados — acompanhe o retorno dos documentos fiscais abaixo e pelos avisos.`,
+        message: res.data.fiscalCutoverHold ? `Comanda #${res.data.commandNumber} encerrada! Caixa e estoque atualizados. Emissão fiscal suspensa para conciliar a origem legada.` : `Comanda #${res.data.commandNumber} encerrada! Caixa, baixa de estoque e fila fiscal enfileirados — acompanhe o retorno dos documentos fiscais abaixo e pelos avisos.`,
       });
       triggerFiscalNotificationsPoll();
       router.refresh();
@@ -1113,6 +1113,8 @@ export function CommandDetailManager({
           {feedback.message}
         </Alert>
       ) : null}
+
+      {command.fiscalCutoverHold ? <Alert variant="info">Comanda de virada {command.legacyCommandCode ? `vinculada ao código AppBeleza #${command.legacyCommandCode}` : "vinculada à agenda espelhada"}. Registre o recebimento real uma única vez neste sistema. A emissão fiscal está suspensa até conciliar o sistema anterior.</Alert> : null}
 
       {command.status === "cancelled" && command.cancellationReason ? (
         <Alert variant="destructive" title="Comanda cancelada">

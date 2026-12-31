@@ -1221,7 +1221,7 @@ export function AgendaBoard({
           !other.linkedCommand &&
           !(
             other.isLegacyImport &&
-            (other.legacyCommandCode || other.legacyPackageRef)
+            (other.legacyCommandCode || other.legacyCommandItemId || other.legacyPackageRef)
           ),
       )
       .map((other) => other.id);
@@ -1234,7 +1234,7 @@ export function AgendaBoard({
   const [openCommandGroupMode, setOpenCommandGroupMode] = useState(false);
   const [groupCommandApptIds, setGroupCommandApptIds] = useState<string[]>([]);
 
-  function handleOpenCommandFromAppointment(apptIds: string[]) {
+  function handleOpenCommandFromAppointment(apptIds: string[],confirmLegacyCutover=false) {
     if (!activeAppointment || apptIds.length === 0) return;
     setDetailError(null);
     startTransition(async () => {
@@ -1243,6 +1243,7 @@ export function AgendaBoard({
         locationSlug,
         customerProfileId: activeAppointment.customerProfileId,
         appointmentIds: apptIds,
+        confirmLegacyCutover,
       });
       if (!res.ok || !res.command) {
         setDetailError(res.error ?? "Não foi possível abrir a comanda.");
@@ -3323,13 +3324,24 @@ export function AgendaBoard({
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
                   ) : activeAppointment.isLegacyImport &&
-                    (activeAppointment.legacyCommandCode ||
+                    (activeAppointment.legacyCommandCode || activeAppointment.legacyCommandItemId ||
                       activeAppointment.legacyPackageRef) ? (
-                    <Alert variant="info">
-                      Referência de comanda/pacote do AppBeleza preservada sem
-                      duplicar faturamento. Nenhuma nova cobrança é aberta
-                      automaticamente.
-                    </Alert>
+                    <div className="space-y-2">
+                      {board.canManageCommands && activeAppointment.legacyCutoverAppointmentIds?.length &&
+                      !activeAppointment.legacyPackageRef &&
+                      activeAppointment.status!=="cancelled" && activeAppointment.status!=="no_show" ? (
+                        <>
+                          <Alert variant="info">{activeAppointment.legacyCutoverSourceStatus==="closed"?"Comanda fechada no AppBeleza: registre somente o espelhamento dos valores já recebidos, sem cobrar o cliente novamente.":"Comanda aberta no AppBeleza: confirme o atendimento e o recebimento efetivo."} Abriremos os {activeAppointment.legacyCutoverAppointmentIds.length} itens do mesmo código, sem emissão fiscal automática.</Alert>
+                          <ul className="rounded-md border p-2 text-xs space-y-1">
+                            {board.appointments.filter(a=>activeAppointment.legacyCutoverAppointmentIds!.includes(a.id)).map(a=><li key={a.id} className="flex flex-wrap justify-between gap-1"><span>{formatMinutesToHHMM(a.startMinute)} · {a.serviceNameSnapshot} ({a.professionalDisplayName})</span><strong>{formatPriceCentsPtBr(a.priceCentsSnapshot)}</strong></li>)}
+                          </ul>
+                          <Button type="button" variant="primary" size="sm" className="w-full" disabled={pending}
+                            onClick={()=>handleOpenCommandFromAppointment(activeAppointment.legacyCutoverAppointmentIds!,true)}>
+                            Confirmar e abrir comanda de hoje
+                          </Button>
+                        </>
+                      ) : <Alert variant="info">{activeAppointment.legacyPackageRef?"Pacote legado: resgate requer revisão da gestão.":activeAppointment.legacyCutoverBlockedReason??"Referência de comanda do AppBeleza preservada sem duplicar faturamento."}</Alert>}
+                    </div>
                   ) : board.canManageCommands &&
                     activeAppointment.status !== "cancelled" &&
                     activeAppointment.status !== "no_show" ? (
@@ -3344,7 +3356,7 @@ export function AgendaBoard({
                           !other.linkedCommand &&
                           !(
                             other.isLegacyImport &&
-                            (other.legacyCommandCode || other.legacyPackageRef)
+                            (other.legacyCommandCode || other.legacyCommandItemId || other.legacyPackageRef)
                           ),
                       );
                       if (sameDaySameCustomer.length > 1) {

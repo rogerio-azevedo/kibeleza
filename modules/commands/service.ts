@@ -1,4 +1,6 @@
 import "server-only";
+import { createHash } from "node:crypto";
+import { hasProtectedLegacyReference, inspectLegacyCutoverGroup, assertExactCutoverGroup, isMirrorFiscalAppointment } from "./legacy-cutover";
 import { and, asc, count, desc, eq, exists, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
@@ -11,6 +13,7 @@ import {
   customerProfiles,
   locationCommandCounters,
   locations,
+  legacyEntityMappings,
   organizations,
   persons,
   products,
@@ -533,6 +536,7 @@ async function loadGroupableAppointmentsInternal(params: {
       status: appointments.status,
       isLegacyImport: appointments.isLegacyImport,
       legacyCommandCode: appointments.legacyCommandCode,
+      legacyCommandItemId: appointments.legacyCommandItemId,
       legacyPackageRef: appointments.legacyPackageRef,
     })
     .from(appointments)
@@ -579,10 +583,7 @@ async function loadGroupableAppointmentsInternal(params: {
     .filter(
       (a) =>
         !linkedSet.has(a.id) &&
-        !(
-          a.isLegacyImport &&
-          (a.legacyCommandCode !== null || a.legacyPackageRef !== null)
-        ),
+        !hasProtectedLegacyReference(a),
     )
     .map((a) => {
       const start = utcToZonedDateMinute(a.startsAt, a.timezone);
@@ -740,6 +741,7 @@ async function loadCommandDetailInternal(params: {
         appointmentStartsAt: appointments.startsAt,
         appointmentTimezone: appointments.timezone,
         appointmentStatus: appointments.status,
+        appointmentIsLegacyImport: appointments.isLegacyImport,
         serviceId: commandItems.serviceId,
         productId: commandItems.productId,
         professionalProfileId: commandItems.professionalProfileId,
@@ -900,6 +902,7 @@ async function loadCommandDetailInternal(params: {
     commandKind: row.commandKind,
     isLegacyImport: row.isLegacyImport,
     legacyCommandCode: row.legacyCommandCode,
+    fiscalCutoverHold: !row.isLegacyImport && (row.legacyCommandCode !== null || itemRows.some(i=>isMirrorFiscalAppointment({isLegacyImport:i.appointmentIsLegacyImport,startsAt:i.appointmentStartsAt,timezone:i.appointmentTimezone}))),
     organizationName: row.organizationName,
     locationId: row.locationId,
     locationName: row.locationName,
@@ -1560,7 +1563,7 @@ export async function openCommand(params: {
   const db = getDb();
 
   // Deduplicação rápida por idempotencyKey antes da transação
-  if (parsed.data.idempotencyKey) {
+  if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover) {
     const [existing] = await db
       .select({ id: commands.id })
       .from(commands)
@@ -1586,7 +1589,7 @@ export async function openCommand(params: {
 
   try {
     const result = await db.transaction(async (tx) => {
-      if (parsed.data.idempotencyKey) {
+      if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover) {
         const [existingInTx] = await tx
           .select({ id: commands.id })
           .from(commands)
@@ -1604,6 +1607,15 @@ export async function openCommand(params: {
       }
 
       let resolvedCustomerId = parsed.data.customerProfileId;
+      let adoptedCode: string | null = null;
+      let adoptedSourceStatus: "open"|"closed"|null = null;
+      let adoptedSnapshot: string | null = null;
+      const adoptedItems = new Map<string,string>();
+      if(parsed.data.confirmLegacyCutover){
+        if(uniqueApptIds.length===0)throw new DomainError("VALIDATION_ERROR","Selecione a comanda legada na agenda.");
+        // Same tenant lock as 05B importer: no history import may race an adoption.
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`migration_05b:${scope.organizationId}`}))`);
+      }
 
       type LoadedAppt = {
         id: string;
@@ -1637,6 +1649,7 @@ export async function openCommand(params: {
             timezone: appointments.timezone,
             isLegacyImport: appointments.isLegacyImport,
             legacyCommandCode: appointments.legacyCommandCode,
+      legacyCommandItemId: appointments.legacyCommandItemId,
             legacyPackageRef: appointments.legacyPackageRef,
           })
           .from(appointments)
@@ -1655,6 +1668,19 @@ export async function openCommand(params: {
           );
         }
 
+        if(parsed.data.confirmLegacyCutover){
+          const code=lockedRows[0]?.legacyCommandCode;
+          if(!code||lockedRows.some(a=>!a.isLegacyImport||a.legacyCommandCode!==code||a.locationId!==scope.locationId))throw new DomainError("CONFLICT","A confirmação de corte exige um único código oficial na unidade.");
+          const group=assertExactCutoverGroup(await inspectLegacyCutoverGroup(tx,scope,code),uniqueApptIds,resolvedCustomerId);
+          if(!group.eligible){
+            if(group.existingOperationalId)return {commandId:group.existingOperationalId,deduplicated:true};
+            throw new DomainError("CONFLICT",group.reason);
+          }
+          adoptedCode=code;
+          adoptedSourceStatus=group.sourceStatus;
+          adoptedSnapshot=group.snapshotSha256;
+          for(const item of group.items)adoptedItems.set(item.appointmentId,item.legacyItemId);
+        }
         const profIds = Array.from(
           new Set(lockedRows.map((r) => r.professionalProfileId)),
         );
@@ -1686,10 +1712,7 @@ export async function openCommand(params: {
               "Agendamentos cancelados ou com ausência não podem ser vinculados a uma comanda.",
             );
           }
-          if (
-            a.isLegacyImport &&
-            (a.legacyCommandCode !== null || a.legacyPackageRef !== null)
-          ) {
+          if (hasProtectedLegacyReference(a) && !adoptedItems.has(a.id)) {
             throw new DomainError(
               "CONFLICT",
               "Este agendamento importado do legado já possui referência de comanda/pacote no AppBeleza e está protegido contra duplicação de faturamento.",
@@ -1811,14 +1834,18 @@ export async function openCommand(params: {
           openedByUserId: params.actor.userId,
           attendantUserId: params.actor.userId,
           notes: parsed.data.notes,
-          idempotencyKey: parsed.data.idempotencyKey,
+          idempotencyKey: adoptedCode ? `cutover:legacy:${adoptedCode}` : parsed.data.idempotencyKey,
+          legacyCommandCode: adoptedCode,
           version: 1,
         })
         .returning();
 
+      if(adoptedCode){
+        await tx.insert(legacyEntityMappings).values({organizationId:scope.organizationId,sourceSystem:"appbeleza",entityType:"command",legacyId:adoptedCode,idKind:"official_id",sourceDataset:"commands_customers",sourceIdField:"Com_Codigo",targetEntityId:created!.id,targetTable:"commands",createdTargetInBatch:false,rowFingerprint:createHash("sha256").update(adoptedCode).digest("hex"),resolutionStatus:"active",legacyMetadata:{cutoverOperational:true,sourceStatus:adoptedSourceStatus,approvedSnapshotSha256:adoptedSnapshot}});
+      }
       for (const appt of loadedAppointments) {
         const unitPrice = appt.priceCentsSnapshot!;
-        await tx.insert(commandItems).values({
+        const [createdItem]=await tx.insert(commandItems).values({
           organizationId: scope.organizationId,
           locationId: scope.locationId,
           commandId: created!.id,
@@ -1840,7 +1867,9 @@ export async function openCommand(params: {
           servicePerformed: appt.status === "completed",
           createdByUserId: params.actor.userId,
           updatedByUserId: params.actor.userId,
-        });
+        }).returning({id:commandItems.id});
+        const legacyItemId=adoptedItems.get(appt.id);
+        if(legacyItemId)await tx.insert(legacyEntityMappings).values({organizationId:scope.organizationId,sourceSystem:"appbeleza",entityType:"command_item",legacyId:legacyItemId,idKind:"official_id",sourceDataset:"command_items",sourceIdField:"CIt_Codigo",targetEntityId:createdItem!.id,targetTable:"command_items",createdTargetInBatch:false,rowFingerprint:createHash("sha256").update(legacyItemId).digest("hex"),resolutionStatus:"active",legacyMetadata:{cutoverOperational:true,legacyCommandCode:adoptedCode,sourceStatus:adoptedSourceStatus,approvedSnapshotSha256:adoptedSnapshot}});
       }
 
       const totals = await recomputeAndPersistCommandTotals({
@@ -1869,6 +1898,11 @@ export async function openCommand(params: {
           originType,
           linkedAppointmentsCount: loadedAppointments.length,
           netTotalCents: totals.netTotalCents,
+          legacyCutoverConfirmed: Boolean(adoptedCode),
+          legacyCommandCode: adoptedCode,
+          fiscalSuppressedForCutover: Boolean(adoptedCode),
+          legacyCutoverSourceStatus: adoptedSourceStatus,
+          legacyCutoverSnapshotSha256: adoptedSnapshot,
         },
       });
 
@@ -1901,6 +1935,7 @@ export async function openCommand(params: {
           originType: detail.originType,
           linkedAppointmentsCount: uniqueApptIds.length,
           netTotalCents: detail.netTotalCents,
+          legacyCutoverConfirmed: parsed.data.confirmLegacyCutover,
         },
         ipAddress: params.ipAddress,
         userAgent: params.userAgent,
@@ -1940,7 +1975,7 @@ export async function openCommand(params: {
 
     if (
       pgErr.code === "23505" &&
-      pgErr.constraint === "command_items_active_appointment_uidx"
+      ["command_items_active_appointment_uidx","commands_org_legacy_code_uidx","legacy_mappings_org_src_entity_legacy_uidx"].includes(pgErr.constraint??"")
     ) {
       throw new DomainError(
         "CONFLICT",
@@ -2008,6 +2043,7 @@ export async function linkAppointmentsToCommand(params: {
           timezone: appointments.timezone,
           isLegacyImport: appointments.isLegacyImport,
           legacyCommandCode: appointments.legacyCommandCode,
+      legacyCommandItemId: appointments.legacyCommandItemId,
           legacyPackageRef: appointments.legacyPackageRef,
         })
         .from(appointments)
@@ -2079,10 +2115,7 @@ export async function linkAppointmentsToCommand(params: {
             "Agendamentos cancelados ou com ausência não podem ser agrupados.",
           );
         }
-        if (
-          appt.isLegacyImport &&
-          (appt.legacyCommandCode !== null || appt.legacyPackageRef !== null)
-        ) {
+        if (hasProtectedLegacyReference(appt)) {
           throw new DomainError(
             "CONFLICT",
             "Este agendamento importado do legado já possui referência de comanda/pacote no AppBeleza e está protegido contra duplicação de faturamento.",

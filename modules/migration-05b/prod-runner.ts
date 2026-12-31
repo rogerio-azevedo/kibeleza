@@ -1,3 +1,4 @@
+import { assertNoOperationalCutoverOverlap } from "./cutover-guard";
 import crypto from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
@@ -1364,6 +1365,7 @@ async function computeExpectedOperations05B(params: {
   loaded: ExistingTenantIdsFor05B;
 }): Promise<ExpectedOperations05B> {
   const { tx, organizationId, plan, loaded } = params;
+  await assertNoOperationalCutoverOverlap(tx,organizationId,plan);
 
   const existingCmdRows = await tx
     .select({ legacyCommandCode: commands.legacyCommandCode })

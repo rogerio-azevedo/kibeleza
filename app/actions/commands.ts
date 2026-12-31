@@ -138,6 +138,7 @@ export async function openCommandAction(params: {
   appointmentIds?: string[];
   notes?: string | null;
   idempotencyKey?: string | null;
+  confirmLegacyCutover?: boolean;
 }): Promise<CommandMutationResult> {
   try {
     const hdrs = await headers();
@@ -151,6 +152,7 @@ export async function openCommandAction(params: {
         appointmentIds: params.appointmentIds ?? [],
         notes: params.notes ?? null,
         idempotencyKey: params.idempotencyKey ?? null,
+        confirmLegacyCutover: params.confirmLegacyCutover ?? false,
       },
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),

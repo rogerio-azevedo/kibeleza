@@ -1,6 +1,7 @@
 import "server-only";
 import { and, eq, inArray } from "drizzle-orm";
 import {
+  appointments,
   commandItems,
   commandPayments,
   commands,
@@ -14,6 +15,7 @@ import {
   persons,
   products,
 } from "@/db/schema";
+import { isMirrorFiscalAppointment } from "@/modules/commands/legacy-cutover";
 import type { CommandClosedHookPayload } from "@/modules/finance/hooks";
 import { resolveUnambiguousIssuerForLocationTx } from "./issuers-service";
 import {
@@ -42,6 +44,33 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
   const { tx, organizationId, locationId, commandId, actorUserId, closedAt } =
     payload;
 
+  const [cmd] = await tx
+    .select()
+    .from(commands)
+    .where(
+      and(
+        eq(commands.organizationId, organizationId),
+        eq(commands.locationId, locationId),
+        eq(commands.id, commandId),
+      ),
+    )
+    .limit(1);
+
+  if (
+    !cmd ||
+    cmd.isLegacyImport ||
+    cmd.legacyCommandCode !== null ||
+    cmd.commandKind !== "customer" ||
+    !cmd.customerProfileId
+  ) {
+    return { enqueuedDocumentIds: [] };
+  }
+
+  const linked = await tx.select({isLegacyImport:appointments.isLegacyImport,startsAt:appointments.startsAt,timezone:appointments.timezone})
+    .from(commandItems).innerJoin(appointments,and(eq(appointments.organizationId,commandItems.organizationId),eq(appointments.id,commandItems.appointmentId)))
+    .where(and(eq(commandItems.organizationId,organizationId),eq(commandItems.commandId,commandId)));
+  if(linked.some(isMirrorFiscalAppointment))return {enqueuedDocumentIds:[]};
+
   const [serviceIssuer, merchandiseIssuer] = await Promise.all([
     resolveUnambiguousIssuerForLocationTx({
       tx,
@@ -58,27 +87,6 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
   ]);
 
   if (!serviceIssuer && !merchandiseIssuer) {
-    return { enqueuedDocumentIds: [] };
-  }
-
-  const [cmd] = await tx
-    .select()
-    .from(commands)
-    .where(
-      and(
-        eq(commands.organizationId, organizationId),
-        eq(commands.locationId, locationId),
-        eq(commands.id, commandId),
-      ),
-    )
-    .limit(1);
-
-  if (
-    !cmd ||
-    cmd.isLegacyImport ||
-    cmd.commandKind !== "customer" ||
-    !cmd.customerProfileId
-  ) {
     return { enqueuedDocumentIds: [] };
   }
 

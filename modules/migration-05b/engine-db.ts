@@ -1,3 +1,4 @@
+import { assertNoOperationalCutoverOverlap } from "./cutover-guard";
 import crypto from "node:crypto";
 import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-orm";
 import type { Database } from "@/db";
@@ -1478,6 +1479,7 @@ export async function executeApplyHistory05B(params: {
 
   return db.transaction(async (tx) => {
     await acquireOrganization05BLock(tx, organizationId);
+    await assertNoOperationalCutoverOverlap(tx,organizationId,plan);
 
     const [existingBatch] = await tx
       .select({

@@ -184,6 +184,7 @@ export const openCommandSchema = z
       .default([]),
     notes: optionalTrimmed(500),
     idempotencyKey: optionalTrimmed(120),
+    confirmLegacyCutover: z.boolean().optional().default(false),
   })
   .refine(
     (data) => data.customerProfileId !== null || data.appointmentIds.length > 0,
@@ -447,6 +448,7 @@ export type CommandSummaryDTO = {
   commandKind?: CommandKind;
   isLegacyImport?: boolean;
   legacyCommandCode?: string | null;
+  fiscalCutoverHold?: boolean;
   locationId: string;
   locationName: string;
   customerProfileId: string | null;
