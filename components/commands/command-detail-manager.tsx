@@ -902,9 +902,8 @@ export function CommandDetailManager({
 
         {command.unperformedServicesCount > 0 && isMutable ? (
           <Alert variant="warning">
-            Há {command.unperformedServicesCount} serviço(s) ainda marcado(s)
-            como não realizado(s). Conclusão do agendamento é separada da
-            quitação.
+            Ao fechar, {command.unperformedServicesCount} serviço(s) ativo(s)
+            será(ão) marcado(s) como realizado(s). Remova os que não foram executados.
           </Alert>
         ) : null}
 

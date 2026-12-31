@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
+  appointments,
   cashSessions,
   commandHistoryEvents,
   commandItems,
@@ -981,7 +982,8 @@ export async function closeCommandCheckout(params: {
       }
 
       const activeItems = await tx
-        .select({ id: commandItems.id })
+        .select({ id: commandItems.id, itemType: commandItems.itemType,
+          servicePerformed: commandItems.servicePerformed, appointmentId: commandItems.appointmentId })
         .from(commandItems)
         .where(
           and(
@@ -997,6 +999,21 @@ export async function closeCommandCheckout(params: {
           "VALIDATION_ERROR",
           "A comanda precisa ter itens ativos com total líquido maior que zero para ser fechada.",
         );
+      }
+
+      // Pagar/encerrar é a confirmação explícita da recepção de que os
+      // serviços ativos foram realizados. Nunca ressuscite agendamento
+      // cancelado/ausente; ajuste/remova o item antes de fechar.
+      const serviceItems = activeItems.filter(item => item.itemType === "service");
+      const appointmentIds = [...new Set(serviceItems.flatMap(item => item.appointmentId ? [item.appointmentId] : []))];
+      if (appointmentIds.length) {
+        const linked = await tx.select({id:appointments.id,status:appointments.status})
+          .from(appointments).where(and(eq(appointments.organizationId,scope.organizationId),
+            eq(appointments.locationId,scope.locationId),inArray(appointments.id,appointmentIds)))
+          .orderBy(asc(appointments.id)).for("share");
+        if (linked.length !== appointmentIds.length || linked.some(a=>a.status==="cancelled"||a.status==="no_show")) {
+          throw new DomainError("CONFLICT","Remova da comanda os serviços de agendamentos cancelados ou ausentes antes de fechar.");
+        }
       }
 
       const stagedPayments = await tx
@@ -1266,6 +1283,23 @@ export async function closeCommandCheckout(params: {
             ? "partially_settled"
             : "pending";
 
+      const autoRealized = serviceItems.filter(item => !item.servicePerformed);
+      if (autoRealized.length) {
+        const updated = await tx.update(commandItems).set({
+          servicePerformed: true, updatedAt: now, updatedByUserId: params.actor.userId,
+        }).where(and(eq(commandItems.organizationId,scope.organizationId),eq(commandItems.locationId,scope.locationId),
+          eq(commandItems.commandId,cmd.id),eq(commandItems.itemType,"service"),eq(commandItems.status,"active"),
+          inArray(commandItems.id,autoRealized.map(item=>item.id)),eq(commandItems.servicePerformed,false)))
+          .returning({id:commandItems.id});
+        if(updated.length!==autoRealized.length)throw new DomainError("CONFLICT","A realização dos serviços mudou; confira a comanda novamente.");
+        for(const item of updated)await recordAuditEvent({
+          organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId,
+          action:"command_item.auto_realized_on_checkout",targetType:"command_item",targetId:item.id,
+          outcome:"succeeded",metadata:{commandId:cmd.id,before:false,after:true},
+          ipAddress:params.ipAddress,userAgent:params.userAgent,
+        },tx);
+      }
+
       await tx
         .update(commands)
         .set({
@@ -1297,6 +1331,7 @@ export async function closeCommandCheckout(params: {
           financialStatus,
           netTotalCents: cmd.netTotalCents,
           receivablesGenerated: receivableCount,
+          servicesAutoRealized: autoRealized.length,
         },
       });
 
