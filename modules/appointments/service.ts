@@ -1,5 +1,6 @@
 import "server-only";
 import { inspectLegacyCutoverGroup } from "@/modules/commands/legacy-cutover";
+import { listScopedPositivePackageCustomerIds } from "@/modules/package-balances/service";
 import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
@@ -623,9 +624,10 @@ export async function getDayAgendaBoard(params: {
   const includeCustomerPhone =
     scope.permissions.includes("clients:view") || canManage;
   const canViewCommands = scope.permissions.includes("commands:view");
+  const canConsultPackages = canViewAll && scope.permissions.includes("clients:view");
   const canManageCommands = scope.permissions.includes("commands:manage");
 
-  const [returningCustomerIds, linkedCommandRows] = await Promise.all([
+  const [returningCustomerIds, linkedCommandRows, packageCustomerIds] = await Promise.all([
     loadReturningCustomerIdsBeforeDate({
       db,
       organizationId: scope.organizationId,
@@ -660,6 +662,7 @@ export async function getDayAgendaBoard(params: {
             ),
           )
       : Promise.resolve([]),
+    canConsultPackages ? listScopedPositivePackageCustomerIds({db,organizationId:scope.organizationId,locationId:scope.locationId,customerIds:appointmentRows.map(r=>r.customerProfileId)}) : Promise.resolve(new Set<string>()),
   ]);
 
   const linkedCommandByApptId = new Map(
@@ -718,6 +721,7 @@ export async function getDayAgendaBoard(params: {
       legacyCommandCode: row.legacyCommandCode,
       legacyCommandItemId: row.legacyCommandItemId,
       legacyPackageRef: row.legacyPackageRef,
+      hasConsultivePackageBalance: packageCustomerIds.has(row.customerProfileId),
       legacyCutoverAppointmentIds: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible
         ? cutoverByCode.get(row.legacyCommandCode)?.appointmentIds : undefined,
       legacyCutoverBlockedReason: row.legacyCommandCode && cutoverByCode.get(row.legacyCommandCode)?.eligible===false
@@ -807,6 +811,7 @@ export async function getDayAgendaBoard(params: {
     gridEndMinute: Math.max(gridStartMinute + 60, gridEndMinute),
     canManage,
     canViewCommands,
+    canConsultPackages,
     canManageCommands,
     isOwnScheduleOnly,
     ownProfessionalMissing,

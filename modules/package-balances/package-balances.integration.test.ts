@@ -8,15 +8,21 @@ import { seedSynthetic05ABaseFor05C } from "@/modules/migration-05c/synthetic-fi
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import { parsePackageSources } from "./parser";
 import { importPackageBalances, rollbackPackageBalances } from "./importer";
-import { listCustomerPackageBalances,listLegacyPackageCatalog } from "./service";
+import { listCustomerPackageBalances,listLegacyPackageCatalog,listUnitCustomerPackageBalances,getAppointmentPackagePreview } from "./service";
+import { getTodayIsoInTimeZone, zonedDateMinuteToUtc } from "@/lib/time-slots";
+import { GET as previewRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/package-preview/route";
+import { GET as agendaRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/route";
+import { hashPassword } from "better-auth/crypto";
+import { signInWithEmailPassword } from "@/modules/auth/service";
+import { extractCookieHeaderFromSetCookie } from "@/tests/helpers/test-db";
 
 const enabled=!!process.env.TEST_DATABASE_URL;
 const org="pacotes-ensaio", location="matriz";
-async function actorFor(organizationId:string,locationId:string):Promise<AuthenticatedActor>{
+async function actorFor(organizationId:string,locationId:string,roleCode:"proprietario"|"profissional"="proprietario"):Promise<AuthenticatedActor>{
   const db=getDb(),userId=crypto.randomUUID(),email=`${userId}@example.invalid`;
   await db.insert(s.user).values({id:userId,email,name:"Gestor fictício",emailVerified:true,accountStatus:"active"});
   const [m]=await db.insert(s.memberships).values({userId,organizationId,locationId,scopeType:"location",status:"active"}).returning();
-  await db.insert(s.roleAssignments).values({organizationId,locationId,membershipId:m!.id,roleCode:"proprietario",status:"active"});
+  await db.insert(s.roleAssignments).values({organizationId,locationId,membershipId:m!.id,roleCode,status:"active"});
   return {userId,email,name:"Gestor fictício",accountStatus:"active",sessionId:crypto.randomUUID(),sessionExpiresAt:new Date(Date.now()+3600000)};
 }
 const input=()=>parsePackageSources(
@@ -66,4 +72,81 @@ describe.skipIf(!enabled)("saldos legados no PostgreSQL descartável",()=>{
     expect(await rollbackPackageBalances(db,{org,location,batchId,reason:"Ensaio"})).toMatchObject({status:"already_rolled_back"});
     expect((await importPackageBalances(db,{...p,apply:true})).status).toBe("applied");
   },30000);
+  it("consulta pacotes vendidos e prévia na agenda, sem vincular, consumir ou vazar saldo de outro contexto",async()=>{
+    const db=getDb();
+    const orgSlug="pacotes-consulta-ensaio",otherSlug="pacotes-externo-ensaio";
+    const base=await seedSynthetic05ABaseFor05C({db,orgSlug,locationSlug:location});
+    const other=await seedSynthetic05ABaseFor05C({db,orgSlug:otherSlug,locationSlug:location});
+    const actor=await actorFor(base.organizationId,base.locationId);
+    const otherActor=await actorFor(other.organizationId,other.locationId);
+    const [filial]=await db.insert(s.locations).values({organizationId:base.organizationId,slug:"filial",name:"Filial fictícia",timezone:"America/Cuiaba"}).returning();
+    const filialActor=await actorFor(base.organizationId,filial!.id);
+    const ownActor=await actorFor(base.organizationId,base.locationId,"profissional");
+    const sources=parsePackageSources(
+      {records:[{legacyPackageId:"100",description:"Pacote fictício",salePriceRaw:"100.00",totalPriceRaw:"100.00",registeredAt:"01/01/2026"}]},
+      {records:[]},
+      {records:[["901","7001",2,"31/12/2030"],["902","7001",1,"01/01/2025"],["903","7001",0,"31/12/2030"],["904","7002",2,"19/10/2163"]].map(([sale,client,remaining,expiry])=>({
+        legacySaleId:String(sale),legacyClientId:String(client),legacyPackageId:"100",packageDescription:"Pacote fictício",
+        totalSessions:3,usedSessions:3-Number(remaining),remainingSessions:Number(remaining),creditRaw:"0.0",saleValueRaw:"100.00",expiryRaw:String(expiry),
+        soldAt:"01/12/2026 12:00",clientFound:true,catalogFound:true,
+      }))});
+    expect((await importPackageBalances(db,{org:orgSlug,location,sources,apply:true})).status).toBe("applied");
+    const p={actor,organizationSlug:orgSlug,locationSlug:location};
+    const sold=await listUnitCustomerPackageBalances(p);
+    expect(sold.total).toBe(3);
+    expect(sold.rows.map(r=>r.balanceStatus).sort()).toEqual(["balance_recorded","expired","expiry_unconfirmed"]);
+    const all=await listUnitCustomerPackageBalances({...p,remainingOnly:false});
+    expect(all.total).toBe(4);
+    expect(all.rows.some(r=>r.balanceStatus==="exhausted")).toBe(true);
+    expect((await listUnitCustomerPackageBalances({...p,search:"fictício"})).total).toBe(3);
+    expect((await listUnitCustomerPackageBalances({...p,search:"%"})).total).toBe(0);
+    expect((await listUnitCustomerPackageBalances({...p,search:all.rows[0]!.customerName})).total).toBeGreaterThan(0);
+    await expect(listUnitCustomerPackageBalances({...p,actor:otherActor})).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect((await listUnitCustomerPackageBalances({actor:otherActor,organizationSlug:otherSlug,locationSlug:location})).total).toBe(0);
+    expect((await listUnitCustomerPackageBalances({actor:filialActor,organizationSlug:orgSlug,locationSlug:"filial"})).total).toBe(0);
+    await expect(listUnitCustomerPackageBalances({...p,actor:ownActor})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const date=getTodayIsoInTimeZone("America/Cuiaba");
+    const prof=base.professionalIdByLegacyId.get("9001")!,svc=base.serviceIdByLegacyId.get("8001")!,cust=base.customerIdByLegacyId.get("7001")!;
+    const ids=await db.insert(s.appointments).values([
+      {organizationId:base.organizationId,locationId:base.locationId,customerProfileId:cust,professionalProfileId:prof,serviceId:svc,
+        startsAt:zonedDateMinuteToUtc(date,480,"America/Cuiaba"),endsAt:zonedDateMinuteToUtc(date,510,"America/Cuiaba"),timezone:"America/Cuiaba",
+        serviceNameSnapshot:"Serviço fictício",durationMinutesSnapshot:30,priceCentsSnapshot:3000,isLegacyImport:true,legacyAppointmentId:"ref-901",legacyPackageRef:"pacote_legado"},
+      {organizationId:base.organizationId,locationId:base.locationId,customerProfileId:cust,professionalProfileId:prof,serviceId:svc,
+        startsAt:zonedDateMinuteToUtc(date,520,"America/Cuiaba"),endsAt:zonedDateMinuteToUtc(date,550,"America/Cuiaba"),timezone:"America/Cuiaba",
+        serviceNameSnapshot:"Outro serviço fictício",durationMinutesSnapshot:30,priceCentsSnapshot:3000},
+      {organizationId:base.organizationId,locationId:base.locationId,customerProfileId:base.customerIdByLegacyId.get("7003")!,professionalProfileId:prof,serviceId:svc,
+        startsAt:zonedDateMinuteToUtc(date,560,"America/Cuiaba"),endsAt:zonedDateMinuteToUtc(date,590,"America/Cuiaba"),timezone:"America/Cuiaba",
+        serviceNameSnapshot:"Sem pacote",durationMinutesSnapshot:30,priceCentsSnapshot:3000},
+    ]).returning({id:s.appointments.id});
+    const password="SyntheticTest#123";
+    await db.insert(s.account).values({id:crypto.randomUUID(),accountId:actor.userId,providerId:"credential",userId:actor.userId,password:await hashPassword(password)});
+    const signed=await signInWithEmailPassword({email:actor.email,password},new Headers({"x-forwarded-for":"127.0.0.1"}));
+    const cookie=extractCookieHeaderFromSetCookie(signed.responseHeaders);
+    const scope={organizationSlug:orgSlug,locationSlug:location};
+    const board=await agendaRoute(new Request(`http://localhost:3000/api/organizations/${orgSlug}/locations/${location}/appointments?date=${date}`,{headers:{cookie}}),{params:Promise.resolve(scope)});
+    expect(board.status).toBe(200);
+    const agenda=await board.json();
+    expect(agenda.canConsultPackages).toBe(true);
+    expect(agenda.appointments.find((a:{id:string})=>a.id===ids[0]!.id)).toMatchObject({legacyPackageRef:"pacote_legado",hasConsultivePackageBalance:true});
+    expect(agenda.appointments.find((a:{id:string})=>a.id===ids[1]!.id)).toMatchObject({legacyPackageRef:null,hasConsultivePackageBalance:true});
+    expect(agenda.appointments.find((a:{id:string})=>a.id===ids[2]!.id)).toMatchObject({legacyPackageRef:null,hasConsultivePackageBalance:false});
+    const before=await db.select().from(s.legacyPackageBalances).where(eq(s.legacyPackageBalances.organizationId,base.organizationId)).orderBy(s.legacyPackageBalances.id);
+    const response=await previewRoute(new Request(`http://localhost:3000/api/organizations/${orgSlug}/locations/${location}/appointments/${ids[0]!.id}/package-preview`,{headers:{cookie}}),{params:Promise.resolve({...scope,appointmentId:ids[0]!.id})});
+    expect(response.status).toBe(200);
+    const preview=await response.json();
+    expect(preview).toMatchObject({status:"consultation_only",hasLegacyReference:true,totalBalances:3});
+    expect(preview.balances.map((b:{balanceStatus:string})=>b.balanceStatus).sort()).toEqual(["balance_recorded","exhausted","expired"]);
+    expect(JSON.stringify(preview)).not.toMatch(/sourcePayload|creditCents|legacySaleId|customerProfileId/);
+    const possible=await getAppointmentPackagePreview({...p,appointmentId:ids[1]!.id});
+    expect(possible.hasLegacyReference).toBe(false);
+    expect(possible.balances).toHaveLength(3);
+    expect((await getAppointmentPackagePreview({...p,appointmentId:ids[2]!.id})).balances).toHaveLength(0);
+    await expect(getAppointmentPackagePreview({...p,actor:otherActor,appointmentId:ids[0]!.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(getAppointmentPackagePreview({actor:otherActor,organizationSlug:otherSlug,locationSlug:location,appointmentId:ids[0]!.id})).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(getAppointmentPackagePreview({actor:filialActor,organizationSlug:orgSlug,locationSlug:"filial",appointmentId:ids[0]!.id})).rejects.toMatchObject({code:"NOT_FOUND"});
+    await expect(getAppointmentPackagePreview({...p,actor:ownActor,appointmentId:ids[0]!.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+    expect(await db.select().from(s.legacyPackageBalances).where(eq(s.legacyPackageBalances.organizationId,base.organizationId)).orderBy(s.legacyPackageBalances.id)).toEqual(before);
+    for(const rows of [await db.select().from(s.commands),await db.select().from(s.ledgerEntries),await db.select().from(s.commandPayments),await db.select().from(s.receivables),await db.select().from(s.commissionEntries),await db.select().from(s.stockMovements),await db.select().from(s.fiscalDocuments)]) expect(rows).toHaveLength(0);
+  },30000);
+
 });

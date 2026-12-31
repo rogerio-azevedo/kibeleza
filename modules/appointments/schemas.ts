@@ -180,6 +180,8 @@ export type AppointmentDTO = {
   legacyCommandCode?: string | null;
   legacyCommandItemId?: string | null;
   legacyPackageRef?: string | null;
+  /** Consultive only: customer has a positive legacy balance in this unit, no service link. */
+  hasConsultivePackageBalance?: boolean;
   legacyCutoverAppointmentIds?: string[];
   legacyCutoverBlockedReason?: string;
   legacyCutoverSourceStatus?: "open"|"closed";
@@ -233,6 +235,7 @@ export type DayAgendaBoardDTO = {
   gridEndMinute: number;
   canManage: boolean;
   canViewCommands: boolean;
+  canConsultPackages?: boolean;
   canManageCommands: boolean;
   isOwnScheduleOnly: boolean;
   ownProfessionalMissing: boolean;

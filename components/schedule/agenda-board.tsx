@@ -42,6 +42,7 @@ import {
   transitionAppointmentStatusAction,
 } from "@/app/actions/appointments";
 import { openCommandAction } from "@/app/actions/commands";
+import { AppointmentPackageBadge, AppointmentPackageConsultation, appointmentPackageLabel } from "@/components/packages/appointment-package-preview";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -2107,7 +2108,7 @@ export function AgendaBoard({
                         (visual.isProfessionalHighlight ? 1 : 0) +
                         (isConfirmedOnBlue ? 1 : 0) +
                         (appt.isSqueezeIn ? 1 : 0) +
-                        (appt.isFirstVisit ? 1 : 0);
+                        (appt.isFirstVisit ? 1 : 0) + (appointmentPackageLabel(appt) ? 1 : 0);
                       const compactIconsOnly =
                         isSideBySide || badgeCount >= 3;
                       const hasCornerTags =
@@ -2140,7 +2141,7 @@ export function AgendaBoard({
                             scheduleHoverTooltip(appt, e.currentTarget)
                           }
                           onBlur={clearHoverTooltip}
-                          aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}`}
+                          aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}${appointmentPackageLabel(appt) ? ", " + appointmentPackageLabel(appt) : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}`}
                           role="button"
                           tabIndex={0}
                           onPointerDown={
@@ -2272,6 +2273,7 @@ export function AgendaBoard({
                               >
                                 {appt.customerName}
                               </p>
+                              <AppointmentPackageBadge appt={appt} compact={isSideBySide} />
                               {showInlineTags ? (
                                 <div className="flex shrink-0 items-center gap-0.5">
                                   {appt.isSqueezeIn ? (
@@ -2522,6 +2524,7 @@ export function AgendaBoard({
                                   {formatMinutesToHHMM(appt.endMinute)}
                                 </span>
                                 <div className="flex flex-wrap items-center gap-1">
+                                  <AppointmentPackageBadge appt={appt}/>
                                   {appt.isSqueezeIn ? (
                                     <span
                                       data-squeeze-badge={appt.id}
@@ -3202,6 +3205,7 @@ export function AgendaBoard({
                       1ª vez no salão
                     </span>
                   ) : null}
+                  <AppointmentPackageBadge appt={activeAppointment}/>
                   {activeAppointment.bookingSource === "professional" ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-[#1D63B8] px-2.5 py-0.5 text-xs font-medium text-white">
                       <Smartphone className="h-3 w-3" aria-hidden="true" />
@@ -3293,6 +3297,9 @@ export function AgendaBoard({
                 ) : null}
               </div>
 
+              {board.canConsultPackages && appointmentPackageLabel(activeAppointment) ? (
+                <AppointmentPackageConsultation key={activeAppointment.id} organizationSlug={organizationSlug} locationSlug={locationSlug} appointmentId={activeAppointment.id}/>
+              ) : null}
               {/* Ação contextual de Comanda (04A) */}
               {board.canViewCommands ? (
                 <div className="space-y-2 border-t border-border/70 pt-2.5">
@@ -3735,6 +3742,7 @@ export function AgendaBoard({
 
             {/* Todos os selos escritos por extenso (sem encavalar!) */}
             <div className="flex flex-wrap gap-1.5">
+              <AppointmentPackageBadge appt={appt}/>
               {appt.status === "confirmed" ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#145339] px-2 py-0.5 text-[11px] font-semibold text-white">
                   <Check className="h-3 w-3" aria-hidden="true" />
