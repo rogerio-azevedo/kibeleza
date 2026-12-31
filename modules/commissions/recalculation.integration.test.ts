@@ -3,6 +3,7 @@ import { hashPassword } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
 import { POST as recalcRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commissions/recalculation/route";
 import type { RecalculationPreview } from "./recalculation-contract";
+import type { CommissionEntryDTO, TipPayoutEntryDTO, CommissionsReportDTO } from "./schemas";
 import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { POST as closeCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/checkout/route";
@@ -477,8 +478,28 @@ describe("Recálculo controlado por prévia / API", () => {
     const reversed = await close("reversed");
     const otherProf = await close("other", f.profBId);
     const db = getDb();
+    async function reportNow(): Promise<CommissionsReportDTO> {
+      const result = await getReportRoute(new Request(`${f.baseUrl}/commissions/report?period=custom&startDate=${date}&endDate=${date}`, { headers: { cookie: f.ownerCookie } }), ctx);
+      expect(result.status).toBe(200);
+      return (await result.json()).report;
+    }
+    function expected(e: CommissionEntryDTO) {
+      return { id: e.id, amountCents: e.dueCents, version: e.payoutVersion };
+    }
+    function tipExpected(t: TipPayoutEntryDTO) {
+      return { id: t.id, amountCents: t.amountCents, version: t.payoutVersion };
+    }
+    const firstReport = await reportNow();
+    const originalProof = expected(firstReport.entries.find(e => e.id === eligible.entry.id)!);
+    const eligibleTip = firstReport.tips.find(t => t.commandId === eligible.command.id)!;
+    const originalTipProof = tipExpected(eligibleTip);
+    const payoutBody = {
+      professionalProfileId: f.profAId, entryIds: [eligible.entry.id], tipIds: [eligibleTip.id],
+      expectedEntries: [originalProof], expectedTips: [originalTipProof],
+    };
     const payout = await createPayoutRoute(request(`${f.baseUrl}/commissions/payouts`, {
       professionalProfileId: f.profAId, entryIds: [settled.entry.id], tipIds: [],
+      expectedEntries: [expected(firstReport.entries.find(e => e.id === settled.entry.id)!)], expectedTips: [],
     }), ctx);
     expect(payout.status).toBe(201);
     const adj = await adjustEntryRoute(request(`${f.baseUrl}/commissions/entries/${adjusted.entry.id}/adjust`, {
@@ -553,11 +574,25 @@ describe("Recálculo controlado por prévia / API", () => {
     expect(audits).toHaveLength(1);
     expect(JSON.parse(String(audits[0]!.metadata.before))).toMatchObject({ commissionCents: 3600, rateBpsSnapshot: 4000 });
     expect(JSON.parse(String(audits[0]!.metadata.after))).toMatchObject({ commissionCents: 5400, rateBpsSnapshot: 6000 });
+    const pay = (body: unknown) => createPayoutRoute(request(`${f.baseUrl}/commissions/payouts`, body), ctx);
+    // Older clients cannot silently pay changed or unchanged values. No proof, stale value,
+    // forged new value with stale version, extra IDs and stale tip are all refused.
+    expect((await pay({ professionalProfileId: f.profAId, entryIds: [eligible.entry.id], tipIds: [] })).status).toBe(409);
+    expect((await pay(payoutBody)).status).toBe(409);
+    expect((await pay({ ...payoutBody, expectedEntries: [{ ...originalProof, amountCents: 5400 }] })).status).toBe(409);
+    const freshReport = await reportNow();
+    const freshProof = expected(freshReport.entries.find(e => e.id === eligible.entry.id)!);
+    expect(freshProof.amountCents).toBe(5400);
+    expect(freshProof.version).not.toBe(originalProof.version);
+    expect((await pay({ ...payoutBody, expectedEntries: [freshProof, freshProof] })).status).toBe(409);
+    expect((await pay({ ...payoutBody, expectedEntries: [freshProof], expectedTips: [{ ...originalTipProof, version: "a".repeat(64) }] })).status).toBe(409);
+    expect(await db.select().from(commissionPayouts)).toEqual(payouts);
     const otherFilters = { ...filters, professionalProfileId: f.profBId };
     const otherPreview = await (await preview(f.ownerCookie, otherFilters)).json() as RecalculationPreview;
     expect(otherPreview.changedCount).toBe(1);
     const otherPayout = await createPayoutRoute(request(`${f.baseUrl}/commissions/payouts`, {
       professionalProfileId: f.profBId, entryIds: [otherProf.entry.id], tipIds: [],
+      expectedEntries: [expected(freshReport.entries.find(e => e.id === otherProf.entry.id)!)], expectedTips: [],
     }), ctx);
     expect(otherPayout.status).toBe(201);
     const stalePayout = await recalcRoute(request(`${f.baseUrl}/commissions/recalculation`, {
@@ -576,6 +611,38 @@ describe("Recálculo controlado por prévia / API", () => {
     const reversedRows = await db.select().from(commissionEntries).where(eq(commissionEntries.commandId, closed!.id));
     expect(reversedRows.find(r => r.entryKind === "original")).toMatchObject({ status: "reversed", dueCents: 0 });
     expect(reversedRows.find(r => r.entryKind === "reversal")?.commissionCents).toBe(-5400);
+    const racing = await close("race", f.profBId);
+    const raceReport = await reportNow();
+    const raceProof = expected(raceReport.entries.find(e => e.id === racing.entry.id)!);
+    expect(raceProof.amountCents).toBe(5400);
+    const [latestRule] = await db.select().from(commissionRules).where(eq(commissionRules.id, rule.id));
+    const tweak = await updateRuleRoute(request(`${f.baseUrl}/commissions/rules/${rule.id}`, {
+      rateBps: 5000, expectedVersion: latestRule!.version,
+    }, f.ownerCookie, "PATCH"), { params: Promise.resolve({ ...f.unitParams, ruleId: rule.id }) });
+    expect(tweak.status).toBe(200);
+    const racePreview = await (await preview(f.ownerCookie, otherFilters)).json() as RecalculationPreview;
+    expect(racePreview.changedCount).toBe(1);
+    const raceApplyRequest = () => recalcRoute(request(`${f.baseUrl}/commissions/recalculation`, {
+      operation: "apply", filters: otherFilters, previewToken: racePreview.previewToken,
+      reason: "Teste de corrida", confirmation: "RECALCULAR",
+    }), ctx);
+    const racePay = () => pay({ professionalProfileId: f.profBId, entryIds: [racing.entry.id], tipIds: [],
+      expectedEntries: [raceProof], expectedTips: [] });
+    const [raceApply, racePayment] = await Promise.all([raceApplyRequest(), racePay()]);
+    expect([[200, 409], [409, 201]]).toContainEqual([raceApply.status, racePayment.status]);
+    const [raceEntry] = await db.select().from(commissionEntries).where(eq(commissionEntries.id, racing.entry.id));
+    if (racePayment.status === 201) {
+      expect(raceEntry).toMatchObject({ status: "settled", commissionCents: 5400 });
+      expect((await racePay()).status).toBe(409);
+    } else {
+      expect(raceEntry).toMatchObject({ status: "due", commissionCents: 4500 });
+      const afterRaceReport = await reportNow();
+      const revised = expected(afterRaceReport.entries.find(e => e.id === racing.entry.id)!);
+      const paid = await pay({ professionalProfileId: f.profBId, entryIds: [racing.entry.id], tipIds: [],
+        expectedEntries: [revised], expectedTips: [] });
+      expect(paid.status).toBe(201);
+      expect((await paid.json()).payout.totalPayoutCents).toBe(4500);
+    }
     const report = await getReportRoute(new Request(`${f.baseUrl}/commissions/report`, { headers: { cookie: f.ownerCookie } }), ctx);
     expect(report.status).toBe(200);
     expect((await db.select().from(commissionRules)).length).toBe(1);

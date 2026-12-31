@@ -846,6 +846,8 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
           professionalProfileId: f.profAId,
           entryIds: [cmd1Entry.id, adjEntry.id],
           tipIds: [rep1.tips[0].id],
+          expectedEntries: [cmd1Entry, adjEntry].map(e => ({ id: e.id, amountCents: e.dueCents, version: e.payoutVersion })),
+          expectedTips: rep1.tips.map((t: { id: string; amountCents: number; payoutVersion: string }) => ({ id: t.id, amountCents: t.amountCents, version: t.payoutVersion })),
           paymentReference: "Recibo interno #01",
         }),
       }),

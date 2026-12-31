@@ -55,6 +55,7 @@ import {
   COMMISSION_RULE_SCOPE_LABELS,
   TIP_ENTRY_STATUS_LABELS,
   type CommissionEntryDTO,
+  type TipPayoutEntryDTO,
   type CommissionProfessionalSummaryDTO,
   type CommissionsReportDTO,
 } from "@/modules/commissions/schemas";
@@ -180,6 +181,11 @@ export function CommissionsReportManager({
 
   // Sheet: repasse manual
   const [payoutProfId, setPayoutProfId] = useState<string | null>(null);
+  // Snapshot exibido: uma atualização de props não troca valores em uma
+  // folha já aberta sem nova confirmação do usuário.
+  const [payoutSnapshot, setPayoutSnapshot] = useState<{
+    entries: CommissionEntryDTO[]; tips: TipPayoutEntryDTO[];
+  }>({ entries: [], tips: [] });
   const [selectedEntryIds, setSelectedEntryIds] = useState<string[]>([]);
   const [selectedTipIds, setSelectedTipIds] = useState<string[]>([]);
   const [payReference, setPayReference] = useState("");
@@ -281,6 +287,7 @@ export function CommissionsReportManager({
     const candidates = pagePayoutCandidates(professionalProfileId);
     if (!candidates.count) return;
     setPayoutProfId(professionalProfileId);
+    setPayoutSnapshot({ entries: candidates.entries, tips: candidates.tips });
     setSelectedEntryIds(candidates.entries.map(e=>e.id));
     setSelectedTipIds(candidates.tips.map(t=>t.id));
     setPayReference("");
@@ -288,8 +295,8 @@ export function CommissionsReportManager({
     setPayError(null);
   }
 
-  const payoutCandidateEntries = payoutProfId ? pagePayoutCandidates(payoutProfId).entries : [];
-  const payoutCandidateTips = payoutProfId ? pagePayoutCandidates(payoutProfId).tips : [];
+  const payoutCandidateEntries = payoutProfId ? payoutSnapshot.entries : [];
+  const payoutCandidateTips = payoutProfId ? payoutSnapshot.tips : [];
   const payoutProfessional = report.byProfessional.find(p=>p.professionalProfileId===payoutProfId);
   const payoutWholeCount = (payoutProfessional?.payableEntryCount ?? 0)+(payoutProfessional?.payableTipCount ?? 0);
   const payoutPageCount = payoutCandidateEntries.length + payoutCandidateTips.length;
@@ -395,6 +402,10 @@ export function CommissionsReportManager({
         professionalProfileId: payoutProfId,
         entryIds: selectedEntryIds,
         tipIds: selectedTipIds,
+        expectedEntries: payoutCandidateEntries.filter(e => selectedEntryIds.includes(e.id))
+          .map(e => ({ id: e.id, amountCents: e.dueCents, version: e.payoutVersion })),
+        expectedTips: payoutCandidateTips.filter(t => selectedTipIds.includes(t.id))
+          .map(t => ({ id: t.id, amountCents: t.amountCents, version: t.payoutVersion })),
         paymentReference: payReference.trim() || null,
         notes: payNotes.trim() || null,
       });
@@ -429,6 +440,12 @@ export function CommissionsReportManager({
 
         </div>
 
+        <div className="flex flex-wrap items-center gap-2">
+          {report.mode === "all" && report.canAdjust ? (
+            <Link href={`${unitBase}/comissoes/recalcular`} className="inline-flex min-h-11 md:min-h-9 items-center justify-center gap-2 rounded-[10px] border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring">
+              Recalcular comissões
+            </Link>
+          ) : null}
         {report.canManageRules ? (
           <Link
             href={`${unitBase}/servicos`}
@@ -438,6 +455,7 @@ export function CommissionsReportManager({
             Regras de comissão
           </Link>
         ) : null}
+        </div>
       </div>
 
       <p className="text-xs text-muted-foreground">
@@ -1046,7 +1064,13 @@ export function CommissionsReportManager({
           {payoutPageCount < payoutWholeCount ? (
             <Alert variant="warning">Esta seleção inclui somente {payoutPageCount} de {payoutWholeCount} itens elegíveis no período. Revise os itens e o valor selecionado; não é a baixa integral do saldo.</Alert>
           ) : null}
-          {payError ? <Alert variant="destructive">{payError}</Alert> : null}
+          {payError ? <Alert variant="destructive">
+            <p>{payError}</p>
+            <Button type="button" variant="outline" size="sm" disabled={pending}
+              onClick={() => { setPayoutProfId(null); router.refresh(); }}>
+              Atualizar comissões e selecionar novamente
+            </Button>
+          </Alert> : null}
 
           <div className="rounded-[8px] border border-border bg-muted/40 p-3 text-xs space-y-1">
             <div className="flex justify-between">

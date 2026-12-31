@@ -24,6 +24,7 @@ import {
 } from "@/modules/authorization/service";
 import { uuidParamSchema } from "@/modules/commands/schemas";
 import { hasDateRangeOverlap } from "./engine";
+import { commissionPayoutVersion, tipPayoutVersion } from "./payout-version";
 import { resolveCommissionReportPeriod } from "./period";
 import {
   adjustCommissionEntrySchema,
@@ -33,6 +34,7 @@ import {
   updateCommissionSettingsSchema,
   type CommissionEntryDTO,
   type CommissionPayoutDTO,
+  type PayoutExpectation,
   type CommissionProfessionalSummaryDTO,
   type CommissionReportPageDTO,
   type CommissionRuleDTO,
@@ -976,6 +978,7 @@ export async function getCommissionsReport(params: {
 
   const entries: CommissionEntryDTO[] = entryRows.map((e) => ({
     id: e.id,
+    payoutVersion: commissionPayoutVersion(e),
     commandId: e.commandId,
     commandNumber: e.commandNumberSnapshot,
     commandItemId: e.commandItemId,
@@ -1013,6 +1016,7 @@ export async function getCommissionsReport(params: {
 
   const tips: TipPayoutEntryDTO[] = tipRows.map((t) => ({
     id: t.id,
+    payoutVersion: tipPayoutVersion(t),
     commandId: t.commandId,
     commandNumber: t.commandNumberSnapshot,
     commandItemId: t.commandItemId,
@@ -1274,6 +1278,7 @@ export async function adjustCommissionEntry(
 
   return {
     id: inserted.id,
+    payoutVersion: commissionPayoutVersion(inserted),
     commandId: inserted.commandId,
     commandNumber: inserted.commandNumberSnapshot,
     commandItemId: inserted.commandItemId,
@@ -1333,7 +1338,7 @@ export async function createCommissionPayout(
     );
   }
 
-  const { professionalProfileId, entryIds, tipIds, paymentReference, notes } =
+  const { professionalProfileId, entryIds, tipIds, paymentReference, notes, expectedEntries, expectedTips } =
     parsed.data;
 
   if (entryIds.length === 0 && tipIds.length === 0) {
@@ -1382,6 +1387,7 @@ export async function createCommissionPayout(
                 inArray(commissionEntries.id, entryIds),
               ),
             )
+            .orderBy(asc(commissionEntries.id))
             .for("update")
         : [];
 
@@ -1432,6 +1438,7 @@ export async function createCommissionPayout(
                 inArray(tipPayoutEntries.id, tipIds),
               ),
             )
+            .orderBy(asc(tipPayoutEntries.id))
             .for("update")
         : [];
 
@@ -1450,6 +1457,27 @@ export async function createCommissionPayout(
         );
       }
     }
+
+    // Compare seleção e valores exatos dentro dos mesmos bloqueios que precedem
+    // a baixa. Clientes de versão antiga que não enviam prova jamais pagam um
+    // lançamento recalculado inadvertidamente; devem recarregar a tela.
+    function verifyExpected(
+      actual: PayoutExpectation[],
+      expected: PayoutExpectation[] | undefined,
+    ) {
+      if (actual.length === 0 && (!expected || expected.length === 0)) return;
+      const values = new Map(expected?.map(e => [e.id, e]));
+      if (!expected || expected.length !== actual.length || values.size !== actual.length ||
+          actual.some(e => {
+            const shown = values.get(e.id);
+            return !shown || shown.amountCents !== e.amountCents || shown.version !== e.version;
+          })) {
+        throw new DomainError("CONFLICT",
+          "Os valores ou a seleção do repasse mudaram (ou a tela está desatualizada). Atualize as comissões e confira o repasse novamente antes de confirmar.");
+      }
+    }
+    verifyExpected(lockedEntries.map(e => ({ id: e.id, amountCents: e.dueCents, version: commissionPayoutVersion(e) })), expectedEntries);
+    verifyExpected(lockedTips.map(t => ({ id: t.id, amountCents: t.amountCents, version: tipPayoutVersion(t) })), expectedTips);
 
     const totalCommissionCents = lockedEntries.reduce(
       (acc, e) => acc + e.dueCents,

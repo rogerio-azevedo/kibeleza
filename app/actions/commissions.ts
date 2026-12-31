@@ -8,6 +8,7 @@ import { getServerSession } from "@/modules/auth/session";
 import type {
   CommissionEntryDTO,
   CommissionPayoutDTO,
+  PayoutExpectation,
   CommissionRuleDTO,
   CommissionSettingsDTO,
 } from "@/modules/commissions/schemas";
@@ -222,6 +223,8 @@ export async function createCommissionPayoutAction(params: {
   professionalProfileId: string;
   entryIds: string[];
   tipIds: string[];
+  expectedEntries: PayoutExpectation[];
+  expectedTips: PayoutExpectation[];
   paymentReference?: string | null;
   notes?: string | null;
 }): Promise<CommissionActionResult<CommissionPayoutDTO>> {
@@ -237,6 +240,8 @@ export async function createCommissionPayoutAction(params: {
         professionalProfileId: params.professionalProfileId,
         entryIds: params.entryIds,
         tipIds: params.tipIds,
+        expectedEntries: params.expectedEntries,
+        expectedTips: params.expectedTips,
         paymentReference: params.paymentReference ?? null,
         notes: params.notes ?? null,
       },

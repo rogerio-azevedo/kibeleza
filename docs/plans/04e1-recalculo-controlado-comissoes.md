@@ -16,7 +16,7 @@
 
 ## Gate de operação concorrente
 
-O fluxo de repasse existente recebe IDs, não o valor que o usuário visualizou. Um repasse iniciado após recálculo usa o valor novo real, mas uma tela aberta antes pode exibir valor antigo. Durante homologação manter repasses e recálculo mutuamente exclusivos na rotina gerencial. Antes de liberar uso geral, somar ao contrato de repasse a prova de valores/versão exibidos e revalidar dentro da transação, retornando 409 quando divergentes. Isso não autoriza modificar repasses já registrados. A tela alerta sobre repasses abertos.
+O repasse exige para cada ID selecionado o valor em centavos e a versão opaca exibida no relatório. O formulário congela os dados exibidos ao abrir a folha; no servidor, os registros são bloqueados e todos os IDs/valores/versões são comparados antes de criar a baixa. Alteração ou recálculo concorrente retorna 409 e requer atualizar e selecionar novamente. Clientes antigos sem prova recebem 409 amigável (nunca a baixa com valores inesperados); clientes da API devem ler o relatório atualizado e enviar `expectedEntries` / `expectedTips` com `id`, `amountCents` e `version` (do campo `payoutVersion`). Um conjunto não selecionado pode omitir sua lista ou enviá-la vazia. Baixas pagas não mudam.
 
 ## Fase futura — conciliação e ajuste
 
