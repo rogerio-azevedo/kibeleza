@@ -3,6 +3,8 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { CustomerPackageBalances } from "@/components/packages/customer-package-balances";
+import { listCustomerPackageBalances } from "@/modules/package-balances/service";
 import { CustomerDetailManager } from "@/components/customers/customer-detail-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { buttonVariants } from "@/components/ui/button";
@@ -99,7 +101,7 @@ async function CustomerDetailPageContent({
     );
   }
 
-  const [appointmentHistory, commandHistory] = await Promise.all([
+  const [appointmentHistory, commandHistory, packageBalances] = await Promise.all([
     listCustomerAppointments({
       actor,
       organizationSlug,
@@ -112,9 +114,11 @@ async function CustomerDetailPageContent({
       locationSlug,
       customerProfileId: customer.id,
     }),
+    listCustomerPackageBalances({actor,organizationSlug,locationSlug,customerProfileId:customer.id}),
   ]);
 
   return (
+    <>
     <CustomerDetailManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
@@ -123,6 +127,8 @@ async function CustomerDetailPageContent({
       appointmentHistory={appointmentHistory}
       commandHistory={commandHistory}
     />
+    <CustomerPackageBalances balances={packageBalances}/>
+    </>
   );
 }
 

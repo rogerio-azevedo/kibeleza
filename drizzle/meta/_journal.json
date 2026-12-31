@@ -141,6 +141,13 @@
       "when": 1798719579295,
       "tag": "0019_virada_operacional_05c",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1798731147418,
+      "tag": "0020_saldos_pacotes_legado",
+      "breakpoints": true
     }
   ]
 }
