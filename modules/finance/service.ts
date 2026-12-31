@@ -42,6 +42,8 @@ import {
   handleCommandRefundedCommissionsTx,
   handleReceivableSettledCommissionsTx,
 } from "@/modules/commissions/lifecycle";
+import { enqueueFiscalDocumentsOnCommandCloseTx } from "@/modules/fiscal/checkout-hook";
+import { dispatchFiscalJobsBestEffort } from "@/modules/fiscal/worker";
 import { handleCommandClosedInventoryTx } from "@/modules/inventory/lifecycle";
 import { getFinanceLifecycleHooks } from "./hooks";
 import {
@@ -1315,16 +1317,30 @@ export async function closeCommandCheckout(params: {
       };
       await handleCommandClosedInventoryTx(closedHookPayload);
       await handleCommandClosedCommissionsTx(closedHookPayload);
+      const fiscalResult =
+        await enqueueFiscalDocumentsOnCommandCloseTx(closedHookPayload);
 
       const hooks = getFinanceLifecycleHooks();
       if (hooks.onCommandClosed) {
         await hooks.onCommandClosed(closedHookPayload);
       }
 
-      return { deduplicated: false };
+      return {
+        deduplicated: false,
+        enqueuedFiscalDocumentIds: fiscalResult.enqueuedDocumentIds,
+      };
     });
 
     if (!result.deduplicated) {
+      if (
+        result.enqueuedFiscalDocumentIds &&
+        result.enqueuedFiscalDocumentIds.length > 0
+      ) {
+        dispatchFiscalJobsBestEffort({
+          organizationId: scope.organizationId,
+          commandId: params.commandId,
+        });
+      }
       await recordAuditEvent({
         organizationId: scope.organizationId,
         locationId: scope.locationId,

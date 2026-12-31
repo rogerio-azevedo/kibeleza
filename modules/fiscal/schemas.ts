@@ -83,6 +83,24 @@ const optionalTrimmed = (max: number) =>
       message: `Informe no máximo ${max} caracteres.`,
     });
 
+/**
+ * Variante para PATCH: preserva `undefined` quando omitido para não apagar campos existentes
+ * (ex.: Inscrição Estadual, Inscrição Municipal ou token CSC já salvos).
+ */
+const patchOptionalTrimmed = (max: number) =>
+  z
+    .union([z.string(), z.null()])
+    .optional()
+    .transform((v) => {
+      if (v === undefined) return undefined;
+      if (v === null) return null;
+      const t = v.trim();
+      return t.length > 0 ? t : null;
+    })
+    .refine((v) => v === undefined || v === null || v.length <= max, {
+      message: `Informe no máximo ${max} caracteres.`,
+    });
+
 const cnpjSchema = z
   .string()
   .trim()
@@ -161,13 +179,13 @@ export const createFiscalIssuerSchema = z.object({
 export const updateFiscalIssuerSchema = z.object({
   expectedVersion: z.coerce.number().int().min(1),
   legalName: z.string().trim().min(3).max(120).optional(),
-  tradeName: optionalTrimmed(120),
-  email: optionalTrimmed(120),
-  phone: optionalTrimmed(24),
+  tradeName: patchOptionalTrimmed(120),
+  email: patchOptionalTrimmed(120),
+  phone: patchOptionalTrimmed(24),
   postalCode: digitsLenSchema(8, "CEP").optional(),
   street: z.string().trim().min(2).max(120).optional(),
   number: z.string().trim().min(1).max(20).optional(),
-  complement: optionalTrimmed(80),
+  complement: patchOptionalTrimmed(80),
   neighborhood: z.string().trim().min(2).max(80).optional(),
   city: z.string().trim().min(2).max(80).optional(),
   uf: z
@@ -177,8 +195,8 @@ export const updateFiscalIssuerSchema = z.object({
     .regex(/^[A-Z]{2}$/)
     .optional(),
   ibgeMunicipalityCode: digitsLenSchema(7, "código IBGE do município").optional(),
-  municipalRegistration: optionalTrimmed(30),
-  stateRegistration: optionalTrimmed(30),
+  municipalRegistration: patchOptionalTrimmed(30),
+  stateRegistration: patchOptionalTrimmed(30),
   cnae: digitsLenSchema(7, "CNAE principal").optional(),
   taxRegime: z
     .enum(["simples_nacional", "mei", "lucro_presumido", "lucro_real"] as const)
@@ -195,8 +213,8 @@ export const updateFiscalIssuerSchema = z.object({
   nfce65Homologated: z.boolean().optional(),
   merchandiseEnvironment: z.enum(["homologacao", "producao"] as const).optional(),
   merchandiseProviderMode: z.enum(["simulator", "sefaz"] as const).optional(),
-  nfceCscId: optionalTrimmed(20),
-  nfceCscToken: optionalTrimmed(120),
+  nfceCscId: patchOptionalTrimmed(20),
+  nfceCscToken: patchOptionalTrimmed(120),
   defaultNfseSeries: z.string().trim().min(1).max(10).optional(),
   defaultNfe55Series: z.coerce.number().int().min(1).max(999).optional(),
   defaultNfce65Series: z.coerce.number().int().min(1).max(999).optional(),
