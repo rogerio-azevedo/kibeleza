@@ -1362,6 +1362,13 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     const held=await getOwnCommissions(ownParams);
     expect(held).toMatchObject({due:69000,heldDue:60000,legacy:0});
     expect(held.items.some(item=>item.category==="due_held")).toBe(true);
+    // Restaura a fixture sintética inicial para os demais asserts de RBAC/paginação.
+    for (const marker of [DECLARED_SETTLED_REASON, DECLARED_DUE_REASON]) {
+      await db.update(commissionEntries).set({status:"legacy_pending_reconciliation",dueCents:0,reason:null})
+        .where(and(eq(commissionEntries.organizationId,f.org.id),eq(commissionEntries.locationId,f.loc1.id),
+          eq(commissionEntries.professionalProfileId,f.profAId),eq(commissionEntries.reason,marker)));
+    }
+
 
     await expect(getOwnCommissions({...ownParams,organizationSlug:other.org.slug,locationSlug:other.loc1.slug})).rejects.toMatchObject({code:"FORBIDDEN"});
     const deniedActor=await requireAuthenticatedActor(new Headers({cookie:f.recepCookie}));
