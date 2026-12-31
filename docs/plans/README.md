@@ -2,7 +2,7 @@
 
 **Status inicial:** projeto Next 16.5.3 + React 19.3.1 + Tailwind 4.3.3, sem domínio de negócio implementado (30/12/2026). Pasta de desenvolvimento `kibeleza`. Nome exibido: Ki Beleza, grafia confirmada pelo Rogério: Ki Beleza.
 
-**Meta:** primeiro a fundação cadastral e a experiência operacional. BI, CRM inteligente, campanhas e MCP serão fases posteriores, sobre fatos confiáveis.
+**Meta:** primeiro a fundação cadastral e a experiência operacional. BI, CRM inteligente, campanhas e MCP serão fases posteriores, sobre fatos confiáveis. Decisão de Rogério (30/12/2026, 19h52): adiar migração até concluir atendimento, comanda, pagamentos, caixa/contas e comissões; usar dados de demonstração.
 
 ## Evidência observada no AppBeleza (somente leitura)
 - Clientes: nome e celular obrigatórios; e-mail, CPF/documento, nascimento, origem, telefone secundário, RG, sexo, foto, observações, endereço opcional. Indicação por profissional e adicional de comissão aparecem como vínculo separado. Lista com ativos/removidos, busca, exportação Excel/PDF e indicação de login/pontos. Não foram exportados registros nem copiados dados pessoais nesta descoberta.
@@ -22,7 +22,12 @@ Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../
 | 2B | [Equipe, profissionais e perfis de acesso](02b-equipe-perfis-acesso.md) | 2A | cadastro operacional e perfis personalizáveis por salão |
 | 3 | [Serviços e disponibilidade](03-servicos-disponibilidade.md) | 2B | serviço, habilitação por profissional, agenda de trabalho e exceções |
 | 3B | [Agendamento e primeiro checkpoint operacional](03b-agendamento-checkpoint-operacional.md) | 2B e 3 | agenda funcional, seed fictício e recepcionista de teste em desenvolvimento |
-| 4 | [Migração assistida](04-migracao-legado.md) | 2, 3 e 3B estáveis | importação controlada, preview e auditoria |
+| 4A | [Comandas e atendimento](04a-comandas-atendimento.md) | 3B | abertura pela agenda ou avulsa, itens, descontos, gorjetas e histórico |
+| 4B | [Configuração de pagamentos](04b-configuracao-pagamentos.md) | contrato 4A | meios, bandeiras, parcelas, troco, lançamento dividido |
+| 4C | [Caixa e contas](04c-caixa-contas.md) | 4A, 4B | checkout transacional, caixa diário, contas a receber/pagar e conciliação manual |
+| 4D | [Comissão padrão por serviço](04d-comissoes-servicos.md) | 4A, 4C | regras e apuração por item realizado |
+| 4E | [Segmentação de comissão](04e-segmentacao-comissoes.md) | 4D | exceções por profissional e serviço, homologação do ciclo completo |
+| 5 (adiado) | [Migração assistida (antigo Plano 04)](04-migracao-legado.md) | checkpoint 4A–4E estável | importação controlada, preview e auditoria |
 
 Cada plano deve ser implementado em fatias revisáveis, testes unitários e de integração, PostgreSQL descartável, lint, typecheck, build e teste real desktop/mobile. Marcar concluído só após homologação da entrada real. Nada de publicar, migrar banco real, exportar planilhas pessoais ou criar contas reais sem autorização específica. Um aceite de plano não é aceite de produção.
 

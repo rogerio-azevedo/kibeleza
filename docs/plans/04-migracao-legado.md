@@ -1,6 +1,6 @@
 # 04 — Migração assistida do AppBeleza (depois dos cadastros)
 
-**Status:** proposta; nenhuma exportação ou importação executada. Depende da estabilidade dos planos 02/03.
+**Status:** adiado por decisão de Rogério em 30/12/2026. Nenhuma exportação ou importação executada. Executar como próxima fase (5) somente após homologar o ciclo operacional dos planos 04A–04E e nova autorização de migração real. O nome original do arquivo permanece para preservar referências.
 
 A UI do legado oferece Excel na listagem de clientes. Confirmar formatos e disponibilidade de exportação para profissionais, serviços e horários pela interface oficial, sem engenharia reversa, scraping não autorizado, credenciais ou acesso por trás do sistema. Se algum dado não tiver exportação, negociar meio oficial ou captura manual controlada de metadados necessários; não presumir que histórico completo está disponível.
 
