@@ -31,10 +31,24 @@ import { DomainError } from "@/lib/errors";
 import { computeCommandTotals, formatCurrencyCentsPtBr } from "@/lib/money";
 import {
   addDaysToIsoDate,
+  getTodayIsoInTimeZone,
   isValidIsoDateString,
   utcToZonedDateMinute,
   zonedDateMinuteToUtc,
 } from "@/lib/time-slots";
+import {
+  evaluateCommercialConditionForServiceItem,
+  formatCommercialConditionBadge,
+  resolveCommercialConditionMode,
+} from "@/modules/commercial-conditions/engine";
+import {
+  buildCommandItemCommercialColumns,
+  inspectCommandCommercialConditionsTx,
+  loadActivePersonCommercialConditionTx,
+  loadCommissionContextForCommercialTx,
+  loadServiceCatalogPriceTx,
+  resolveCommandConsumerPersonIdTx,
+} from "@/modules/commercial-conditions/service";
 import { recordAuditEvent } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import {
@@ -647,6 +661,7 @@ async function loadCommandDetailInternal(params: {
     canClose: boolean;
     canRefund: boolean;
   };
+  canViewCommercialCommissionSplit?: boolean;
 }): Promise<CommandDetailDTO | null> {
   const [row] = await params.db
     .select({
@@ -756,6 +771,19 @@ async function loadCommandDetailInternal(params: {
         discountCents: commandItems.discountCents,
         discountReason: commandItems.discountReason,
         netAmountCents: commandItems.netAmountCents,
+        commercialConditionMode: commandItems.commercialConditionMode,
+        commercialDiscountBpsSnapshot:
+          commandItems.commercialDiscountBpsSnapshot,
+        commercialCommissionOnlySnapshot:
+          commandItems.commercialCommissionOnlySnapshot,
+        commercialOriginalCommissionCents:
+          commandItems.commercialOriginalCommissionCents,
+        commercialExecutorCommissionCents:
+          commandItems.commercialExecutorCommissionCents,
+        commercialEffectiveCommissionBps:
+          commandItems.commercialEffectiveCommissionBps,
+        commercialSalonShareCents: commandItems.commercialSalonShareCents,
+        commercialPricingSnapshot: commandItems.commercialPricingSnapshot,
         servicePerformed: commandItems.servicePerformed,
         notes: commandItems.notes,
         removalReason: commandItems.removalReason,
@@ -831,6 +859,28 @@ async function loadCommandDetailInternal(params: {
       discountCents: item.discountCents,
       discountReason: item.discountReason,
       netAmountCents: item.netAmountCents,
+      ...(item.commercialConditionMode !== "none"
+        ? {
+            specialPricingApplied: true,
+            specialPricingLabel: formatCommercialConditionBadge({
+              permanentDiscountBps: item.commercialDiscountBpsSnapshot,
+              commissionOnly: item.commercialCommissionOnlySnapshot,
+            }),
+            ...(params.canViewCommercialCommissionSplit
+              ? {
+                  commercialSplit: {
+                    mode: item.commercialConditionMode,
+                    permanentDiscountBps: item.commercialDiscountBpsSnapshot,
+                    originalCents: item.commercialOriginalCommissionCents,
+                    executorCents: item.commercialExecutorCommissionCents,
+                    effectiveBps: item.commercialEffectiveCommissionBps,
+                    salonShareCents: item.commercialSalonShareCents,
+                    pricingSnapshot: item.commercialPricingSnapshot,
+                  },
+                }
+              : {}),
+          }
+        : {}),
       servicePerformed: item.servicePerformed,
       notes: item.notes,
       removalReason: item.removalReason,
@@ -897,6 +947,54 @@ async function loadCommandDetailInternal(params: {
       ? `${row.consumerProfName ?? "Profissional"} (consumo interno)`
       : (row.customerName ?? "Cliente avulso (legado)");
 
+  let consumerCommercialCondition: CommandDetailDTO["consumerCommercialCondition"] =
+    undefined;
+  let commercialRevalidationRequired = false;
+  let commercialRevalidationMessage: string | undefined = undefined;
+
+  if (row.status === "open" || row.status === "ready_for_payment") {
+    const todayIso = getTodayIsoInTimeZone(row.locationTimezone);
+    const inspection = await inspectCommandCommercialConditionsTx({
+      tx: params.db,
+      organizationId: params.organizationId,
+      locationId: params.locationId,
+      command: {
+        id: row.id,
+        commandKind: row.commandKind,
+        customerProfileId: row.customerProfileId,
+        consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+        globalDiscountCents: row.globalDiscountCents,
+        isLegacyImport: row.isLegacyImport,
+      },
+      evaluatedDateIso: todayIso,
+    });
+    if (inspection.consumerCondition) {
+      const mode = resolveCommercialConditionMode(
+        inspection.consumerCondition.permanentDiscountBps,
+        inspection.consumerCondition.commissionOnly,
+      );
+      if (mode !== "none") {
+        consumerCommercialCondition = {
+          active: true,
+          permanentDiscountBps:
+            inspection.consumerCondition.permanentDiscountBps,
+          version: inspection.consumerCondition.version,
+          label: formatCommercialConditionBadge({
+            permanentDiscountBps:
+              inspection.consumerCondition.permanentDiscountBps,
+            commissionOnly: inspection.consumerCondition.commissionOnly,
+          }),
+        };
+      }
+    }
+    commercialRevalidationRequired = inspection.requiresRevalidation;
+    commercialRevalidationMessage =
+      inspection.blockedReason ??
+      (inspection.driftedItems.length > 0
+        ? "As condições comerciais ou regras de comissão mudaram desde o lançamento dos itens. Revalide a comanda antes do fechamento."
+        : undefined);
+  }
+
   return {
     id: row.id,
     commandNumber: row.commandNumber,
@@ -945,6 +1043,16 @@ async function loadCommandDetailInternal(params: {
     removedItems,
     history,
     groupableAppointments,
+    ...(consumerCommercialCondition ? { consumerCommercialCondition } : {}),
+    ...(commercialRevalidationRequired
+      ? {
+          commercialRevalidationRequired: true,
+          commercialRevalidationMessage,
+        }
+      : {}),
+    ...(params.canViewCommercialCommissionSplit
+      ? { canViewCommercialSplit: true }
+      : {}),
     permissions: params.permissions,
   };
 }
@@ -978,6 +1086,10 @@ export async function getCommandDetail(params: {
       canClose: scope.permissions.includes("commands:close"),
       canRefund: scope.permissions.includes("commands:refund"),
     },
+    canViewCommercialCommissionSplit:
+      scope.permissions.includes("commissions:view_all") ||
+      scope.permissions.includes("commissions:rules_manage") ||
+      scope.permissions.includes("commercial_conditions:manage"),
   });
 
   if (!detail) {
@@ -1789,6 +1901,7 @@ export async function openCommand(params: {
       const [customer] = await tx
         .select({
           id: customerProfiles.id,
+          personId: customerProfiles.personId,
           status: customerProfiles.status,
           fullName: persons.fullName,
         })
@@ -1820,6 +1933,20 @@ export async function openCommand(params: {
           "Não é possível abrir nova comanda para um cliente inativo.",
         );
       }
+
+      const consumerCondition = await loadActivePersonCommercialConditionTx({
+        tx,
+        organizationId: scope.organizationId,
+        personId: customer.personId,
+      });
+      const commCtx =
+        consumerCondition && loadedAppointments.length > 0
+          ? await loadCommissionContextForCommercialTx({
+              tx,
+              organizationId: scope.organizationId,
+            })
+          : null;
+      const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
 
       const commandNumber = await allocateNextCommandNumber({
         tx,
@@ -1853,6 +1980,37 @@ export async function openCommand(params: {
       }
       for (const appt of loadedAppointments) {
         const unitPrice = appt.priceCentsSnapshot!;
+        let itemUnitPrice = unitPrice;
+        let itemGross = unitPrice;
+        let itemDiscount = 0;
+        let itemDiscountReason: string | null = null;
+        let itemNet = unitPrice;
+        let commercialCols: Record<string, unknown> = {};
+
+        if (consumerCondition && commCtx && !adoptedCode && !parsed.data.packageAppointmentApprovalId) {
+          const evaluated = evaluateCommercialConditionForServiceItem({
+            commandKind: "customer",
+            condition: consumerCondition,
+            catalogUnitPriceCents: unitPrice,
+            quantity: 1,
+            locationId: scope.locationId,
+            serviceId: appt.serviceId,
+            professionalProfileId: appt.professionalProfileId,
+            evaluatedDateIso: todayIso,
+            defaultCalculationBase: commCtx.defaultCalculationBase,
+            rules: commCtx.rules,
+          });
+          if (!evaluated.ok) {
+            throw new DomainError("VALIDATION_ERROR", evaluated.message);
+          }
+          itemUnitPrice = evaluated.catalogUnitPriceCents;
+          itemGross = evaluated.catalogGrossCents;
+          itemDiscount = evaluated.commercialDiscountCents;
+          itemDiscountReason = evaluated.discountReason;
+          itemNet = evaluated.finalChargeCents;
+          commercialCols = buildCommandItemCommercialColumns(evaluated);
+        }
+
         const [createdItem]=await tx.insert(commandItems).values({
           organizationId: scope.organizationId,
           locationId: scope.locationId,
@@ -1867,11 +2025,13 @@ export async function openCommand(params: {
           descriptionSnapshot: appt.serviceNameSnapshot,
           professionalNameSnapshot: appt.professionalDisplayName,
           quantity: 1,
-          catalogUnitPriceCents: unitPrice,
-          unitPriceCents: unitPrice,
-          grossAmountCents: unitPrice,
-          discountCents: 0,
-          netAmountCents: unitPrice,
+          catalogUnitPriceCents: itemUnitPrice,
+          unitPriceCents: itemUnitPrice,
+          grossAmountCents: itemGross,
+          discountCents: itemDiscount,
+          discountReason: itemDiscountReason,
+          netAmountCents: itemNet,
+          ...commercialCols,
           servicePerformed: appt.status === "completed",
           createdByUserId: params.actor.userId,
           updatedByUserId: params.actor.userId,
@@ -2105,6 +2265,28 @@ export async function linkAppointmentsToCommand(params: {
         );
       }
 
+      const linkPersonId = await resolveCommandConsumerPersonIdTx({
+        tx,
+        organizationId: scope.organizationId,
+        commandKind: cmd.commandKind,
+        customerProfileId: cmd.customerProfileId,
+        consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+      });
+      const linkCondition = linkPersonId
+        ? await loadActivePersonCommercialConditionTx({
+            tx,
+            organizationId: scope.organizationId,
+            personId: linkPersonId,
+          })
+        : null;
+      const linkCommCtx = linkCondition
+        ? await loadCommissionContextForCommercialTx({
+            tx,
+            organizationId: scope.organizationId,
+          })
+        : null;
+      const linkTodayIso = getTodayIsoInTimeZone(scope.locationTimezone);
+
       for (const appt of lockedAppts) {
         if (appt.locationId !== scope.locationId) {
           throw new DomainError(
@@ -2137,6 +2319,37 @@ export async function linkAppointmentsToCommand(params: {
           );
         }
 
+        let itemUnitPrice = appt.priceCentsSnapshot;
+        let itemGross = appt.priceCentsSnapshot;
+        let itemDiscount = 0;
+        let itemDiscountReason: string | null = null;
+        let itemNet = appt.priceCentsSnapshot;
+        let commercialCols: Record<string, unknown> = {};
+
+        if (linkCondition && linkCommCtx) {
+          const evaluated = evaluateCommercialConditionForServiceItem({
+            commandKind: cmd.commandKind,
+            condition: linkCondition,
+            catalogUnitPriceCents: appt.priceCentsSnapshot,
+            quantity: 1,
+            locationId: scope.locationId,
+            serviceId: appt.serviceId,
+            professionalProfileId: appt.professionalProfileId,
+            evaluatedDateIso: linkTodayIso,
+            defaultCalculationBase: linkCommCtx.defaultCalculationBase,
+            rules: linkCommCtx.rules,
+          });
+          if (!evaluated.ok) {
+            throw new DomainError("VALIDATION_ERROR", evaluated.message);
+          }
+          itemUnitPrice = evaluated.catalogUnitPriceCents;
+          itemGross = evaluated.catalogGrossCents;
+          itemDiscount = evaluated.commercialDiscountCents;
+          itemDiscountReason = evaluated.discountReason;
+          itemNet = evaluated.finalChargeCents;
+          commercialCols = buildCommandItemCommercialColumns(evaluated);
+        }
+
         await tx.insert(commandItems).values({
           organizationId: scope.organizationId,
           locationId: scope.locationId,
@@ -2152,11 +2365,13 @@ export async function linkAppointmentsToCommand(params: {
           professionalNameSnapshot:
             profMap.get(appt.professionalProfileId) ?? "Profissional",
           quantity: 1,
-          catalogUnitPriceCents: appt.priceCentsSnapshot,
-          unitPriceCents: appt.priceCentsSnapshot,
-          grossAmountCents: appt.priceCentsSnapshot,
-          discountCents: 0,
-          netAmountCents: appt.priceCentsSnapshot,
+          catalogUnitPriceCents: itemUnitPrice,
+          unitPriceCents: itemUnitPrice,
+          grossAmountCents: itemGross,
+          discountCents: itemDiscount,
+          discountReason: itemDiscountReason,
+          netAmountCents: itemNet,
+          ...commercialCols,
           servicePerformed: appt.status === "completed",
           createdByUserId: params.actor.userId,
           updatedByUserId: params.actor.userId,
@@ -2267,6 +2482,21 @@ export async function addCommandItem(params: {
     });
     assertMutableCommand(cmd.status);
 
+    const consumerPersonId = await resolveCommandConsumerPersonIdTx({
+      tx,
+      organizationId: scope.organizationId,
+      commandKind: cmd.commandKind,
+      customerProfileId: cmd.customerProfileId,
+      consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+    });
+    const consumerCondition = consumerPersonId
+      ? await loadActivePersonCommercialConditionTx({
+          tx,
+          organizationId: scope.organizationId,
+          personId: consumerPersonId,
+        })
+      : null;
+
     if (data.itemType === "service") {
       const resolved = await resolveActiveServiceAndEnabledProfessional({
         tx,
@@ -2276,64 +2506,115 @@ export async function addCommandItem(params: {
         professionalProfileId: data.professionalProfileId,
       });
 
-      if (
-        resolved.effectiveCatalogPriceCents === null &&
-        data.unitPriceCents === undefined
-      ) {
-        throw new DomainError(
-          "VALIDATION_ERROR",
-          `O serviço "${resolved.serviceName}" está sem preço definido ("Sob consulta"). Cadastre um preço antes de incluir na comanda.`,
-        );
-      }
+      let unitPrice: number;
+      let isPriceOverridden = false;
+      let gross: number;
+      let discountCents = data.discountCents;
+      let discountReason: string | null =
+        data.discountCents > 0 ? data.discountReason : null;
+      let commercialCols: Record<string, unknown> = {};
 
-      const unitPrice =
-        data.unitPriceCents !== undefined
-          ? data.unitPriceCents
-          : resolved.effectiveCatalogPriceCents!;
+      if (consumerCondition) {
+        if (
+          data.unitPriceCents !== undefined &&
+          resolved.effectiveCatalogPriceCents !== null &&
+          data.unitPriceCents !== resolved.effectiveCatalogPriceCents
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Esta comanda possui condição comercial automática; ajustes manuais de preço são bloqueados para evitar duplicação.",
+          );
+        }
+        if (data.discountCents > 0) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Esta comanda possui condição comercial automática; descontos manuais adicionais são bloqueados.",
+          );
+        }
+        const commCtx = await loadCommissionContextForCommercialTx({
+          tx,
+          organizationId: scope.organizationId,
+        });
+        const evaluated = evaluateCommercialConditionForServiceItem({
+          commandKind: cmd.commandKind,
+          condition: consumerCondition,
+          catalogUnitPriceCents: resolved.effectiveCatalogPriceCents,
+          quantity: data.quantity,
+          locationId: scope.locationId,
+          serviceId: data.serviceId,
+          professionalProfileId: data.professionalProfileId,
+          evaluatedDateIso: getTodayIsoInTimeZone(scope.locationTimezone),
+          defaultCalculationBase: commCtx.defaultCalculationBase,
+          rules: commCtx.rules,
+        });
+        if (!evaluated.ok) {
+          throw new DomainError("VALIDATION_ERROR", evaluated.message);
+        }
+        unitPrice = evaluated.catalogUnitPriceCents;
+        gross = evaluated.catalogGrossCents;
+        discountCents = evaluated.commercialDiscountCents;
+        discountReason = evaluated.discountReason;
+        commercialCols = buildCommandItemCommercialColumns(evaluated);
+      } else {
+        if (
+          resolved.effectiveCatalogPriceCents === null &&
+          data.unitPriceCents === undefined
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            `O serviço "${resolved.serviceName}" está sem preço definido ("Sob consulta"). Cadastre um preço antes de incluir na comanda.`,
+          );
+        }
 
-      const isPriceOverridden =
-        resolved.effectiveCatalogPriceCents !== null &&
-        unitPrice !== resolved.effectiveCatalogPriceCents;
+        unitPrice =
+          data.unitPriceCents !== undefined
+            ? data.unitPriceCents
+            : resolved.effectiveCatalogPriceCents!;
 
-      if (isPriceOverridden) {
-        if (!canDiscount) {
+        isPriceOverridden =
+          resolved.effectiveCatalogPriceCents !== null &&
+          unitPrice !== resolved.effectiveCatalogPriceCents;
+
+        if (isPriceOverridden) {
+          if (!canDiscount) {
+            throw new DomainError(
+              "FORBIDDEN",
+              "Seu perfil não possui permissão para ajustar o preço padrão do serviço.",
+            );
+          }
+          if (!data.priceOverrideReason || data.priceOverrideReason.length < 3) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
+            );
+          }
+        } else if (resolved.effectiveCatalogPriceCents === null && !canDiscount) {
           throw new DomainError(
             "FORBIDDEN",
-            "Seu perfil não possui permissão para ajustar o preço padrão do serviço.",
+            "Seu perfil não possui permissão para definir preço manual em serviço sob consulta.",
           );
         }
-        if (!data.priceOverrideReason || data.priceOverrideReason.length < 3) {
-          throw new DomainError(
-            "VALIDATION_ERROR",
-            "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
-          );
-        }
-      } else if (resolved.effectiveCatalogPriceCents === null && !canDiscount) {
-        throw new DomainError(
-          "FORBIDDEN",
-          "Seu perfil não possui permissão para definir preço manual em serviço sob consulta.",
-        );
-      }
 
-      const gross = unitPrice * data.quantity;
-      if (data.discountCents > 0) {
-        if (!canDiscount) {
-          throw new DomainError(
-            "FORBIDDEN",
-            "Seu perfil não possui permissão para aplicar descontos em comandas.",
-          );
-        }
-        if (!data.discountReason || data.discountReason.length < 3) {
-          throw new DomainError(
-            "VALIDATION_ERROR",
-            "Informe o motivo do desconto no item (mínimo 3 caracteres).",
-          );
-        }
-        if (data.discountCents > gross) {
-          throw new DomainError(
-            "VALIDATION_ERROR",
-            "O desconto do item não pode superar o valor bruto do item.",
-          );
+        gross = unitPrice * data.quantity;
+        if (data.discountCents > 0) {
+          if (!canDiscount) {
+            throw new DomainError(
+              "FORBIDDEN",
+              "Seu perfil não possui permissão para aplicar descontos em comandas.",
+            );
+          }
+          if (!data.discountReason || data.discountReason.length < 3) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Informe o motivo do desconto no item (mínimo 3 caracteres).",
+            );
+          }
+          if (data.discountCents > gross) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "O desconto do item não pode superar o valor bruto do item.",
+            );
+          }
         }
       }
 
@@ -2360,9 +2641,10 @@ export async function addCommandItem(params: {
             ? data.priceOverrideReason
             : null,
           grossAmountCents: gross,
-          discountCents: data.discountCents,
-          discountReason: data.discountCents > 0 ? data.discountReason : null,
-          netAmountCents: gross - data.discountCents,
+          discountCents,
+          discountReason,
+          netAmountCents: gross - discountCents,
+          ...commercialCols,
           servicePerformed: data.servicePerformed,
           notes: data.notes,
           createdByUserId: params.actor.userId,
@@ -2389,17 +2671,23 @@ export async function addCommandItem(params: {
         commandId: cmd.id,
         eventType: "item_added",
         actorUserId: params.actor.userId,
-        reason: data.discountReason ?? data.priceOverrideReason ?? null,
+        reason: discountReason ?? data.priceOverrideReason ?? null,
         summary: `Serviço "${resolved.serviceName}" (${data.quantity}x ${formatCurrencyCentsPtBr(unitPrice)}) incluído com ${resolved.professionalDisplayName}.`,
         beforeSnapshot: { netTotalCents: cmd.netTotalCents },
         afterSnapshot: {
           itemId: addedItemId,
           itemType: "service",
-          netAmountCents: gross - data.discountCents,
+          netAmountCents: gross - discountCents,
           netTotalCents: totals.netTotalCents,
         },
       });
     } else if (data.itemType === "product") {
+      if (consumerCondition) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Produtos de revenda não possuem regra definida para condição comercial especial. Lance o produto em comanda separada ou defina política com a gestão.",
+        );
+      }
       const [prod] = await tx
         .select()
         .from(products)
@@ -2782,70 +3070,177 @@ export async function updateCommandItem(params: {
       }
     }
 
-    const priceChanged = nextUnitPrice !== item.unitPriceCents;
-    let nextPriceOverrideReason = item.priceOverrideReason;
-    if (priceChanged && item.itemType !== "tip") {
-      if (!canDiscount) {
-        throw new DomainError(
-          "FORBIDDEN",
-          "Seu perfil não possui permissão para ajustar o preço deste item.",
-        );
-      }
-      if (
-        item.catalogUnitPriceCents !== null &&
-        nextUnitPrice !== item.catalogUnitPriceCents
-      ) {
-        const reason = data.priceOverrideReason ?? item.priceOverrideReason;
-        if (!reason || reason.length < 3) {
-          throw new DomainError(
-            "VALIDATION_ERROR",
-            "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
-          );
-        }
-        nextPriceOverrideReason = reason;
-      } else {
-        nextPriceOverrideReason = null;
-      }
-    }
+    const updConsumerPersonId = await resolveCommandConsumerPersonIdTx({
+      tx,
+      organizationId: scope.organizationId,
+      commandKind: cmd.commandKind,
+      customerProfileId: cmd.customerProfileId,
+      consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+    });
+    const updConsumerCondition = updConsumerPersonId
+      ? await loadActivePersonCommercialConditionTx({
+          tx,
+          organizationId: scope.organizationId,
+          personId: updConsumerPersonId,
+        })
+      : null;
 
-    const nextDiscount =
+    let finalUnitPrice = nextUnitPrice;
+    let finalCatalogUnitPrice = item.catalogUnitPriceCents;
+    let finalPriceOverrideReason = item.priceOverrideReason;
+    let finalGross = nextUnitPrice * nextQuantity;
+    let finalDiscount =
       data.discountCents !== undefined
         ? data.discountCents
         : item.discountCents;
-    if (item.itemType === "tip" && nextDiscount > 0) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "Gorjetas não podem receber desconto.",
-      );
-    }
+    let finalDiscountReason = item.discountReason;
+    let commercialUpdates: Record<string, unknown> = {};
 
-    const nextGross = nextUnitPrice * nextQuantity;
-    if (nextDiscount > nextGross) {
-      throw new DomainError(
-        "VALIDATION_ERROR",
-        "O desconto do item não pode superar o valor bruto do item.",
-      );
-    }
+    if (
+      item.itemType === "service" &&
+      (updConsumerCondition !== null ||
+        item.commercialConditionMode !== "none")
+    ) {
+      const freshCatalogPrice =
+        (await loadServiceCatalogPriceTx({
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          serviceId: item.serviceId!,
+          professionalProfileId: nextProfId!,
+        })) ??
+        item.catalogUnitPriceCents ??
+        item.unitPriceCents;
 
-    let nextDiscountReason = item.discountReason;
-    if (nextDiscount !== item.discountCents) {
-      if (!canDiscount) {
-        throw new DomainError(
-          "FORBIDDEN",
-          "Seu perfil não possui permissão para alterar descontos em comandas.",
-        );
-      }
-      if (nextDiscount > 0) {
-        const reason = data.discountReason ?? item.discountReason;
-        if (!reason || reason.length < 3) {
+      if (updConsumerCondition !== null) {
+        if (
+          data.unitPriceCents !== undefined &&
+          data.unitPriceCents !== item.unitPriceCents &&
+          data.unitPriceCents !== freshCatalogPrice
+        ) {
           throw new DomainError(
             "VALIDATION_ERROR",
-            "Informe o motivo do desconto no item (mínimo 3 caracteres).",
+            "Esta comanda possui condição comercial automática; ajustes manuais de preço são bloqueados.",
           );
         }
-        nextDiscountReason = reason;
+        if (
+          data.discountCents !== undefined &&
+          data.discountCents !== item.discountCents
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Esta comanda possui condição comercial automática; descontos manuais adicionais são bloqueados.",
+          );
+        }
+        const commCtx = await loadCommissionContextForCommercialTx({
+          tx,
+          organizationId: scope.organizationId,
+        });
+        const evaluated = evaluateCommercialConditionForServiceItem({
+          commandKind: cmd.commandKind,
+          condition: updConsumerCondition,
+          catalogUnitPriceCents: freshCatalogPrice,
+          quantity: nextQuantity,
+          locationId: scope.locationId,
+          serviceId: item.serviceId!,
+          professionalProfileId: nextProfId!,
+          evaluatedDateIso: getTodayIsoInTimeZone(scope.locationTimezone),
+          defaultCalculationBase: commCtx.defaultCalculationBase,
+          rules: commCtx.rules,
+        });
+        if (!evaluated.ok) {
+          throw new DomainError("VALIDATION_ERROR", evaluated.message);
+        }
+        finalCatalogUnitPrice = evaluated.catalogUnitPriceCents;
+        finalUnitPrice = evaluated.catalogUnitPriceCents;
+        finalPriceOverrideReason = null;
+        finalGross = evaluated.catalogGrossCents;
+        finalDiscount = evaluated.commercialDiscountCents;
+        finalDiscountReason = evaluated.discountReason;
+        commercialUpdates = buildCommandItemCommercialColumns(evaluated);
       } else {
-        nextDiscountReason = null;
+        // Condição comercial foi desligada na ficha da pessoa: restaura tabela padrão
+        finalCatalogUnitPrice = freshCatalogPrice;
+        finalUnitPrice = freshCatalogPrice;
+        finalPriceOverrideReason = null;
+        finalGross = freshCatalogPrice * nextQuantity;
+        finalDiscount = 0;
+        finalDiscountReason = null;
+        commercialUpdates = {
+          commercialConditionMode: "none",
+          commercialConditionId: null,
+          commercialConditionRevisionId: null,
+          commercialConditionVersion: null,
+          commercialDiscountBpsSnapshot: 0,
+          commercialCommissionOnlySnapshot: false,
+          commercialRuleIdSnapshot: null,
+          commercialRuleVersionSnapshot: null,
+          commercialOriginalCommissionCents: null,
+          commercialExecutorCommissionCents: null,
+          commercialEffectiveCommissionBps: null,
+          commercialSalonShareCents: null,
+          commercialPricingSnapshot: null,
+        };
+      }
+    } else {
+      const priceChanged = nextUnitPrice !== item.unitPriceCents;
+      if (priceChanged && item.itemType !== "tip") {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para ajustar o preço deste item.",
+          );
+        }
+        if (
+          item.catalogUnitPriceCents !== null &&
+          nextUnitPrice !== item.catalogUnitPriceCents
+        ) {
+          const reason = data.priceOverrideReason ?? item.priceOverrideReason;
+          if (!reason || reason.length < 3) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
+            );
+          }
+          finalPriceOverrideReason = reason;
+        } else {
+          finalPriceOverrideReason = null;
+        }
+      }
+
+      if (item.itemType === "tip" && finalDiscount > 0) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Gorjetas não podem receber desconto.",
+        );
+      }
+
+      if (finalDiscount > finalGross) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "O desconto do item não pode superar o valor bruto do item.",
+        );
+      }
+
+      if (finalDiscount !== item.discountCents) {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para alterar descontos em comandas.",
+          );
+        }
+        if (finalDiscount > 0) {
+          const reason = data.discountReason ?? item.discountReason;
+          if (!reason || reason.length < 3) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Informe o motivo do desconto no item (mínimo 3 caracteres).",
+            );
+          }
+          finalDiscountReason = reason;
+        } else {
+          finalDiscountReason = null;
+        }
       }
     }
 
@@ -2859,14 +3254,16 @@ export async function updateCommandItem(params: {
       .update(commandItems)
       .set({
         quantity: nextQuantity,
-        unitPriceCents: nextUnitPrice,
-        priceOverrideReason: nextPriceOverrideReason,
+        catalogUnitPriceCents: finalCatalogUnitPrice,
+        unitPriceCents: finalUnitPrice,
+        priceOverrideReason: finalPriceOverrideReason,
         professionalProfileId: nextProfId,
         professionalNameSnapshot: nextProfName,
-        grossAmountCents: nextGross,
-        discountCents: nextDiscount,
-        discountReason: nextDiscountReason,
-        netAmountCents: nextGross - nextDiscount,
+        grossAmountCents: finalGross,
+        discountCents: finalDiscount,
+        discountReason: finalDiscountReason,
+        netAmountCents: finalGross - finalDiscount,
+        ...commercialUpdates,
         servicePerformed: nextPerformed,
         notes: nextNotes,
         updatedByUserId: params.actor.userId,
@@ -2903,7 +3300,7 @@ export async function updateCommandItem(params: {
       eventType: "item_updated",
       actorUserId: params.actor.userId,
       reason: reasonForLog,
-      summary: `Item "${item.descriptionSnapshot}" atualizado (${nextQuantity}x ${formatCurrencyCentsPtBr(nextUnitPrice)}, desconto ${formatCurrencyCentsPtBr(nextDiscount)}).`,
+      summary: `Item "${item.descriptionSnapshot}" atualizado (${nextQuantity}x ${formatCurrencyCentsPtBr(finalUnitPrice)}, desconto ${formatCurrencyCentsPtBr(finalDiscount)}).`,
       beforeSnapshot: {
         itemId: item.id,
         quantity: item.quantity,
@@ -2915,8 +3312,8 @@ export async function updateCommandItem(params: {
       afterSnapshot: {
         itemId: item.id,
         quantity: nextQuantity,
-        unitPriceCents: nextUnitPrice,
-        discountCents: nextDiscount,
+        unitPriceCents: finalUnitPrice,
+        discountCents: finalDiscount,
         professionalProfileId: nextProfId,
         servicePerformed: nextPerformed,
         netTotalCents: totals.netTotalCents,
@@ -3126,6 +3523,42 @@ export async function updateCommandGlobalDiscount(params: {
       expectedVersion: parsed.data.expectedVersion,
     });
     assertMutableCommand(cmd.status);
+
+    if (parsed.data.globalDiscountCents > 0) {
+      const personId = await resolveCommandConsumerPersonIdTx({
+        tx,
+        organizationId: scope.organizationId,
+        commandKind: cmd.commandKind,
+        customerProfileId: cmd.customerProfileId,
+        consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+      });
+      const cond = personId
+        ? await loadActivePersonCommercialConditionTx({
+            tx,
+            organizationId: scope.organizationId,
+            personId,
+          })
+        : null;
+      const [specialItem] = await tx
+        .select({ id: commandItems.id })
+        .from(commandItems)
+        .where(
+          and(
+            eq(commandItems.organizationId, scope.organizationId),
+            eq(commandItems.locationId, scope.locationId),
+            eq(commandItems.commandId, cmd.id),
+            eq(commandItems.status, "active"),
+            ne(commandItems.commercialConditionMode, "none"),
+          ),
+        )
+        .limit(1);
+      if (cond || specialItem) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Desconto global não pode ser acumulado sobre condição comercial especial automática.",
+        );
+      }
+    }
 
     const totals = await recomputeAndPersistCommandTotals({
       tx,
@@ -3484,6 +3917,138 @@ export async function transitionCommandStatus(params: {
     ipAddress: params.ipAddress,
     userAgent: params.userAgent,
   });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function revalidateCommandCommercialConditions(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  expectedVersion: number;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const db = getDb();
+  const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
+  let updatedCount = 0;
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: params.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    const inspection = await inspectCommandCommercialConditionsTx({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      command: {
+        id: cmd.id,
+        commandKind: cmd.commandKind,
+        customerProfileId: cmd.customerProfileId,
+        consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+        globalDiscountCents: cmd.globalDiscountCents,
+        isLegacyImport: cmd.isLegacyImport,
+      },
+      evaluatedDateIso: todayIso,
+    });
+
+    if (inspection.blockedReason) {
+      throw new DomainError("VALIDATION_ERROR", inspection.blockedReason);
+    }
+
+    if (inspection.driftedItems.length === 0) {
+      return;
+    }
+
+    const now = new Date();
+    for (const drift of inspection.driftedItems) {
+      const ev = drift.evaluated;
+      await tx
+        .update(commandItems)
+        .set({
+          catalogUnitPriceCents: ev.catalogUnitPriceCents,
+          unitPriceCents: ev.catalogUnitPriceCents,
+          priceOverrideReason: null,
+          grossAmountCents: ev.catalogGrossCents,
+          discountCents: ev.commercialDiscountCents,
+          discountReason: ev.discountReason,
+          netAmountCents: ev.finalChargeCents,
+          ...buildCommandItemCommercialColumns(ev),
+          updatedByUserId: params.actor.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commandItems.organizationId, scope.organizationId),
+            eq(commandItems.id, drift.itemId),
+          ),
+        );
+      updatedCount += 1;
+    }
+
+    const totals = await recomputeAndPersistCommandTotals({
+      tx,
+      commandId: cmd.id,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      globalDiscountCents: cmd.globalDiscountCents,
+      globalDiscountReason: cmd.globalDiscountReason,
+      bumpVersion: true,
+    });
+
+    await appendCommandHistory({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: cmd.id,
+      eventType: "item_updated",
+      actorUserId: params.actor.userId,
+      summary: `Condições comerciais revalidadas em ${updatedCount} serviço(s). Novo total líquido: ${formatCurrencyCentsPtBr(totals.netTotalCents)}.`,
+      beforeSnapshot: { netTotalCents: cmd.netTotalCents },
+      afterSnapshot: {
+        revalidatedItemsCount: updatedCount,
+        netTotalCents: totals.netTotalCents,
+      },
+    });
+  });
+
+  if (updatedCount > 0) {
+    await recordAuditEvent({
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      actorUserId: params.actor.userId,
+      action: "command.commercial_conditions_revalidated",
+      targetType: "command",
+      targetId: params.commandId,
+      outcome: "succeeded",
+      metadata: { updatedItemsCount: updatedCount },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+  }
 
   return getCommandDetail({
     actor: params.actor,

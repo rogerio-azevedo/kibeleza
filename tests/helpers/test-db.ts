@@ -114,6 +114,8 @@ export async function truncateOperationalTables(
         "staff_members",
         "customer_communication_consents",
         "customer_profiles",
+        "person_commercial_condition_revisions",
+        "person_commercial_conditions",
         "persons",
         "audit_events",
         "platform_admins",

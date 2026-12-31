@@ -90,6 +90,8 @@ export const AUDIT_ACTIONS = [
   "command.item_updated",
   "command.item_removed",
   "command.global_discount_updated",
+  "command.commercial_conditions_revalidated",
+  "commercial_condition.updated",
   "command.status_changed",
   "command.cancelled",
   "payment_method.created",

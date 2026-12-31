@@ -50,7 +50,7 @@ export async function applyPackageCheckoutTx(tx:PackageTx,scope:PackageScope,com
   const selectionList=[];
   for(const sel of selections){
     const item=active.find(x=>x.id===sel.commandItemId);
-    gate(item?.itemType==="service"&&item.servicePerformed&&item.quantity===sel.expectedItemQuantity&&item.discountCents===0,"Item selecionado não é serviço realizado, tem desconto ou foi alterado.");
+    gate(item?.itemType==="service"&&item.servicePerformed&&item.quantity===sel.expectedItemQuantity&&item.discountCents===0&&item.commercialConditionMode==="none","Item selecionado não é serviço realizado, tem desconto/condição comercial especial ou foi alterado.");
     const [e]=await tx.select().from(s.packageBalanceEligibilities).where(and(eq(s.packageBalanceEligibilities.organizationId,scope.organizationId),eq(s.packageBalanceEligibilities.locationId,scope.locationId),eq(s.packageBalanceEligibilities.id,sel.eligibilityId)));
     gate(e&&e.customerProfileId===command.customerProfileId&&e.serviceId===item.serviceId&&!e.revokedAt,"Seleção não corresponde à cliente/serviço.");
     selectionList.push({sel,item,e});

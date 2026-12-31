@@ -98,16 +98,29 @@ function entryStatusBadgeVariant(
 }
 
 function describeRuleSnapshot(e: CommissionEntryDTO): string {
-  if (e.unconfigured || e.ruleKindSnapshot === "unconfigured") {
-    return "Não configurada";
+  const base =
+    e.unconfigured || e.ruleKindSnapshot === "unconfigured"
+      ? "Não configurada"
+      : e.ruleKindSnapshot === "none"
+        ? "Sem comissão (0% explícito)"
+        : e.ruleKindSnapshot === "percentage"
+          ? formatBpsPercentPtBr(e.rateBpsSnapshot ?? 0)
+          : `${formatCurrencyCentsPtBr(e.fixedCentsSnapshot ?? 0)} fixo/un.`;
+
+  if (
+    e.commercialConditionMode &&
+    e.commercialConditionMode !== "none"
+  ) {
+    if (e.commercialCommissionOnlySnapshot) {
+      const eff = formatBpsPercentPtBr(
+        e.commercialEffectiveCommissionBps ?? 10000,
+      );
+      return `Regra ${base} · Efetivo ${eff} (Somente comissão)`;
+    }
+    return `Regra ${base} · Desc. perm. ${formatBpsPercentPtBr(e.commercialDiscountBpsSnapshot ?? 0)}`;
   }
-  if (e.ruleKindSnapshot === "none") {
-    return "Sem comissão (0% explícito)";
-  }
-  if (e.ruleKindSnapshot === "percentage") {
-    return formatBpsPercentPtBr(e.rateBpsSnapshot ?? 0);
-  }
-  return `${formatCurrencyCentsPtBr(e.fixedCentsSnapshot ?? 0)} fixo/un.`;
+
+  return base;
 }
 
 export function CommissionsReportManager({

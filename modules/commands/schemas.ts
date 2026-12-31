@@ -9,6 +9,10 @@ import type {
   CommandOrigin,
   CommandStatus,
 } from "@/db/schema/commands";
+import type {
+  CommercialConditionMode,
+  CommercialPricingSnapshot,
+} from "@/db/schema/commercial-conditions";
 import type { PersonStatus } from "@/db/schema/people";
 import { parseMoneyReaisToCents } from "@/lib/money";
 
@@ -412,6 +416,17 @@ export type CommandItemDTO = {
   discountCents: number;
   discountReason: string | null;
   netAmountCents: number;
+  specialPricingApplied?: boolean;
+  specialPricingLabel?: string;
+  commercialSplit?: {
+    mode: CommercialConditionMode;
+    permanentDiscountBps: number;
+    originalCents: number | null;
+    executorCents: number | null;
+    effectiveBps: number | null;
+    salonShareCents: number | null;
+    pricingSnapshot?: CommercialPricingSnapshot | null;
+  };
   servicePerformed: boolean;
   notes: string | null;
   removalReason: string | null;
@@ -511,6 +526,15 @@ export type CommandDetailDTO = CommandSummaryDTO & {
   removedItems: CommandItemDTO[];
   history: CommandHistoryEventDTO[];
   groupableAppointments: GroupableAppointmentDTO[];
+  consumerCommercialCondition?: {
+    active: boolean;
+    permanentDiscountBps: number;
+    version: number;
+    label: string;
+  };
+  commercialRevalidationRequired?: boolean;
+  commercialRevalidationMessage?: string;
+  canViewCommercialSplit?: boolean;
   permissions: {
     canManage: boolean;
     canDiscount: boolean;

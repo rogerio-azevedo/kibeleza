@@ -109,6 +109,10 @@ async function plan(tx: Tx, scope: Scope, actorId: string, filters: Recalculatio
     };
     rows.push(row);
     if(packageEntries.has(e.id)){row.explanation="Sessão pré-paga: base líquida e repasse preservados; conciliação específica.";continue;}
+    if (e.commercialConditionMode !== "none") {
+      row.explanation = "Condição comercial especial (04K): snapshot preservado; exige revisão específica.";
+      continue;
+    }
     // Primeiro proteger histórico e repasses: não transformar o legado em dívida.
     if (e.isLegacyImport || command.isLegacyImport || e.status === "legacy_pending_reconciliation") {
       row.explanation = "Legado: exige conciliação separada."; continue;

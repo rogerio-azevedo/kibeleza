@@ -15,6 +15,10 @@ import {
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
 import { commandItems, commands } from "./commands";
+import {
+  personCommercialConditionRevisions,
+  type CommercialConditionMode,
+} from "./commercial-conditions";
 import type { PersonStatus } from "./people";
 import { services } from "./services";
 import { professionalProfiles } from "./team";
@@ -344,6 +348,26 @@ export const commissionEntries = pgTable(
       .$type<CommissionRecognitionPolicy>()
       .notNull(),
     unconfigured: boolean("unconfigured").notNull().default(false),
+    commercialConditionMode: text("commercial_condition_mode")
+      .$type<CommercialConditionMode>()
+      .notNull()
+      .default("none"),
+    commercialConditionRevisionId: uuid("commercial_condition_revision_id"),
+    commercialDiscountBpsSnapshot: integer("commercial_discount_bps_snapshot")
+      .notNull()
+      .default(0),
+    commercialCommissionOnlySnapshot: boolean(
+      "commercial_commission_only_snapshot",
+    )
+      .notNull()
+      .default(false),
+    commercialOriginalCommissionCents: integer(
+      "commercial_original_commission_cents",
+    ),
+    commercialEffectiveCommissionBps: integer(
+      "commercial_effective_commission_bps",
+    ),
+    commercialSalonShareCents: integer("commercial_salon_share_cents"),
     commissionCents: integer("commission_cents").notNull(),
     forecastCents: integer("forecast_cents").notNull().default(0),
     dueCents: integer("due_cents").notNull().default(0),
@@ -405,6 +429,14 @@ export const commissionEntries = pgTable(
       columns: [table.organizationId, table.payoutId],
       foreignColumns: [commissionPayouts.organizationId, commissionPayouts.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "commission_entries_org_comm_rev_fk",
+      columns: [table.organizationId, table.commercialConditionRevisionId],
+      foreignColumns: [
+        personCommercialConditionRevisions.organizationId,
+        personCommercialConditionRevisions.id,
+      ],
+    }).onDelete("restrict"),
     index("commission_entries_org_loc_date_idx").on(
       table.organizationId,
       table.locationId,
@@ -438,6 +470,14 @@ export const commissionEntries = pgTable(
     check(
       "commission_entries_reason_chk",
       sql`${table.entryKind} = 'original' OR (${table.reason} IS NOT NULL AND length(btrim(${table.reason})) >= 3)`,
+    ),
+    check(
+      "commission_entries_commercial_mode_chk",
+      sql`${table.commercialConditionMode} IN ('none', 'permanent_discount', 'commission_only', 'commission_only_with_discount')`,
+    ),
+    check(
+      "commission_entries_commercial_bps_chk",
+      sql`${table.commercialDiscountBpsSnapshot} >= 0 AND ${table.commercialDiscountBpsSnapshot} <= 10000 AND (${table.commercialEffectiveCommissionBps} IS NULL OR (${table.commercialEffectiveCommissionBps} >= 0 AND ${table.commercialEffectiveCommissionBps} <= 10000))`,
     ),
   ],
 );

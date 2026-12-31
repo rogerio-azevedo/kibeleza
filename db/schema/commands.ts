@@ -16,6 +16,12 @@ import {
 } from "drizzle-orm/pg-core";
 import { appointments } from "./appointments";
 import { user } from "./auth";
+import {
+  personCommercialConditionRevisions,
+  personCommercialConditions,
+  type CommercialConditionMode,
+  type CommercialPricingSnapshot,
+} from "./commercial-conditions";
 import { customerProfiles, type PersonStatus } from "./people";
 import { services } from "./services";
 import { professionalProfiles } from "./team";
@@ -462,6 +468,36 @@ export const commandItems = pgTable(
     discountCents: integer("discount_cents").notNull().default(0),
     discountReason: text("discount_reason"),
     netAmountCents: integer("net_amount_cents").notNull(),
+    commercialConditionMode: text("commercial_condition_mode")
+      .$type<CommercialConditionMode>()
+      .notNull()
+      .default("none"),
+    commercialConditionId: uuid("commercial_condition_id"),
+    commercialConditionRevisionId: uuid("commercial_condition_revision_id"),
+    commercialConditionVersion: integer("commercial_condition_version"),
+    commercialDiscountBpsSnapshot: integer("commercial_discount_bps_snapshot")
+      .notNull()
+      .default(0),
+    commercialCommissionOnlySnapshot: boolean(
+      "commercial_commission_only_snapshot",
+    )
+      .notNull()
+      .default(false),
+    commercialRuleIdSnapshot: uuid("commercial_rule_id_snapshot"),
+    commercialRuleVersionSnapshot: integer("commercial_rule_version_snapshot"),
+    commercialOriginalCommissionCents: integer(
+      "commercial_original_commission_cents",
+    ),
+    commercialExecutorCommissionCents: integer(
+      "commercial_executor_commission_cents",
+    ),
+    commercialEffectiveCommissionBps: integer(
+      "commercial_effective_commission_bps",
+    ),
+    commercialSalonShareCents: integer("commercial_salon_share_cents"),
+    commercialPricingSnapshot: jsonb("commercial_pricing_snapshot").$type<
+      CommercialPricingSnapshot | null
+    >(),
     servicePerformed: boolean("service_performed").notNull().default(true),
     notes: text("notes"),
     createdByUserId: text("created_by_user_id").references(() => user.id, {
@@ -520,6 +556,22 @@ export const commandItems = pgTable(
         professionalProfiles.id,
       ],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_comm_cond_fk",
+      columns: [table.organizationId, table.commercialConditionId],
+      foreignColumns: [
+        personCommercialConditions.organizationId,
+        personCommercialConditions.id,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_comm_cond_rev_fk",
+      columns: [table.organizationId, table.commercialConditionRevisionId],
+      foreignColumns: [
+        personCommercialConditionRevisions.organizationId,
+        personCommercialConditionRevisions.id,
+      ],
+    }).onDelete("restrict"),
     index("command_items_cmd_status_idx").on(table.commandId, table.status),
     index("command_items_org_prof_status_idx").on(
       table.organizationId,
@@ -561,6 +613,18 @@ export const commandItems = pgTable(
     check(
       "command_items_discount_reason_chk",
       sql`${table.discountCents} = 0 OR (${table.discountReason} IS NOT NULL AND length(btrim(${table.discountReason})) >= 3)`,
+    ),
+    check(
+      "command_items_commercial_mode_chk",
+      sql`${table.commercialConditionMode} IN ('none', 'permanent_discount', 'commission_only', 'commission_only_with_discount')`,
+    ),
+    check(
+      "command_items_commercial_bps_chk",
+      sql`${table.commercialDiscountBpsSnapshot} >= 0 AND ${table.commercialDiscountBpsSnapshot} <= 10000 AND (${table.commercialEffectiveCommissionBps} IS NULL OR (${table.commercialEffectiveCommissionBps} >= 0 AND ${table.commercialEffectiveCommissionBps} <= 10000))`,
+    ),
+    check(
+      "command_items_commercial_amounts_chk",
+      sql`(${table.commercialOriginalCommissionCents} IS NULL OR ${table.commercialOriginalCommissionCents} >= 0) AND (${table.commercialExecutorCommissionCents} IS NULL OR ${table.commercialExecutorCommissionCents} >= 0) AND (${table.commercialSalonShareCents} IS NULL OR ${table.commercialSalonShareCents} >= 0)`,
     ),
   ],
 );

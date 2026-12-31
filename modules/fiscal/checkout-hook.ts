@@ -107,6 +107,10 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
   const coveredSet=new Set(covered.map(x=>x.id));
   const activeItems=allActiveItems.filter(i=>!coveredSet.has(i.id));
   if (activeItems.length === 0) return { enqueuedDocumentIds: [] };
+  // Plano 04K: itens com "Somente comissão" (parcela do salão = 0) exigem homologação fiscal específica antes de emissão automática.
+  if (activeItems.some((i) => i.commercialCommissionOnlySnapshot)) {
+    return { enqueuedDocumentIds: [] };
+  }
 
   const confirmedPayments = await tx
     .select()

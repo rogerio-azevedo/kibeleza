@@ -22,7 +22,11 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type {PackageCommandContext,PackageSelection} from "@/modules/package-balances/operational-contract";
-import { useId, useMemo, useState, useTransition } from "react";
+import { useEffect, useId, useMemo, useState, useTransition } from "react";
+import {
+  previewCommandCommercialItemAction,
+  revalidateCommandCommercialConditionsAction,
+} from "@/app/actions/commercial-conditions";
 import {
   addCommandItemAction,
   linkAppointmentsToCommandAction,
@@ -57,7 +61,8 @@ import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import type { CommandStatus } from "@/db/schema/commands";
 import { cn } from "@/lib/cn";
 import { formatDateTimePtBr } from "@/lib/format";
-import { formatCurrencyCentsPtBr } from "@/lib/money";
+import { formatCurrencyCentsPtBr, formatBpsPercentPtBr } from "@/lib/money";
+import type { CommercialItemPreviewDTO } from "@/modules/commercial-conditions/schemas";
 import { formatMinutesToHHMM } from "@/lib/time-slots";
 import {
   COMMAND_FINANCIAL_STATUS_LABELS,
@@ -284,10 +289,94 @@ export function CommandDetailManager({
   const cancelReasonId = useId();
   const refundReasonId = useId();
 
+  const hasActiveCommercialCondition = Boolean(
+    command.consumerCommercialCondition?.active,
+  );
+  const addPreviewKey =
+    addMode === "service" &&
+    hasActiveCommercialCondition &&
+    selectedServiceId &&
+    selectedProfId
+      ? `${command.id}:${selectedServiceId}:${selectedProfId}:${Math.max(1, Number(addQty) || 1)}`
+      : null;
+  const [addPreviewState, setAddPreviewState] = useState<{
+    key: string;
+    data: CommercialItemPreviewDTO | null;
+  } | null>(null);
+  const addPreview =
+    addPreviewKey && addPreviewState?.key === addPreviewKey
+      ? addPreviewState.data
+      : null;
+  const addPreviewLoading =
+    Boolean(addPreviewKey) && addPreviewState?.key !== addPreviewKey;
+
+  useEffect(() => {
+    if (!addPreviewKey || !selectedServiceId || !selectedProfId) {
+      return;
+    }
+    let cancelled = false;
+    previewCommandCommercialItemAction({
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+      serviceId: selectedServiceId,
+      professionalProfileId: selectedProfId,
+      quantity: Math.max(1, Number(addQty) || 1),
+    }).then((res) => {
+      if (cancelled) return;
+      setAddPreviewState({
+        key: addPreviewKey,
+        data: res.ok && res.data ? res.data : null,
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    addPreviewKey,
+    selectedServiceId,
+    selectedProfId,
+    addQty,
+    organizationSlug,
+    locationSlug,
+    command.id,
+  ]);
+
+  function handleRevalidateCommercialConditions() {
+    if (pending) return;
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await revalidateCommandCommercialConditionsAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedVersion: command.version,
+      });
+      if (!res.ok || !res.data) {
+        setFeedback({
+          type: "error",
+          message:
+            res.error ??
+            "Não foi possível revalidar as condições comerciais da comanda.",
+        });
+        return;
+      }
+      setCommand(res.data);
+      setFeedback({
+        type: "success",
+        message: "Condições comerciais revalidadas com as regras vigentes.",
+      });
+      router.refresh();
+    });
+  }
+
   const isMutable =
     command.status === "open" || command.status === "ready_for_payment";
   const canEdit = isMutable && command.permissions.canManage;
-  const canDiscount = isMutable && command.permissions.canDiscount;
+  const canDiscount =
+    isMutable &&
+    command.permissions.canDiscount &&
+    !hasActiveCommercialCondition;
   const canCancel = isMutable && command.permissions.canCancel;
 
   const activeServices = useMemo(
@@ -395,7 +484,8 @@ export function CommandDetailManager({
       const catalogDefaultStr = centsToInputReais(
         link?.effectivePriceCents ?? null,
       );
-      const isCustomPrice = addUnitPrice.trim() !== catalogDefaultStr;
+      const isCustomPrice =
+        !hasActiveCommercialCondition && addUnitPrice.trim() !== catalogDefaultStr;
       input = {
         expectedVersion: command.version,
         itemType: "service",
@@ -403,9 +493,15 @@ export function CommandDetailManager({
         professionalProfileId: selectedProfId,
         quantity: Number(addQty) || 1,
         ...(isCustomPrice ? { unitPriceCents: addUnitPrice.trim() } : {}),
-        priceOverrideReason: addPriceReason.trim() || null,
-        discountCents: addDiscount.trim() || 0,
-        discountReason: addDiscountReason.trim() || null,
+        priceOverrideReason: hasActiveCommercialCondition
+          ? null
+          : addPriceReason.trim() || null,
+        discountCents: hasActiveCommercialCondition
+          ? 0
+          : addDiscount.trim() || 0,
+        discountReason: hasActiveCommercialCondition
+          ? null
+          : addDiscountReason.trim() || null,
         servicePerformed: addPerformed,
         notes: addNotes.trim() || null,
       };
@@ -477,14 +573,21 @@ export function CommandDetailManager({
     if (!editingItem) return;
     setEditError(null);
     startTransition(async () => {
+      const isCommercialManagedService =
+        editingItem.itemType === "service" &&
+        (hasActiveCommercialCondition || Boolean(editingItem.specialPricingApplied));
       const input: Record<string, unknown> = {
         expectedVersion: command.version,
         quantity: editingItem.itemType === "tip" ? 1 : Number(editQty) || 1,
-        unitPriceCents: editUnitPrice.trim(),
-        priceOverrideReason: editPriceReason.trim() || null,
+        ...(isCommercialManagedService
+          ? {}
+          : {
+              unitPriceCents: editUnitPrice.trim(),
+              priceOverrideReason: editPriceReason.trim() || null,
+            }),
         professionalProfileId: editProfId || null,
         professionalChangeReason: editProfReason.trim() || null,
-        ...(editingItem.itemType !== "tip"
+        ...(editingItem.itemType !== "tip" && !isCommercialManagedService
           ? {
               discountCents: editDiscount.trim() || "0",
               discountReason: editDiscountReason.trim() || null,
@@ -1055,6 +1158,12 @@ export function CommandDetailManager({
               <Badge variant="outline">
                 {COMMAND_ORIGIN_LABELS[command.originType]}
               </Badge>
+              {command.consumerCommercialCondition ? (
+                <Badge variant="accent">
+                  <Percent className="h-3 w-3" aria-hidden="true" />
+                  {command.consumerCommercialCondition.label}
+                </Badge>
+              ) : null}
             </div>
             <p className="text-sm text-foreground font-medium flex flex-wrap items-center gap-2">
               <span>{command.customerName}</span>
@@ -1063,13 +1172,15 @@ export function CommandDetailManager({
                   · {command.customerPhoneDisplay}
                 </span>
               ) : null}
-              <Link
-                href={`${unitBase}/clientes/${command.customerProfileId}`}
-                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
-              >
-                Ficha do cliente
-                <ExternalLink className="h-3 w-3" aria-hidden="true" />
-              </Link>
+              {command.customerProfileId ? (
+                <Link
+                  href={`${unitBase}/clientes/${command.customerProfileId}`}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+                >
+                  Ficha do cliente
+                  <ExternalLink className="h-3 w-3" aria-hidden="true" />
+                </Link>
+              ) : null}
             </p>
             <p className="text-xs text-muted-foreground">
               Aberta em{" "}
@@ -1092,6 +1203,31 @@ export function CommandDetailManager({
       ) : null}
 
       {command.fiscalCutoverHold ? <Alert variant="info">Comanda de virada {command.legacyCommandCode ? `vinculada ao código AppBeleza #${command.legacyCommandCode}` : "vinculada à agenda espelhada"}. Apenas espelhe o recebimento real, sem cobrar novamente. Emissão fiscal suspensa.</Alert> : null}
+
+      {command.commercialRevalidationRequired ? (
+        <Alert
+          variant="warning"
+          title="Revalidação comercial obrigatória"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span>
+              {command.commercialRevalidationMessage ??
+                "As condições comerciais ou regras de comissão mudaram. Revalide os valores antes de fechar."}
+            </span>
+            {canEdit ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="primary"
+                disabled={pending}
+                onClick={handleRevalidateCommercialConditions}
+              >
+                {pending ? "Revalidando..." : "Revalidar valores"}
+              </Button>
+            ) : null}
+          </div>
+        </Alert>
+      ) : null}
 
       {command.status === "cancelled" && command.cancellationReason ? (
         <Alert variant="destructive" title="Comanda cancelada">
@@ -1163,7 +1299,16 @@ export function CommandDetailManager({
                 type="button"
                 variant="secondary"
                 size="sm"
-                disabled={pending || activeProducts.length === 0}
+                disabled={
+                  pending ||
+                  activeProducts.length === 0 ||
+                  hasActiveCommercialCondition
+                }
+                title={
+                  hasActiveCommercialCondition
+                    ? "Produtos não possuem regra automática para condição comercial especial."
+                    : undefined
+                }
                 onClick={() => openAddSheet("product")}
               >
                 <Package className="h-4 w-4" aria-hidden="true" />+ Produto
@@ -1298,10 +1443,29 @@ export function CommandDetailManager({
                         ) : null}
                         {item.discountCents > 0 ? (
                           <p className="text-[11px] text-success">
-                            Desconto:{" "}
-                            {formatCurrencyCentsPtBr(item.discountCents)}
+                            {item.specialPricingApplied
+                              ? `Cálculo automático: tabela ${formatCurrencyCentsPtBr(item.grossAmountCents)} → cobrar ${formatCurrencyCentsPtBr(item.netAmountCents)}`
+                              : `Desconto: ${formatCurrencyCentsPtBr(item.discountCents)}`}
                             {item.discountReason
                               ? ` (${item.discountReason})`
+                              : ""}
+                          </p>
+                        ) : null}
+                        {command.canViewCommercialSplit &&
+                        item.commercialSplit &&
+                        item.commercialSplit.executorCents !== null ? (
+                          <p className="text-[11px] text-muted-foreground tabular-nums">
+                            Repasse executor:{" "}
+                            <strong className="text-foreground">
+                              {formatCurrencyCentsPtBr(
+                                item.commercialSplit.executorCents,
+                              )}
+                            </strong>
+                            {item.commercialSplit.effectiveBps !== null
+                              ? ` (${formatBpsPercentPtBr(item.commercialSplit.effectiveBps)} do cobrado)`
+                              : ""}
+                            {item.commercialSplit.salonShareCents !== null
+                              ? ` · Salão (antes taxas/tributos): ${formatCurrencyCentsPtBr(item.commercialSplit.salonShareCents)}`
                               : ""}
                           </p>
                         ) : null}
@@ -1412,7 +1576,7 @@ export function CommandDetailManager({
             canClose={command.permissions.canClose}
             parentPending={pending}
             packageCoveredAmount={coveredAmount}
-            checkoutBlocked={packageBlocked}
+            checkoutBlocked={packageBlocked || Boolean(command.commercialRevalidationRequired)}
             isLegacyCutover={!!command.fiscalCutoverHold}
             unperformedCount={command.unperformedServicesCount}
             onCheckout={handleCloseCommandCheckout}
@@ -1659,6 +1823,56 @@ export function CommandDetailManager({
             </>
           ) : null}
 
+          {addMode === "service" && hasActiveCommercialCondition ? (
+            <div className="rounded-[10px] border border-border bg-muted/40 px-3 py-2.5 text-xs space-y-1">
+              <p className="font-medium text-foreground">
+                Cálculo automático · {command.consumerCommercialCondition?.label}
+              </p>
+              {addPreviewLoading ? (
+                <p className="text-muted-foreground">Calculando condição comercial...</p>
+              ) : addPreview?.blocked ? (
+                <Alert variant="destructive">{addPreview.blockReason}</Alert>
+              ) : addPreview && addPreview.finalChargeCents !== null ? (
+                <div className="space-y-0.5 tabular-nums text-muted-foreground">
+                  <p>
+                    Tabela:{" "}
+                    <strong className="text-foreground">
+                      {formatCurrencyCentsPtBr(addPreview.catalogGrossCents ?? 0)}
+                    </strong>{" "}
+                    → Valor final automático:{" "}
+                    <strong className="text-foreground">
+                      {formatCurrencyCentsPtBr(addPreview.finalChargeCents)}
+                    </strong>
+                  </p>
+                  {addPreview.commissionBreakdown ? (
+                    <p>
+                      {addPreview.commissionBreakdown.ruleSummary} · Executor:{" "}
+                      <strong className="text-foreground">
+                        {formatCurrencyCentsPtBr(
+                          addPreview.commissionBreakdown.executorCommissionCents,
+                        )}
+                      </strong>
+                      {addPreview.commissionBreakdown.effectiveCommissionBps !==
+                      null
+                        ? ` (${formatBpsPercentPtBr(addPreview.commissionBreakdown.effectiveCommissionBps)} efetivo)`
+                        : ""}{" "}
+                      · Salão:{" "}
+                      <strong className="text-foreground">
+                        {formatCurrencyCentsPtBr(
+                          addPreview.commissionBreakdown.salonShareCents,
+                        )}
+                      </strong>
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <p className="text-muted-foreground">
+                  Selecione serviço e profissional para visualizar o valor automático.
+                </p>
+              )}
+            </div>
+          ) : null}
+
           <div className="grid gap-3 sm:grid-cols-2">
             {addMode !== "tip" ? (
               <Field label="Quantidade" htmlFor={addQtyId} required>
@@ -1673,26 +1887,28 @@ export function CommandDetailManager({
               </Field>
             ) : null}
 
-            <Field
-              label={
-                addMode === "tip"
-                  ? "Valor da gorjeta (R$)"
-                  : "Preço unitário (R$)"
-              }
-              htmlFor={addPriceId}
-              required
-            >
-              <Input
-                id={addPriceId}
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="0,00"
-                value={addUnitPrice}
-                disabled={addMode !== "tip" && !canDiscount}
-                onChange={(e) => setAddUnitPrice(e.target.value)}
-              />
-            </Field>
+            {!(addMode === "service" && hasActiveCommercialCondition) ? (
+              <Field
+                label={
+                  addMode === "tip"
+                    ? "Valor da gorjeta (R$)"
+                    : "Preço unitário (R$)"
+                }
+                htmlFor={addPriceId}
+                required
+              >
+                <Input
+                  id={addPriceId}
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="0,00"
+                  value={addUnitPrice}
+                  disabled={addMode !== "tip" && !canDiscount}
+                  onChange={(e) => setAddUnitPrice(e.target.value)}
+                />
+              </Field>
+            ) : null}
           </div>
 
           {addMode !== "tip" && canDiscount ? (
@@ -1767,7 +1983,15 @@ export function CommandDetailManager({
             variant="primary"
             size="md"
             className="w-full"
-            disabled={pending || (addMode === "service" && (!selectedServiceId || !selectedProfId)) || (addMode === "product" && !selectedProductId) || (addMode === "tip" && !selectedProfId)}
+            disabled={
+              pending ||
+              (addMode === "service" &&
+                (!selectedServiceId ||
+                  !selectedProfId ||
+                  Boolean(addPreview?.blocked))) ||
+              (addMode === "product" && !selectedProductId) ||
+              (addMode === "tip" && !selectedProfId)
+            }
             onClick={handleSubmitAddItem}
           >
             {pending ? "Incluindo..." : "Incluir na comanda"}

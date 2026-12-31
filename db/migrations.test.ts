@@ -91,6 +91,8 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "payment_method_rules",
         "payment_methods",
         "permissions",
+        "person_commercial_condition_revisions",
+        "person_commercial_conditions",
         "person_registration_pendings",
         "persons",
         "platform_admins",
@@ -422,9 +424,42 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
       const down0020 = await readFile(path.resolve(process.cwd(),"drizzle/rollback/0020_saldos_pacotes_legado_down.sql"),"utf8");
       await expect(pool.query(down0020)).rejects.toThrow(/Rollback 0020 bloqueado/);
 
+      // 0025 (04K): condições comerciais multi-tenant + versão + motivo + proteção de rollback
+      await expect(
+        pool.query(
+          `INSERT INTO person_commercial_conditions (organization_id, person_id, permanent_discount_bps, commission_only) VALUES ($1, $2, 2000, false);`,
+          [orgB.rows[0]!.id, personA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/person_comm_cond_org_person_fk/);
+      await expect(
+        pool.query(
+          `INSERT INTO person_commercial_conditions (organization_id, person_id, permanent_discount_bps, commission_only) VALUES ($1, $2, 12000, false);`,
+          [orgA.rows[0]!.id, personA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/person_comm_cond_discount_bps_chk/);
+      const condA = await pool.query<{ id: string }>(
+        `INSERT INTO person_commercial_conditions (organization_id, person_id, permanent_discount_bps, commission_only) VALUES ($1, $2, 2000, true) RETURNING id;`,
+        [orgA.rows[0]!.id, personA.rows[0]!.id],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO person_commercial_condition_revisions (organization_id, condition_id, person_id, version, permanent_discount_bps, commission_only, reason) VALUES ($1, $2, $3, 1, 2000, true, 'ok');`,
+          [orgA.rows[0]!.id, condA.rows[0]!.id, personA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/person_comm_cond_rev_reason_chk/);
+      await pool.query(
+        `INSERT INTO person_commercial_condition_revisions (organization_id, condition_id, person_id, version, permanent_discount_bps, commission_only, reason) VALUES ($1, $2, $3, 1, 2000, true, 'Condição sintética de teste');`,
+        [orgA.rows[0]!.id, condA.rows[0]!.id, personA.rows[0]!.id],
+      );
+      const down0025 = await readFile(
+        path.resolve(process.cwd(), "drizzle/rollback/0025_commercial_conditions_04k_down.sql"),
+        "utf8",
+      );
+      await expect(pool.query(down0025)).rejects.toThrow(/Rollback 0025 bloqueado/);
+
       // Remove dados de teste para validar rollback limpo
       await pool.query(
-        "DELETE FROM legacy_package_balances; DELETE FROM legacy_package_catalog; DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        "DELETE FROM person_commercial_condition_revisions; DELETE FROM person_commercial_conditions; DELETE FROM legacy_package_balances; DELETE FROM legacy_package_catalog; DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
       // 5) Executa rollback SQL revisado na ordem reversa (0024 -> ... -> 0000)
@@ -571,6 +606,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
 
       const down0021=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0021_package_session_redemption_down.sql"),"utf8");
       const down0022=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0022_package_paid_allocation_down.sql"),"utf8");
+      await pool.query(down0025);
       await pool.query(await readFile(path.resolve(process.cwd(),"drizzle/rollback/0024_professional_portal_permissions_down.sql"),"utf8"));
       const priorRole = await pool.query<{permission_code:string}>("SELECT permission_code FROM role_permissions WHERE role_code='profissional' ORDER BY permission_code");
       expect(priorRole.rows.map(row=>row.permission_code)).toEqual(["operations:view","profile:view_own","schedule:view_own"]);

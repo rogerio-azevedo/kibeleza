@@ -3,7 +3,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { PersonCommercialConditionCard } from "@/components/commercial-conditions/person-commercial-condition-card";
 import { ProfessionalCommissionsSection } from "@/components/commissions/professional-commissions-section";
+import { getPersonCommercialCondition } from "@/modules/commercial-conditions/service";
 import { TeamDetailManager } from "@/components/team/team-detail-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { buttonVariants } from "@/components/ui/button";
@@ -109,28 +111,40 @@ async function TeamDetailContent({
     (scope.permissions.includes("commissions:rules_manage") ||
       scope.permissions.includes("commissions:view_all"));
 
-  const [commissionSettings, commissionRules, servicesCatalog] =
-    canViewCommissions
-      ? await Promise.all([
-          getOrganizationCommissionSettings({
+  const [commissionSettings, commissionRules, servicesCatalog, commercialCondition] =
+    await Promise.all([
+      canViewCommissions
+        ? getOrganizationCommissionSettings({
             actor,
             organizationSlug,
             locationSlug,
-          }),
-          listCommissionRules({
-            actor,
-            organizationSlug,
-            locationSlug,
-            includeInactive: true,
-          }),
-          listLocationServicesCatalog({
+          })
+        : Promise.resolve(null),
+      canViewCommissions
+        ? listCommissionRules({
             actor,
             organizationSlug,
             locationSlug,
             includeInactive: true,
-          }),
-        ])
-      : [null, [], null];
+          })
+        : Promise.resolve([]),
+      canViewCommissions
+        ? listLocationServicesCatalog({
+            actor,
+            organizationSlug,
+            locationSlug,
+            includeInactive: true,
+          })
+        : Promise.resolve(null),
+      member.professional
+        ? getPersonCommercialCondition({
+            actor,
+            organizationSlug,
+            locationSlug,
+            personId: member.personId,
+          })
+        : Promise.resolve(null),
+    ]);
 
   return (
     <div className="space-y-6">
@@ -141,6 +155,14 @@ async function TeamDetailContent({
         canInviteAccess={scope.permissions.includes("invitations:manage")}
         member={member}
       />
+      {member.professional && commercialCondition ? (
+        <PersonCommercialConditionCard
+          organizationSlug={scope.organizationSlug}
+          locationSlug={scope.locationSlug}
+          subjectKind="professional"
+          initialCondition={commercialCondition}
+        />
+      ) : null}
       {canViewCommissions &&
       member.professional &&
       commissionSettings &&

@@ -29,6 +29,8 @@ Referência mandatória para todas as etapas: [Stack e diretrizes técnicas](../
 | 4E | [Segmentação de comissão](04e-segmentacao-comissoes.md) | 4D | exceções por profissional e serviço, homologação do ciclo completo |
 | 4F | [Produtos, estoque e integração com a comanda](04f-produtos-estoque.md) | 4A–4E (integração após checkpoint financeiro) | cadastro, entradas/saídas, venda/consumo, baixa e reconciliação |
 | 4G | [Emissores e faturamento fiscal](04g-emissores-faturamento-fiscal.md) | 4A–4F | certificado A1, NFS-e, NFC-e/NF-e conforme operação, fila fiscal e retorno em tempo real |
+| 4K | [Motor de condições comerciais especiais](04k-condicoes-comerciais-especiais.md) | 2A/2B, 4A–4E | desconto permanente (%) e somente comissão por pessoa com snapshots imutáveis e revalidação |
+| 4J | [Consumo profissional e acerto quinzenal](04j-consumo-profissional-acerto-quinzenal.md) | 4K, 3B, 4A–4E | toggle Cliente/Profissional na agenda/comanda, quitação normal ou abatimento, adiantamentos parcelados e acerto quinzenal |
 | 5 | [Preservação integral e migração assistida (antigo Plano 04)](04-migracao-legado.md) | preparação antecipada; importação real após homologação | exportações, preview, reconciliação e auditoria |
 | 5A | [Migração dos dados base](05a-migracao-dados-base.md) | preparação paralela aos planos 4F/4G | clientes, profissionais e serviços; staging seguro e ensaio sintético |
 | 5B (a detalhar) | Histórico integral | 5A + exportações detalhadas | agendamentos, comandas, itens, pagamentos, estoque, comissões, fiscal e delta final |

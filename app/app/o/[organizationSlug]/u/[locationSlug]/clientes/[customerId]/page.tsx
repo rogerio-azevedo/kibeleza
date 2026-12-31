@@ -4,6 +4,8 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
 import { CustomerPackageBalances } from "@/components/packages/customer-package-balances";
+import { PersonCommercialConditionCard } from "@/components/commercial-conditions/person-commercial-condition-card";
+import { getPersonCommercialCondition } from "@/modules/commercial-conditions/service";
 import { listCustomerPackageBalances } from "@/modules/package-balances/service";
 import { CustomerDetailManager } from "@/components/customers/customer-detail-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
@@ -101,7 +103,7 @@ async function CustomerDetailPageContent({
     );
   }
 
-  const [appointmentHistory, commandHistory, packageBalances] = await Promise.all([
+  const [appointmentHistory, commandHistory, packageBalances, commercialCondition] = await Promise.all([
     listCustomerAppointments({
       actor,
       organizationSlug,
@@ -115,10 +117,16 @@ async function CustomerDetailPageContent({
       customerProfileId: customer.id,
     }),
     listCustomerPackageBalances({actor,organizationSlug,locationSlug,customerProfileId:customer.id}),
+    getPersonCommercialCondition({
+      actor,
+      organizationSlug,
+      locationSlug,
+      personId: customer.personId,
+    }),
   ]);
 
   return (
-    <>
+    <div className="space-y-6">
     <CustomerDetailManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
@@ -127,8 +135,14 @@ async function CustomerDetailPageContent({
       appointmentHistory={appointmentHistory}
       commandHistory={commandHistory}
     />
+    <PersonCommercialConditionCard
+      organizationSlug={scope.organizationSlug}
+      locationSlug={scope.locationSlug}
+      subjectKind="customer"
+      initialCondition={commercialCondition}
+    />
     <CustomerPackageBalances balances={packageBalances}/>
-    </>
+    </div>
   );
 }
 

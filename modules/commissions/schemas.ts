@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { CommercialConditionMode } from "@/db/schema/commercial-conditions";
 import {
   COMMISSION_CALCULATION_BASES,
   COMMISSION_ENTRY_KINDS,
@@ -282,6 +283,12 @@ export type CommissionEntryDTO = {
   ruleEffectiveUntilSnapshot: string | null;
   recognitionPolicySnapshot: CommissionRecognitionPolicy;
   unconfigured: boolean;
+  commercialConditionMode?: CommercialConditionMode;
+  commercialDiscountBpsSnapshot?: number;
+  commercialCommissionOnlySnapshot?: boolean;
+  commercialOriginalCommissionCents?: number | null;
+  commercialEffectiveCommissionBps?: number | null;
+  commercialSalonShareCents?: number | null;
   commissionCents: number;
   forecastCents: number;
   dueCents: number;

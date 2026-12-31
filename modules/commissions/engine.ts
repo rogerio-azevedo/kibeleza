@@ -1,4 +1,8 @@
 import type {
+  CommercialConditionMode,
+  CommercialPricingSnapshot,
+} from "@/db/schema/commercial-conditions";
+import type {
   CommissionCalculationBase,
   CommissionRecognitionPolicy,
   CommissionRuleKind,
@@ -35,6 +39,15 @@ export type CommandItemForCommission = {
   grossAmountCents: number;
   discountCents: number;
   netAmountCents: number;
+  commercialConditionMode?: CommercialConditionMode;
+  commercialConditionRevisionId?: string | null;
+  commercialDiscountBpsSnapshot?: number;
+  commercialCommissionOnlySnapshot?: boolean;
+  commercialOriginalCommissionCents?: number | null;
+  commercialExecutorCommissionCents?: number | null;
+  commercialEffectiveCommissionBps?: number | null;
+  commercialSalonShareCents?: number | null;
+  commercialPricingSnapshot?: CommercialPricingSnapshot | null;
 };
 
 export type ComputedCommissionItem = {
@@ -58,6 +71,13 @@ export type ComputedCommissionItem = {
   ruleEffectiveFromSnapshot: string | null;
   ruleEffectiveUntilSnapshot: string | null;
   unconfigured: boolean;
+  commercialConditionMode: CommercialConditionMode;
+  commercialConditionRevisionId: string | null;
+  commercialDiscountBpsSnapshot: number;
+  commercialCommissionOnlySnapshot: boolean;
+  commercialOriginalCommissionCents: number | null;
+  commercialEffectiveCommissionBps: number | null;
+  commercialSalonShareCents: number | null;
   commissionCents: number;
   forecastCents: number;
   dueCents: number;
@@ -335,41 +355,62 @@ export function computeCommandCommissionPlan(params: {
     const calculationBasePolicy: CommissionCalculationBase =
       matchedRule?.calculationBaseOverride ?? params.defaultCalculationBase;
 
-    const calculationBaseCents =
-      calculationBasePolicy === "gross_service"
-        ? item.grossAmountCents
-        : calculationBasePolicy === "net_after_fees"
-          ? Math.max(
-              0,
-              item.grossAmountCents -
-                item.discountCents -
-                globalDiscountShareCents -
-                paymentFeeShareCents,
-            )
-          : Math.max(
-              0,
-              item.grossAmountCents -
-                item.discountCents -
-                globalDiscountShareCents,
-            );
+    const commercialMode: CommercialConditionMode =
+      item.commercialConditionMode ?? "none";
 
+    let calculationBaseCents: number;
     let commissionCents = 0;
-    if (matchedRule) {
-      if (matchedRule.ruleKind === "none") {
-        commissionCents = 0;
-      } else if (
-        matchedRule.ruleKind === "percentage" &&
-        matchedRule.rateBps !== null
-      ) {
-        commissionCents = calculateBpsCents(
-          calculationBaseCents,
-          matchedRule.rateBps,
-        );
-      } else if (
-        matchedRule.ruleKind === "fixed" &&
-        matchedRule.fixedCents !== null
-      ) {
-        commissionCents = matchedRule.fixedCents * item.quantity;
+
+    if (
+      commercialMode !== "none" &&
+      item.commercialExecutorCommissionCents !== null &&
+      item.commercialExecutorCommissionCents !== undefined
+    ) {
+      // Plano 04K: usa exatamente a apuração congelada pelo motor comercial por item.
+      // Jamais aplica o percentual normal uma segunda vez sobre a cobrança especial,
+      // preservando `rateBpsSnapshot` como a regra original (ex.: 50%) separada de
+      // `commercialEffectiveCommissionBps` (ex.: 100% em Somente comissão).
+      calculationBaseCents = Math.max(
+        0,
+        item.grossAmountCents - item.discountCents - globalDiscountShareCents,
+      );
+      commissionCents = item.commercialExecutorCommissionCents;
+    } else {
+      calculationBaseCents =
+        calculationBasePolicy === "gross_service"
+          ? item.grossAmountCents
+          : calculationBasePolicy === "net_after_fees"
+            ? Math.max(
+                0,
+                item.grossAmountCents -
+                  item.discountCents -
+                  globalDiscountShareCents -
+                  paymentFeeShareCents,
+              )
+            : Math.max(
+                0,
+                item.grossAmountCents -
+                  item.discountCents -
+                  globalDiscountShareCents,
+              );
+
+      if (matchedRule) {
+        if (matchedRule.ruleKind === "none") {
+          commissionCents = 0;
+        } else if (
+          matchedRule.ruleKind === "percentage" &&
+          matchedRule.rateBps !== null
+        ) {
+          commissionCents = calculateBpsCents(
+            calculationBaseCents,
+            matchedRule.rateBps,
+          );
+        } else if (
+          matchedRule.ruleKind === "fixed" &&
+          matchedRule.fixedCents !== null
+        ) {
+          commissionCents = matchedRule.fixedCents * item.quantity;
+        }
       }
     }
 
@@ -402,6 +443,16 @@ export function computeCommandCommissionPlan(params: {
       ruleEffectiveFromSnapshot: matchedRule?.effectiveFrom ?? null,
       ruleEffectiveUntilSnapshot: matchedRule?.effectiveUntil ?? null,
       unconfigured: matchedRule === null,
+      commercialConditionMode: commercialMode,
+      commercialConditionRevisionId: item.commercialConditionRevisionId ?? null,
+      commercialDiscountBpsSnapshot: item.commercialDiscountBpsSnapshot ?? 0,
+      commercialCommissionOnlySnapshot:
+        item.commercialCommissionOnlySnapshot ?? false,
+      commercialOriginalCommissionCents:
+        item.commercialOriginalCommissionCents ?? null,
+      commercialEffectiveCommissionBps:
+        item.commercialEffectiveCommissionBps ?? null,
+      commercialSalonShareCents: item.commercialSalonShareCents ?? null,
       commissionCents,
       forecastCents: recognition.forecastCents,
       dueCents: recognition.dueCents,

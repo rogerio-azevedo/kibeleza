@@ -44,6 +44,7 @@ import {
   handleCommandRefundedCommissionsTx,
   handleReceivableSettledCommissionsTx,
 } from "@/modules/commissions/lifecycle";
+import { inspectCommandCommercialConditionsTx } from "@/modules/commercial-conditions/service";
 import { enqueueFiscalDocumentsOnCommandCloseTx } from "@/modules/fiscal/checkout-hook";
 import {applyPackageCheckoutTx,verifyPackageCheckoutRetryTx,validatePackageRefundTx,reversePackageRefundTx} from "@/modules/package-balances/checkout";
 import { dispatchFiscalJobsBestEffort } from "@/modules/fiscal/worker";
@@ -1030,6 +1031,30 @@ export async function closeCommandCheckout(params: {
           outcome:"succeeded",metadata:{commandId:cmd.id,before:false,after:true},
           ipAddress:params.ipAddress,userAgent:params.userAgent,
         },tx);
+      }
+
+      const commercialCheck = await inspectCommandCommercialConditionsTx({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        command: {
+          id: cmd.id,
+          commandKind: cmd.commandKind,
+          customerProfileId: cmd.customerProfileId,
+          consumerProfessionalProfileId: cmd.consumerProfessionalProfileId,
+          globalDiscountCents: cmd.globalDiscountCents,
+          isLegacyImport: cmd.isLegacyImport,
+        },
+        evaluatedDateIso: todayIso,
+      });
+      if (commercialCheck.blockedReason) {
+        throw new DomainError("CONFLICT", commercialCheck.blockedReason);
+      }
+      if (commercialCheck.requiresRevalidation) {
+        throw new DomainError(
+          "CONFLICT",
+          "As condições comerciais ou regras de comissão mudaram após o lançamento dos itens. Revalide os valores da comanda antes de finalizar o fechamento.",
+        );
       }
 
       const packageResult=await applyPackageCheckoutTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey??undefined,parsed.data.expectedPayableCents,todayIso,now);

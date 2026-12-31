@@ -176,6 +176,13 @@
       "when": 1798741728546,
       "tag": "0024_professional_portal_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1798750000000,
+      "tag": "0025_commercial_conditions_04k",
+      "breakpoints": true
     }
   ]
 }
