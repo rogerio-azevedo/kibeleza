@@ -325,6 +325,14 @@ export type ExistingTenantSnapshot = {
       status: PersonStatus;
     }
   >;
+  baselineCounts?: {
+    persons: number;
+    customers: number;
+    staff: number;
+    professionals: number;
+    services: number;
+    activeMappings: number;
+  };
 };
 
 export function createEmptyTenantSnapshot(): ExistingTenantSnapshot {
@@ -336,6 +344,14 @@ export function createEmptyTenantSnapshot(): ExistingTenantSnapshot {
     personsByEmail: new Map(),
     personsByName: new Map(),
     servicesByNameNormalized: new Map(),
+    baselineCounts: {
+      persons: 0,
+      customers: 0,
+      staff: 0,
+      professionals: 0,
+      services: 0,
+      activeMappings: 0,
+    },
   };
 }
 

@@ -85,6 +85,21 @@ export type ApplyMigrationOptions = {
     createServiceDefaultRules: boolean;
     effectiveFrom: string;
   };
+  /**
+   * Validação executada DENTRO da transação após adquirir o advisory lock do tenant
+   * (impede TOCTOU entre preflight aprovado e aplicação real em produção).
+   */
+  validatePlanInsideLock?: (
+    plan: AnalyzedMigrationPlan,
+    alreadyAppliedBatchId: string | null,
+    snapshot: ExistingTenantSnapshot,
+  ) => void;
+  /** Quando true, registra evento de auditoria também em reexecução idempotente (zero writes operacionais). */
+  recordIdempotentRetryAudit?: boolean;
+  /** Metadados extras sem PII gravados em optionsSnapshot do lote. */
+  extraOptionsSnapshot?: Record<string, unknown>;
+  /** Metadados extras sem PII gravados em audit_events. */
+  extraAuditMetadata?: Record<string, unknown>;
   /** Hook exclusivo de testes de falha parcial e retry idempotente. */
   _testInjectFailureAfterDataset?: LegacyDataset;
 };
@@ -251,6 +266,14 @@ export async function loadExistingTenantSnapshot(
     personsByEmail: new Map(),
     personsByName: new Map(),
     servicesByNameNormalized: new Map(),
+    baselineCounts: {
+      persons: personRows.length,
+      customers: customerRows.length,
+      staff: staffRows.length,
+      professionals: profRows.length,
+      services: serviceRows.length,
+      activeMappings: mappingRows.length,
+    },
   };
 
   for (const m of mappingRows) {
@@ -1769,7 +1792,31 @@ export async function executeApplyForScope(
       )
       .limit(1);
 
+    params.options?.validatePlanInsideLock?.(
+      plan,
+      alreadyAppliedBatch?.id ?? null,
+      snapshot,
+    );
+
     if (alreadyAppliedBatch) {
+      if (params.options?.recordIdempotentRetryAudit) {
+        await insertMigrationAudit(tx, {
+          organizationId: params.scope.organizationId,
+          locationId: params.scope.locationId,
+          actorUserId: params.scope.actorUserId,
+          action: "migration.batch_applied",
+          targetType: "legacy_migration_batch",
+          targetId: alreadyAppliedBatch.id,
+          outcome: "succeeded",
+          metadata: {
+            idempotentRetry: true,
+            batchKind: plan.batchKind,
+            manifestChecksum: plan.manifestChecksum,
+            totalRows: plan.report.totalRowsAllDatasets,
+            ...(params.options.extraAuditMetadata ?? {}),
+          },
+        });
+      }
       return {
         batchId: alreadyAppliedBatch.id,
         alreadyApplied: true,
@@ -1822,6 +1869,7 @@ export async function executeApplyForScope(
               ?.createServiceDefaultRules,
           ),
           timezone: params.scope.locationTimezone,
+          ...(params.options?.extraOptionsSnapshot ?? {}),
         },
         createdByUserId: params.scope.actorUserId,
       })
@@ -1871,6 +1919,7 @@ export async function executeApplyForScope(
         stagedPreviewOnly: executionCounts.stagedPreviewOnly,
         skippedReview: executionCounts.skippedReview,
         skippedInvalid: executionCounts.skippedInvalid,
+        ...(params.options?.extraAuditMetadata ?? {}),
       },
     });
 
@@ -2054,6 +2103,7 @@ export async function executeRollbackForScope(
     scope: MigrationScope;
     batchId: string;
     reason: string;
+    extraAuditMetadata?: Record<string, unknown>;
   },
 ): Promise<RollbackMigrationResultDTO> {
   const cleanReason = params.reason.trim();
@@ -2688,10 +2738,12 @@ export async function executeRollbackForScope(
         deletedProfessionals: deletedCounts.professionalProfiles,
         deletedServices: deletedCounts.services,
         deletedPersons: deletedCounts.persons,
+        deletedRegistrationPendings: deletedCounts.registrationPendings,
         preservedInUseCustomers: preservedInUseCounts.customerProfiles,
         preservedInUseProfessionals: preservedInUseCounts.professionalProfiles,
         preservedInUseServices: preservedInUseCounts.services,
         mappingsRolledBack: mappingIdsToRollback.length,
+        ...(params.extraAuditMetadata ?? {}),
       },
     });
 

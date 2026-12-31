@@ -14,7 +14,8 @@
     "bootstrap:local": "tsx scripts/bootstrap-local.ts",
     "seed:demo": "tsx scripts/seed-demo.ts",
     "bootstrap:superadmin": "tsx scripts/bootstrap-superadmin.ts",
-    "migrate:05a": "tsx scripts/migrate-appbeleza-05a.ts"
+    "migrate:05a": "tsx scripts/migrate-appbeleza-05a.ts",
+    "migrate:05a:prod": "tsx scripts/migrate-appbeleza-05a-prod.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.10.0",
