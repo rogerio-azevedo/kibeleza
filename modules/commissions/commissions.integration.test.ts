@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
+import type { CommissionEntryStatus, TipEntryStatus } from "@/db/schema/commissions";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { POST as createAccessProfileRoute } from "@/app/api/organizations/[organizationSlug]/access-profiles/route";
 import { POST as closeCommandRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/commands/[commandId]/checkout/route";
@@ -39,6 +40,12 @@ import { POST as createTeamMemberRoute } from "@/app/api/organizations/[organiza
 import { closeDb, getDb } from "@/db";
 import {
   account as accountTable,
+  commands,
+  commandItems,
+  commissionEntries,
+  tipPayoutEntries,
+  staffLocationLinks,
+  professionalProfiles,
   locations,
   memberships,
   organizations,
@@ -1041,7 +1048,7 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
         headers: { "content-type": "application/json", cookie: f.ownerCookie },
         body: JSON.stringify({
           professionalProfileId: f.profAId,
-          entryIds: [repForecast.entries[0].id],
+          entryIds: [repForecast.entries.find((e: { professionalProfileId: string }) => e.professionalProfileId === f.profAId).id],
           tipIds: [],
         }),
       }),
@@ -1198,4 +1205,145 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
       ).status,
     ).toBe(403);
   });
+  it("apresenta totais completos além das 400 apurações e 300 gorjetas, separa legado e respeita paginação e RBAC", async () => {
+    const db = getDb();
+    const f = await seedSalonFixture("report");
+    const other = await seedSalonFixture("report-other");
+    const [loc2] = await db.insert(locations).values({
+      organizationId:f.org.id,slug:"filial",name:"Filial sintética",timezone:"America/Cuiaba",status:"active",
+    }).returning();
+    type Spec = { profileId:string; name:string; status:CommissionEntryStatus; cents:number; date:string; base?:number; unconfigured?:boolean };
+    type TipSpec = { profileId:string; name:string; status:TipEntryStatus; cents:number };
+    const legacyTime="2026-12-01", recentTime="2026-12-30";
+    function repeat(n:number,spec:Spec):Spec[] { return Array.from({length:n},()=>({...spec})); }
+    const values:Spec[] = [
+      ...repeat(450,{profileId:f.profAId,name:"ANA HISTÓRICA",status:"legacy_pending_reconciliation",cents:500,date:legacyTime}),
+      ...repeat(440,{profileId:f.profBId,name:"BIA HISTÓRICA",status:"settled",cents:700,date:recentTime}),
+      ...repeat(100,{profileId:f.profAId,name:"ANA LEGADO",status:"legacy_pending_reconciliation",cents:600,date:recentTime}),
+      ...repeat(10,{profileId:f.profAId,name:"ANA",status:"due",cents:900,date:recentTime}),
+      ...repeat(5,{profileId:f.profAId,name:"ANA",status:"forecast",cents:1000,date:recentTime}),
+      {profileId:f.profAId,name:"ANA",status:"due",cents:0,date:recentTime,unconfigured:true},
+      {profileId:f.profAId,name:"ANA",status:"due",cents:12345,date:"2026-11-30"},
+    ];
+    const tipsValues:TipSpec[]=[
+      ...Array.from({length:350},()=>({profileId:f.profAId,name:"ANA",status:"due" as const,cents:100})),
+      ...Array.from({length:10},()=>({profileId:f.profBId,name:"BIA",status:"settled" as const,cents:200})),
+    ];
+    const insertReport = async (fixture:typeof f, locationId:string, specs:Spec[], tips:TipSpec[])=>{
+      const totalServices=specs.length*1000,totalTips=tips.reduce((sum,t)=>sum+t.cents,0);
+      const [command]=await db.insert(commands).values({
+        organizationId:fixture.org.id,locationId,customerProfileId:fixture.customerId,
+        originType:"walk_in",status:"closed",financialStatus:"settled",commandNumber:1,
+        openedAt:new Date("2026-12-30T12:00:00Z"),closedAt:new Date("2026-12-30T13:00:00Z"),
+        subtotalServicesCents:totalServices,subtotalTipsCents:totalTips,grossSubtotalCents:totalServices+totalTips,netTotalCents:totalServices+totalTips,
+      }).returning({id:commands.id});
+      const itemBase={organizationId:fixture.org.id,locationId,commandId:command.id,originType:"manual" as const};
+      const items=specs.map(s=>({ ...itemBase,id:crypto.randomUUID(),itemType:"service" as const,serviceId:fixture.svcCorteId,
+        professionalProfileId:s.profileId,descriptionSnapshot:"Serviço sintético",professionalNameSnapshot:s.name,
+        unitPriceCents:1000,grossAmountCents:1000,netAmountCents:1000 }));
+      const tipItems=tips.map(t=>({...itemBase,id:crypto.randomUUID(),itemType:"tip" as const,professionalProfileId:t.profileId,
+        descriptionSnapshot:"Gorjeta sintética",professionalNameSnapshot:t.name,unitPriceCents:t.cents,grossAmountCents:t.cents,netAmountCents:t.cents}));
+      for(let i=0;i<items.length;i+=100)await db.insert(commandItems).values(items.slice(i,i+100));
+      for(let i=0;i<tipItems.length;i+=100)await db.insert(commandItems).values(tipItems.slice(i,i+100));
+      const entries=specs.map((s,i)=>({
+        organizationId:fixture.org.id,locationId,commandId:command.id,commandItemId:items[i].id,
+        professionalProfileId:s.profileId,serviceId:fixture.svcCorteId,commandNumberSnapshot:1,
+        serviceNameSnapshot:"Serviço sintético",professionalNameSnapshot:s.name,
+        grossServiceCents:1000,calculationBaseCents:s.base??1000,calculationBasePolicy:"net_service" as const,
+        ruleScopeSnapshot:"service_default" as const,ruleKindSnapshot:"percentage" as const,rateBpsSnapshot:5000,
+        recognitionPolicySnapshot:"on_close" as const,unconfigured:s.unconfigured??false,commissionCents:s.cents,
+        forecastCents:s.status==="forecast"?s.cents:0,dueCents:s.status==="due"?s.cents:0,status:s.status,
+        isLegacyImport:s.status==="legacy_pending_reconciliation" || s.status==="settled",
+        legacyPaidFlag:s.status==="legacy_pending_reconciliation"?false:s.status==="settled"?true:null,
+        occurredDate:s.date,closedAt:new Date(`${s.date}T12:00:00Z`),
+      }));
+      for(let i=0;i<entries.length;i+=100)await db.insert(commissionEntries).values(entries.slice(i,i+100));
+      for(let i=0;i<tips.length;i+=100)await db.insert(tipPayoutEntries).values(tips.slice(i,i+100).map((t,j)=>({
+        organizationId:fixture.org.id,locationId,commandId:command.id,commandItemId:tipItems[i+j].id,
+        professionalProfileId:t.profileId,professionalNameSnapshot:t.name,commandNumberSnapshot:1,
+        descriptionSnapshot:"Gorjeta sintética",amountCents:t.cents,status:t.status,occurredDate:recentTime,
+      })));
+    };
+    await insertReport(f,f.loc1.id,values,tipsValues);
+    await insertReport(f,loc2.id,[{profileId:f.profAId,name:"FILIAL",status:"due",cents:99999,date:recentTime}],[]);
+    await insertReport(other,other.loc1.id,[{profileId:other.profAId,name:"OUTRO TENANT",status:"due",cents:88888,date:recentTime}],[]);
+
+    // Profissional histórico inativo, sem vínculo ativo: deve continuar pesquisável no período.
+    const [profB] = await db.select({staffId:professionalProfiles.staffMemberId}).from(professionalProfiles).where(eq(professionalProfiles.id,f.profBId));
+    await db.update(staffLocationLinks).set({status:"inactive"}).where(and(eq(staffLocationLinks.staffMemberId,profB.staffId),eq(staffLocationLinks.locationId,f.loc1.id)));
+    const period="startDate=2026-12-01&endDate=2026-12-31";
+    const query=async(extra="",cookie=f.ownerCookie)=>{
+      const response=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?${period}&${extra}`,{headers:{cookie}}),{params:Promise.resolve(f.unitParams)});
+      expect(response.status).toBe(200);
+      return (await response.json()).report;
+    };
+    const full=await query();
+    expect(full.entries).toHaveLength(400);
+    expect(full.tips).toHaveLength(300);
+    expect(full.pagination.entries.total).toBe(1006);
+    expect(full.pagination.tips.total).toBe(360);
+    expect(full.totals).toMatchObject({totalBaseCents:1006000,totalCommissionNetCents:607000,totalLegacyPendingCents:285000,legacyPendingCount:550,totalSettledCents:308000,totalDuePendingCents:9000,totalForecastCents:5000,totalTipsDueCents:35000,totalTipsSettledCents:2000,unconfiguredCount:1});
+    expect(full.byProfessional.find((p:{professionalProfileId:string})=>p.professionalProfileId===f.profAId)).toMatchObject({commissionNetCents:299000,legacyPendingCents:285000,legacyPendingCount:550,duePendingCents:9000,payableEntryCount:10,tipsDueCents:35000,payableTipCount:350});
+    expect(full.byProfessional.find((p:{professionalProfileId:string})=>p.professionalProfileId===f.profBId)).toMatchObject({commissionNetCents:308000,settledCents:308000,legacyPendingCount:0,payableEntryCount:0,tipsSettledCents:2000});
+    expect(full.professionals.some((p:{id:string})=>p.id===f.profBId)).toBe(true);
+
+    // Each fortnight exceeds the former LIMIT 400; totals must change.
+    const halves = await Promise.all([
+      "2026-12-01&endDate=2026-12-15","2026-12-16&endDate=2026-12-31",
+    ].map(async dates=>{
+      const res=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?period=custom&startDate=${dates}&pageSize=50`,{headers:{cookie:f.ownerCookie}}),{params:Promise.resolve(f.unitParams)});
+      expect(res.status).toBe(200);return (await res.json()).report;
+    }));
+    expect(halves[0].pagination.entries.total).toBe(450);
+    expect(halves[0].byProfessional).toHaveLength(2);
+    expect(halves[0].byProfessional.find((p:{professionalProfileId:string})=>p.professionalProfileId===f.profBId)).toMatchObject({commissionNetCents:0,servicesCount:0});
+    expect(halves[0].totals).toMatchObject({totalLegacyPendingCents:225000,totalSettledCents:0,totalDuePendingCents:0});
+    expect(halves[1].pagination.entries.total).toBe(556);
+    expect(halves[1].totals).toMatchObject({totalLegacyPendingCents:60000,totalSettledCents:308000,totalDuePendingCents:9000});
+    const page1=await query("pageSize=50&entryPage=1&tipPage=1");
+    const page2=await query("pageSize=50&entryPage=2&tipPage=2");
+    expect(page1.entries).toHaveLength(50);
+    expect(page2.entries).toHaveLength(50);
+    expect(page2.tips).toHaveLength(50);
+    expect(page2.totals).toEqual(full.totals);
+    expect(page2.byProfessional).toEqual(full.byProfessional);
+    expect(new Set([...page1.entries,...page2.entries].map(e=>e.id)).size).toBe(100);
+    expect(new Set([...page1.tips,...page2.tips].map(t=>t.id)).size).toBe(100);
+    const legacy=await query("pageSize=25&status=legacy_pending_reconciliation&entryPage=999");
+    expect(legacy.filters.status).toBe("legacy_pending_reconciliation");
+    expect(legacy.pagination.entries).toMatchObject({page:22,totalPages:22,total:550});
+    expect(legacy.entries.every((e:{status:string})=>e.status==="legacy_pending_reconciliation")).toBe(true);
+    expect(legacy.totals).toMatchObject({totalLegacyPendingCents:285000,legacyPendingCount:550,totalDuePendingCents:0,totalForecastCents:0,totalSettledCents:0});
+    const legacyId=legacy.entries[0].id;
+    const adjustment=await adjustEntryRoute(new Request(`${f.baseUrl}/commissions/entries/${legacyId}/adjust`,{
+      method:"POST",headers:{"content-type":"application/json",cookie:f.ownerCookie},
+      body:JSON.stringify({deltaCents:500,reason:"Teste de ajuste legado proibido"}),
+    }),{params:Promise.resolve({...f.unitParams,entryId:legacyId})});
+    expect(adjustment.status).toBe(400);
+    const still=await query();
+    expect(still.totals.totalDuePendingCents).toBe(9000);
+    expect(still.pagination.entries.total).toBe(1006);
+
+    // Explicitamente autorizado somente à própria comissão; tentativa de filtro B não vaza.
+    const customProfile=await createAccessProfileRoute(new Request(`http://localhost:3000/api/organizations/${f.org.slug}/access-profiles`,{
+      method:"POST",headers:{"content-type":"application/json",cookie:f.ownerCookie},
+      body:JSON.stringify({name:"Profissional comissão própria",description:"Só próprias comissões",permissions:["commissions:view_own"]}),
+    }),{params:Promise.resolve({organizationSlug:f.org.slug})});
+    expect(customProfile.status).toBe(201);
+    const profileId=(await customProfile.json()).id;
+    expect((await assignAccessProfileRoute(new Request(`${f.baseUrl}/memberships/${f.mProfAId}/profiles`,{
+      method:"POST",headers:{"content-type":"application/json",cookie:f.ownerCookie},body:JSON.stringify({profileId}),
+    }),{params:Promise.resolve({...f.unitParams,membershipId:f.mProfAId})})).status).toBe(201);
+    const own=await query(`professionalProfileId=${f.profBId}&pageSize=25`,f.profACookie);
+    expect(own.mode).toBe("own");
+    expect(own.pagination.entries.total).toBe(566);
+    expect(own.totals).toMatchObject({totalLegacyPendingCents:285000,totalSettledCents:0,totalTipsDueCents:35000});
+    expect(own.byProfessional).toHaveLength(1);
+    expect(own.entries.every((e:{professionalProfileId:string})=>e.professionalProfileId===f.profAId)).toBe(true);
+    for(const cookie of [f.recepCookie,other.ownerCookie]){
+      const res=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?${period}`,{headers:{cookie}}),{params:Promise.resolve(f.unitParams)});
+      expect(res.status).toBe(403);
+    }
+  });
+
 });

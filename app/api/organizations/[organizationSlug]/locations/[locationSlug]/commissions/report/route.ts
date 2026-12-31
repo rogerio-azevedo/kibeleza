@@ -17,12 +17,16 @@ export async function GET(
       actor,
       organizationSlug,
       locationSlug,
+      period: url.searchParams.get("period") ?? undefined,
       startDate: url.searchParams.get("startDate") ?? undefined,
       endDate: url.searchParams.get("endDate") ?? undefined,
       professionalProfileId:
         url.searchParams.get("professionalProfileId") ?? undefined,
       serviceId: url.searchParams.get("serviceId") ?? undefined,
       status: url.searchParams.get("status") ?? undefined,
+      entryPage: Number(url.searchParams.get("entryPage") ?? "1"),
+      tipPage: Number(url.searchParams.get("tipPage") ?? "1"),
+      pageSize: url.searchParams.get("pageSize") === "25" ? 25 : url.searchParams.get("pageSize") === "50" ? 50 : undefined,
     });
 
     return NextResponse.json({ report });

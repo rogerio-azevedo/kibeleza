@@ -314,21 +314,36 @@ export type CommissionProfessionalSummaryDTO = {
   servicesCount: number;
   unconfiguredCount: number;
   grossBaseCents: number;
+  commissionNetCents: number;
   forecastCents: number;
   duePendingCents: number;
   settledCents: number;
   reversedNetCents: number;
+  legacyPendingCents: number;
+  legacyPendingCount: number;
+  payableEntryCount: number;
+  payableTipCount: number;
   tipsDueCents: number;
   tipsSettledCents: number;
 };
 
+export type CommissionReportPageDTO = {
+  page: number;
+  pageSize: number;
+  total: number;
+  totalPages: number;
+};
+
 export type CommissionsReportDTO = {
+  periodOptions: { current: { startDate: string; endDate: string }; previous: { startDate: string; endDate: string } };
+  periodWarning: string | null;
   mode: "all" | "own";
   settings: CommissionSettingsDTO;
   canManageRules: boolean;
   canManagePayouts: boolean;
   canAdjust: boolean;
   filters: {
+    period: "current" | "previous" | "custom";
     startDate: string;
     endDate: string;
     professionalProfileId: string | null;
@@ -341,11 +356,14 @@ export type CommissionsReportDTO = {
     totalForecastCents: number;
     totalDuePendingCents: number;
     totalSettledCents: number;
+    totalLegacyPendingCents: number;
+    legacyPendingCount: number;
     totalTipsDueCents: number;
     totalTipsSettledCents: number;
     unconfiguredCount: number;
   };
   byProfessional: CommissionProfessionalSummaryDTO[];
+  pagination: { entries: CommissionReportPageDTO; tips: CommissionReportPageDTO };
   entries: CommissionEntryDTO[];
   tips: TipPayoutEntryDTO[];
   payouts: CommissionPayoutDTO[];

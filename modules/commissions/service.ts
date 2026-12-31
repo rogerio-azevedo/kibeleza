@@ -1,8 +1,9 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, exists, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   commissionEntries,
+  COMMISSION_ENTRY_STATUSES,
   commissionPayouts,
   commissionRules,
   locations,
@@ -15,7 +16,6 @@ import {
   user,
 } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
-import { addDaysToIsoDate, getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { recordAuditEvent } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import {
@@ -24,6 +24,7 @@ import {
 } from "@/modules/authorization/service";
 import { uuidParamSchema } from "@/modules/commands/schemas";
 import { hasDateRangeOverlap } from "./engine";
+import { resolveCommissionReportPeriod } from "./period";
 import {
   adjustCommissionEntrySchema,
   createCommissionPayoutSchema,
@@ -33,6 +34,7 @@ import {
   type CommissionEntryDTO,
   type CommissionPayoutDTO,
   type CommissionProfessionalSummaryDTO,
+  type CommissionReportPageDTO,
   type CommissionRuleDTO,
   type CommissionSettingsDTO,
   type CommissionsReportDTO,
@@ -715,11 +717,15 @@ export async function getCommissionsReport(params: {
   actor: AuthenticatedActor;
   organizationSlug: string;
   locationSlug: string;
+  period?: string;
   startDate?: string;
   endDate?: string;
   professionalProfileId?: string;
   serviceId?: string;
   status?: string;
+  entryPage?: number;
+  tipPage?: number;
+  pageSize?: 25 | 50;
 }): Promise<CommissionsReportDTO> {
   const scope = await checkLocationAccess({
     userId: params.actor.userId,
@@ -738,15 +744,11 @@ export async function getCommissionsReport(params: {
     );
   }
 
-  const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
-  const startDate =
-    params.startDate && /^\d{4}-\d{2}-\d{2}$/.test(params.startDate)
-      ? params.startDate
-      : addDaysToIsoDate(todayIso, -30);
-  const endDate =
-    params.endDate && /^\d{4}-\d{2}-\d{2}$/.test(params.endDate)
-      ? params.endDate
-      : todayIso;
+  const resolvedPeriod = resolveCommissionReportPeriod({
+    period: params.period, startDate: params.startDate, endDate: params.endDate, timeZone: scope.locationTimezone,
+  });
+  const { startDate, endDate } = resolvedPeriod.range;
+  const { period, options: periodOptions, warning: periodWarning } = resolvedPeriod;
 
   let forcedProfId: string | null = null;
   if (!canViewAll) {
@@ -766,9 +768,7 @@ export async function getCommissionsReport(params: {
     params.serviceId && isUuidValid(params.serviceId) ? params.serviceId : null;
   const filterStatus =
     params.status &&
-    ["forecast", "due", "settled", "adjusted", "reversed"].includes(
-      params.status,
-    )
+    (COMMISSION_ENTRY_STATUSES as readonly string[]).includes(params.status)
       ? (params.status as CommissionsReportDTO["filters"]["status"])
       : "all";
 
@@ -780,15 +780,27 @@ export async function getCommissionsReport(params: {
 
   const db = getDb();
 
+  // API anterior mantém limites padrão dos detalhes; a interface usa 25/50.
+  // Os totais são sempre calculados em TODOS os registros filtrados.
+  const detailPageSize = params.pageSize === 25 || params.pageSize === 50 ? params.pageSize : null;
+  const pageInfo = (total: number, size: number, requested?: number): CommissionReportPageDTO => {
+    const totalPages = Math.max(1, Math.ceil(total / size));
+    const page = Math.min(totalPages, Math.max(1, Number.isFinite(requested) ? Math.floor(requested!) : 1));
+    return { page, pageSize: size, total, totalPages };
+  };
+
   // Se modo próprio mas o usuário não possui perfil profissional vinculado, retorna vazio (sem vazar dados)
   if (!canViewAll && !forcedProfId) {
     return {
       mode: "own",
       settings,
+      periodOptions,
+      periodWarning,
       canManageRules: false,
       canManagePayouts: false,
       canAdjust: false,
       filters: {
+        period,
         startDate,
         endDate,
         professionalProfileId: null,
@@ -801,11 +813,14 @@ export async function getCommissionsReport(params: {
         totalForecastCents: 0,
         totalDuePendingCents: 0,
         totalSettledCents: 0,
+        totalLegacyPendingCents: 0,
+        legacyPendingCount: 0,
         totalTipsDueCents: 0,
         totalTipsSettledCents: 0,
         unconfiguredCount: 0,
       },
       byProfessional: [],
+      pagination: { entries: pageInfo(0, detailPageSize ?? 400), tips: pageInfo(0, detailPageSize ?? 300) },
       entries: [],
       tips: [],
       payouts: [],
@@ -853,20 +868,50 @@ export async function getCommissionsReport(params: {
     );
   }
 
-  const [entryRows, tipRows, payoutRows, unitProfs, orgServices, rules] =
-    await Promise.all([
-      db
-        .select()
-        .from(commissionEntries)
-        .where(and(...entryConditions))
-        .orderBy(desc(commissionEntries.closedAt), desc(commissionEntries.createdAt))
-        .limit(400),
-      db
-        .select()
-        .from(tipPayoutEntries)
-        .where(and(...tipConditions))
-        .orderBy(desc(tipPayoutEntries.createdAt))
-        .limit(300),
+  // Agregação no banco, antes de LIMIT/OFFSET, e detalhes na mesma visão
+  // transacional (read-only repeatable read). A soma histórica a conciliar é
+  // deliberadamente separada de previsão/dívida, inclusive em filtros de status.
+  const paged = await db.transaction(async (tx) => {
+    const e = commissionEntries;
+    const t = tipPayoutEntries;
+    const toNumber = (query: ReturnType<typeof sql<number>>) => query.mapWith(Number);
+    const entryAgg = await tx.select({
+      id: e.professionalProfileId,
+      name: sql<string>`(array_agg(${e.professionalNameSnapshot} order by ${e.closedAt} desc,${e.createdAt} desc,${e.id} desc))[1]`,
+      rowCount: toNumber(sql<number>`count(*)`),
+      net: toNumber(sql<number>`coalesce(sum(${e.commissionCents}),0)`),
+      servicesCount: toNumber(sql<number>`count(*) filter (where ${e.entryKind}='original')`),
+      grossBaseCents: toNumber(sql<number>`coalesce(sum(${e.calculationBaseCents}) filter (where ${e.entryKind}='original' and ${e.status}<>'reversed'),0)`),
+      unconfiguredCount: toNumber(sql<number>`count(*) filter (where ${e.entryKind}='original' and ${e.status}<>'reversed' and ${e.unconfigured})`),
+      settledCents: toNumber(sql<number>`coalesce(sum(${e.commissionCents}) filter (where ${e.status}='settled'),0)`),
+      reversedNetCents: toNumber(sql<number>`coalesce(sum(${e.commissionCents}) filter (where ${e.status}='reversed'),0)`),
+      legacyPendingCents: toNumber(sql<number>`coalesce(sum(${e.commissionCents}) filter (where ${e.status}='legacy_pending_reconciliation'),0)`),
+      legacyPendingCount: toNumber(sql<number>`count(*) filter (where ${e.status}='legacy_pending_reconciliation')`),
+      forecastCents: toNumber(sql<number>`coalesce(sum(${e.forecastCents}) filter (where ${e.status} not in ('settled','reversed','legacy_pending_reconciliation')),0)`),
+      duePendingCents: toNumber(sql<number>`coalesce(sum(${e.dueCents}) filter (where ${e.status} not in ('settled','reversed','legacy_pending_reconciliation') and ${e.payoutId} is null),0)`),
+      payableEntryCount: toNumber(sql<number>`count(*) filter (where ${e.status} in ('due','adjusted') and ${e.payoutId} is null and ${e.dueCents}<>0)`),
+    }).from(e).where(and(...entryConditions)).groupBy(e.professionalProfileId);
+    const tipAgg = await tx.select({
+      id: t.professionalProfileId,
+      name: sql<string>`(array_agg(${t.professionalNameSnapshot} order by ${t.createdAt} desc,${t.id} desc))[1]`,
+      rowCount: toNumber(sql<number>`count(*)`),
+      tipsDueCents: toNumber(sql<number>`coalesce(sum(${t.amountCents}) filter (where ${t.entryKind}='original' and ${t.status}='due' and ${t.payoutId} is null),0)`),
+      tipsSettledCents: toNumber(sql<number>`coalesce(sum(${t.amountCents}) filter (where ${t.entryKind}='original' and ${t.status}='settled'),0)`),
+      payableTipCount: toNumber(sql<number>`count(*) filter (where ${t.entryKind}='original' and ${t.status}='due' and ${t.payoutId} is null and ${t.amountCents}>0)`),
+    }).from(t).where(and(...tipConditions)).groupBy(t.professionalProfileId);
+    const entryPage = pageInfo(entryAgg.reduce((n,r)=>n+r.rowCount,0), detailPageSize ?? 400, params.entryPage);
+    const tipPage = pageInfo(tipAgg.reduce((n,r)=>n+r.rowCount,0), detailPageSize ?? 300, params.tipPage);
+    const entryRows = await tx.select().from(e).where(and(...entryConditions))
+      .orderBy(desc(e.closedAt), desc(e.createdAt), desc(e.id))
+      .limit(entryPage.pageSize).offset((entryPage.page-1)*entryPage.pageSize);
+    const tipRows = await tx.select().from(t).where(and(...tipConditions))
+      .orderBy(desc(t.createdAt), desc(t.id))
+      .limit(tipPage.pageSize).offset((tipPage.page-1)*tipPage.pageSize);
+    return { entryAgg, tipAgg, entryRows, tipRows, pagination: { entries: entryPage, tips: tipPage } };
+  }, { isolationLevel: "repeatable read", accessMode: "read only" });
+  const { entryRows, tipRows, entryAgg, tipAgg, pagination } = paged;
+
+  const [payoutRows, unitProfs, orgServices, rules] = await Promise.all([
       db
         .select({
           payout: commissionPayouts,
@@ -884,22 +929,28 @@ export async function getCommissionsReport(params: {
               displayName: professionalProfiles.displayName,
             })
             .from(professionalProfiles)
-            .innerJoin(
-              staffLocationLinks,
-              and(
-                eq(
-                  staffLocationLinks.organizationId,
-                  professionalProfiles.organizationId,
-                ),
-                eq(
-                  staffLocationLinks.staffMemberId,
-                  professionalProfiles.staffMemberId,
-                ),
-                eq(staffLocationLinks.locationId, scope.locationId),
-                eq(staffLocationLinks.status, "active"),
+            .where(and(
+              eq(professionalProfiles.organizationId, scope.organizationId),
+              or(
+                exists(db.select({id: staffLocationLinks.id}).from(staffLocationLinks).where(and(
+                  eq(staffLocationLinks.organizationId, professionalProfiles.organizationId),
+                  eq(staffLocationLinks.staffMemberId, professionalProfiles.staffMemberId),
+                  eq(staffLocationLinks.locationId, scope.locationId),
+                ))),
+                exists(db.select({id:commissionEntries.id}).from(commissionEntries).where(and(
+                  eq(commissionEntries.organizationId, professionalProfiles.organizationId),
+                  eq(commissionEntries.professionalProfileId, professionalProfiles.id),
+                  eq(commissionEntries.locationId, scope.locationId),
+                  gte(commissionEntries.occurredDate,startDate),lte(commissionEntries.occurredDate,endDate),
+                ))),
+                exists(db.select({id:tipPayoutEntries.id}).from(tipPayoutEntries).where(and(
+                  eq(tipPayoutEntries.organizationId,professionalProfiles.organizationId),
+                  eq(tipPayoutEntries.professionalProfileId,professionalProfiles.id),
+                  eq(tipPayoutEntries.locationId,scope.locationId),
+                  gte(tipPayoutEntries.occurredDate,startDate),lte(tipPayoutEntries.occurredDate,endDate),
+                ))),
               ),
-            )
-            .where(eq(professionalProfiles.organizationId, scope.organizationId))
+            ))
             .orderBy(asc(professionalProfiles.displayName))
         : Promise.resolve([]),
       canViewAll
@@ -1001,10 +1052,15 @@ export async function getCommissionsReport(params: {
         servicesCount: 0,
         unconfiguredCount: 0,
         grossBaseCents: 0,
+        commissionNetCents: 0,
         forecastCents: 0,
         duePendingCents: 0,
         settledCents: 0,
         reversedNetCents: 0,
+        legacyPendingCents: 0,
+        legacyPendingCount: 0,
+        payableEntryCount: 0,
+        payableTipCount: 0,
         tipsDueCents: 0,
         tipsSettledCents: 0,
       };
@@ -1013,84 +1069,73 @@ export async function getCommissionsReport(params: {
     return item;
   };
 
-  let totalBaseCents = 0;
-  let totalCommissionNetCents = 0;
-  let totalForecastCents = 0;
-  let totalDuePendingCents = 0;
-  let totalSettledCents = 0;
-  let unconfiguredCount = 0;
-
-  for (const e of entries) {
-    const agg = ensureProf(e.professionalProfileId, e.professionalName);
-    totalCommissionNetCents += e.commissionCents;
-
-    if (e.entryKind === "original") {
-      agg.servicesCount += 1;
-      if (e.status !== "reversed") {
-        agg.grossBaseCents += e.calculationBaseCents;
-        totalBaseCents += e.calculationBaseCents;
-      }
-      if (e.unconfigured && e.status !== "reversed") {
-        agg.unconfiguredCount += 1;
-        unconfiguredCount += 1;
-      }
-    }
-
-    if (e.status === "settled") {
-      agg.settledCents += e.commissionCents;
-      totalSettledCents += e.commissionCents;
-    } else if (e.status === "reversed") {
-      agg.reversedNetCents += e.commissionCents;
-    } else if (e.status === "legacy_pending_reconciliation") {
-      // Preserva histórico sem contabilizar dívida ou previsão operacional até conciliação da folha
-    } else {
-      agg.forecastCents += e.forecastCents;
-      totalForecastCents += e.forecastCents;
-      if (e.payoutId === null) {
-        agg.duePendingCents += e.dueCents;
-        totalDuePendingCents += e.dueCents;
-      }
-    }
+  const totals: CommissionsReportDTO["totals"] = {
+    totalBaseCents: 0, totalCommissionNetCents: 0, totalForecastCents: 0,
+    totalDuePendingCents: 0, totalSettledCents: 0,
+    totalLegacyPendingCents: 0, legacyPendingCount: 0,
+    totalTipsDueCents: 0, totalTipsSettledCents: 0, unconfiguredCount: 0,
+  };
+  for (const e of entryAgg) {
+    const item = ensureProf(e.id, e.name);
+    // Mantém o DTO de resumo independente dos detalhes paginados.
+    item.servicesCount = e.servicesCount;
+    item.grossBaseCents = e.grossBaseCents;
+    item.commissionNetCents = e.net;
+    item.unconfiguredCount = e.unconfiguredCount;
+    item.settledCents = e.settledCents;
+    item.reversedNetCents = e.reversedNetCents;
+    item.legacyPendingCents = e.legacyPendingCents;
+    item.legacyPendingCount = e.legacyPendingCount;
+    item.forecastCents = e.forecastCents;
+    item.duePendingCents = e.duePendingCents;
+    item.payableEntryCount = e.payableEntryCount;
+    totals.totalCommissionNetCents += e.net;
+    totals.totalBaseCents += e.grossBaseCents;
+    totals.totalForecastCents += e.forecastCents;
+    totals.totalDuePendingCents += e.duePendingCents;
+    totals.totalSettledCents += e.settledCents;
+    totals.totalLegacyPendingCents += e.legacyPendingCents;
+    totals.legacyPendingCount += e.legacyPendingCount;
+    totals.unconfiguredCount += e.unconfiguredCount;
+  }
+  for (const t of tipAgg) {
+    const item = ensureProf(t.id, t.name);
+    item.tipsDueCents = t.tipsDueCents;
+    item.tipsSettledCents = t.tipsSettledCents;
+    item.payableTipCount = t.payableTipCount;
+    totals.totalTipsDueCents += t.tipsDueCents;
+    totals.totalTipsSettledCents += t.tipsSettledCents;
   }
 
-  let totalTipsDueCents = 0;
-  let totalTipsSettledCents = 0;
-  for (const t of tips) {
-    const agg = ensureProf(t.professionalProfileId, t.professionalName);
-    if (t.entryKind === "original" && t.status === "due" && t.payoutId === null) {
-      agg.tipsDueCents += t.amountCents;
-      totalTipsDueCents += t.amountCents;
-    } else if (t.entryKind === "original" && t.status === "settled") {
-      agg.tipsSettledCents += t.amountCents;
-      totalTipsSettledCents += t.amountCents;
+  // Visão gerencial: todos os profissionais elegíveis ao contexto, inclusive
+  // os que não têm apuração no recorte. Não amplia o filtro de profissional
+  // nem a visão própria.
+  if (canViewAll) {
+    for (const p of unitProfs) {
+      if (!filterProfId || p.id === filterProfId) ensureProf(p.id, p.displayName);
     }
   }
 
   return {
     mode: canViewAll ? "all" : "own",
     settings,
+    periodOptions,
+    periodWarning,
     canManageRules:
       canViewAll && scope.permissions.includes("commissions:rules_manage"),
     canManagePayouts:
       canViewAll && scope.permissions.includes("commissions:payout_manage"),
     canAdjust: canViewAll && scope.permissions.includes("commissions:adjust"),
     filters: {
+      period,
       startDate,
       endDate,
       professionalProfileId: filterProfId,
       serviceId: filterServiceId,
       status: filterStatus,
     },
-    totals: {
-      totalBaseCents,
-      totalCommissionNetCents,
-      totalForecastCents,
-      totalDuePendingCents,
-      totalSettledCents,
-      totalTipsDueCents,
-      totalTipsSettledCents,
-      unconfiguredCount,
-    },
+    totals,
+    pagination,
     byProfessional: [...profMap.values()].sort((a, b) =>
       a.professionalName.localeCompare(b.professionalName, "pt-BR"),
     ),
@@ -1150,6 +1195,13 @@ export async function adjustCommissionEntry(
       throw new DomainError(
         "NOT_FOUND",
         "Lançamento de comissão não encontrado nesta unidade.",
+      );
+    }
+
+    if (orig.status === "legacy_pending_reconciliation") {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Comissão legada aguardando conciliação não permite ajustes operacionais antes da revisão da última folha paga.",
       );
     }
 

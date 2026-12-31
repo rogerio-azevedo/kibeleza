@@ -1,8 +1,11 @@
 "use client";
 
 import {
-  AlertTriangle,
   CheckCircle2,
+  ArrowDown,
+  ArrowUp,
+  ChevronLeft,
+  ChevronRight,
   Coins,
   Filter,
   HandCoins,
@@ -21,7 +24,7 @@ import {
 } from "@/app/actions/commissions";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
-import { Button } from "@/components/ui/button";
+import { Button, buttonVariants } from "@/components/ui/button";
 import {
   Card,
   CardContent,
@@ -33,6 +36,9 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
+import { isValidIsoDateString } from "@/lib/time-slots";
+import type { CommissionReportPeriod } from "@/modules/commissions/period";
 import type { CommissionEntryStatus } from "@/db/schema/commissions";
 import { cn } from "@/lib/cn";
 import {
@@ -49,6 +55,7 @@ import {
   COMMISSION_RULE_SCOPE_LABELS,
   TIP_ENTRY_STATUS_LABELS,
   type CommissionEntryDTO,
+  type CommissionProfessionalSummaryDTO,
   type CommissionsReportDTO,
 } from "@/modules/commissions/schemas";
 
@@ -107,16 +114,19 @@ export function CommissionsReportManager({
   locationName,
   locationTimezone,
   report,
+  initialTab = "summary",
 }: {
   organizationSlug: string;
   locationSlug: string;
   locationName: string;
   locationTimezone: string;
   report: CommissionsReportDTO;
+  initialTab?: "summary" | "entries" | "tips" | "payouts";
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
 
+  const periodId = useId();
   const startId = useId();
   const endId = useId();
   const profFilterId = useId();
@@ -130,7 +140,18 @@ export function CommissionsReportManager({
 
   const [activeTab, setActiveTab] = useState<
     "summary" | "entries" | "tips" | "payouts"
-  >("summary");
+  >(initialTab);
+  const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
+  const sortedProfessionals = [...report.byProfessional].sort((a,b)=>
+    (sortDirection==="desc" ? b.commissionNetCents-a.commissionNetCents : a.commissionNetCents-b.commissionNetCents) ||
+    a.professionalName.localeCompare(b.professionalName,"pt-BR") || a.professionalProfileId.localeCompare(b.professionalProfileId));
+  function sortCommissionButton() {
+    return <button type="button" className="inline-flex items-center justify-end gap-1 rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" onClick={()=>setSortDirection(v=>v==="desc"?"asc":"desc")} aria-label={sortDirection==="desc"?"Ordenar comissão apurada: menor primeiro":"Ordenar comissão apurada: maior primeiro"}>
+      Apurada {sortDirection==="desc"?<ArrowDown className="h-3 w-3" aria-hidden="true"/>:<ArrowUp className="h-3 w-3" aria-hidden="true"/>}
+    </button>;
+  }
+  const [period, setPeriod] = useState<CommissionReportPeriod>(report.filters.period);
+  const [periodError, setPeriodError] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(report.filters.startDate);
   const [endDate, setEndDate] = useState(report.filters.endDate);
   const [profId, setProfId] = useState(
@@ -165,10 +186,27 @@ export function CommissionsReportManager({
   const [payNotes, setPayNotes] = useState("");
   const [payError, setPayError] = useState<string | null>(null);
 
+  function changePeriod(next: CommissionReportPeriod) {
+    setPeriod(next);
+    setPeriodError(null);
+    if (next !== "custom") {
+      setStartDate(report.periodOptions[next].startDate);
+      setEndDate(report.periodOptions[next].endDate);
+    }
+  }
+
   function handleApplyFilters() {
+    setPeriodError(null);
+    if (period === "custom" && (!isValidIsoDateString(startDate) || !isValidIsoDateString(endDate) || startDate > endDate)) {
+      setPeriodError("Informe as duas datas em ordem para o período personalizado.");
+      return;
+    }
     const params = new URLSearchParams();
-    if (startDate) params.set("startDate", startDate);
-    if (endDate) params.set("endDate", endDate);
+    params.set("period", period);
+    if (period === "custom") {
+      params.set("startDate", startDate);
+      params.set("endDate", endDate);
+    }
     if (report.mode === "all" && profId) {
       params.set("professionalProfileId", profId);
     }
@@ -176,6 +214,8 @@ export function CommissionsReportManager({
     if (statusFilter && statusFilter !== "all") {
       params.set("status", statusFilter);
     }
+    params.set("tab", activeTab);
+    params.set("pageSize", String(report.pagination.entries.pageSize));
     router.push(`${unitBase}/comissoes?${params.toString()}`);
   }
 
@@ -222,54 +262,111 @@ export function CommissionsReportManager({
     });
   }
 
-  function openPayoutSheetForProf(professionalProfileId: string) {
-    const eligibleEntries = report.entries
-      .filter(
-        (e) =>
-          e.professionalProfileId === professionalProfileId &&
-          e.payoutId === null &&
-          (e.status === "due" || e.status === "adjusted") &&
-          e.dueCents !== 0,
-      )
-      .map((e) => e.id);
-    const eligibleTips = report.tips
-      .filter(
-        (t) =>
-          t.professionalProfileId === professionalProfileId &&
-          t.payoutId === null &&
-          t.entryKind === "original" &&
-          t.status === "due" &&
-          t.amountCents > 0,
-      )
-      .map((t) => t.id);
+  function pagePayoutCandidates(professionalProfileId: string) {
+    const entries = report.entries.filter(e =>
+      e.professionalProfileId === professionalProfileId &&
+      e.payoutId === null &&
+      (e.status === "due" || e.status === "adjusted") &&
+      e.dueCents !== 0,
+    );
+    const tips = report.tips.filter(t =>
+      t.professionalProfileId === professionalProfileId &&
+      t.payoutId === null && t.entryKind === "original" &&
+      t.status === "due" && t.amountCents > 0,
+    );
+    return { entries, tips, count: entries.length + tips.length, cents: entries.reduce((sum,e)=>sum+e.dueCents,0)+tips.reduce((sum,t)=>sum+t.amountCents,0) };
+  }
 
+  function openPayoutSheetForProf(professionalProfileId: string) {
+    const candidates = pagePayoutCandidates(professionalProfileId);
+    if (!candidates.count) return;
     setPayoutProfId(professionalProfileId);
-    setSelectedEntryIds(eligibleEntries);
-    setSelectedTipIds(eligibleTips);
+    setSelectedEntryIds(candidates.entries.map(e=>e.id));
+    setSelectedTipIds(candidates.tips.map(t=>t.id));
     setPayReference("");
     setPayNotes("");
     setPayError(null);
   }
 
-  const payoutCandidateEntries = payoutProfId
-    ? report.entries.filter(
-        (e) =>
-          e.professionalProfileId === payoutProfId &&
-          e.payoutId === null &&
-          (e.status === "due" || e.status === "adjusted") &&
-          e.dueCents !== 0,
-      )
-    : [];
-  const payoutCandidateTips = payoutProfId
-    ? report.tips.filter(
-        (t) =>
-          t.professionalProfileId === payoutProfId &&
-          t.payoutId === null &&
-          t.entryKind === "original" &&
-          t.status === "due" &&
-          t.amountCents > 0,
-      )
-    : [];
+  const payoutCandidateEntries = payoutProfId ? pagePayoutCandidates(payoutProfId).entries : [];
+  const payoutCandidateTips = payoutProfId ? pagePayoutCandidates(payoutProfId).tips : [];
+  const payoutProfessional = report.byProfessional.find(p=>p.professionalProfileId===payoutProfId);
+  const payoutWholeCount = (payoutProfessional?.payableEntryCount ?? 0)+(payoutProfessional?.payableTipCount ?? 0);
+  const payoutPageCount = payoutCandidateEntries.length + payoutCandidateTips.length;
+
+  function pageUrl(tab: "entries" | "tips", page: number, size?: number, professional?: string) {
+    const query = new URLSearchParams({
+      period: report.filters.period,
+      tab,
+      pageSize: String(size ?? report.pagination.entries.pageSize),
+    });
+    if (report.filters.period === "custom") {
+      query.set("startDate", report.filters.startDate);
+      query.set("endDate", report.filters.endDate);
+    }
+    const currentProf = professional ?? report.filters.professionalProfileId;
+    if (report.mode === "all" && currentProf) query.set("professionalProfileId", currentProf);
+    if (report.filters.serviceId) query.set("serviceId", report.filters.serviceId);
+    if (report.filters.status !== "all") query.set("status", report.filters.status);
+    if (!size && !professional) {
+      query.set("entryPage", String(tab==="entries"?page:report.pagination.entries.page));
+      query.set("tipPage", String(tab==="tips"?page:report.pagination.tips.page));
+    }
+    return `${unitBase}/comissoes?${query.toString()}`;
+  }
+
+  function paginationBar(tab: "entries" | "tips") {
+    const p = report.pagination[tab];
+    const first = p.total === 0 ? 0 : (p.page-1)*p.pageSize+1;
+    const last = Math.min(p.page*p.pageSize,p.total);
+    const label = tab === "entries" ? "apurações" : "gorjetas";
+    return (
+      <nav aria-label={`Paginação de ${label}`} className="flex flex-wrap items-center justify-between gap-2 border-y border-border bg-muted/30 px-3 py-1.5 text-xs">
+        <span className="text-muted-foreground">
+          Mostrando <strong className="text-foreground">{first.toLocaleString("pt-BR")}–{last.toLocaleString("pt-BR")}</strong> de <strong className="text-foreground">{p.total.toLocaleString("pt-BR")}</strong> · Página {p.page} de {p.totalPages}
+        </span>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span className="text-muted-foreground">Por página:</span>
+          {[25,50].map(size=>(
+            <Link key={size} href={pageUrl(tab,1,size)} scroll={false} onClick={()=>setActiveTab(tab)}
+              className={cn(buttonVariants({variant:p.pageSize===size?"primary":"outline",size:"sm"}),"min-h-9 md:min-h-8 px-2")}
+              aria-current={p.pageSize===size?"page":undefined}>{size}</Link>
+          ))}
+          {p.page>1 ? (
+            <Link href={pageUrl(tab,p.page-1)} scroll={false} onClick={()=>setActiveTab(tab)} className={buttonVariants({variant:"outline",size:"sm"})}>
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" /> Anterior
+            </Link>
+          ) : <Button disabled variant="outline" size="sm"><ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" /> Anterior</Button>}
+          {p.page<p.totalPages ? (
+            <Link href={pageUrl(tab,p.page+1)} scroll={false} onClick={()=>setActiveTab(tab)} className={buttonVariants({variant:"outline",size:"sm"})}>
+              Próxima <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Link>
+          ) : <Button disabled variant="outline" size="sm">Próxima <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" /></Button>}
+        </div>
+      </nav>
+    );
+  }
+
+  function payoutControl(p: CommissionProfessionalSummaryDTO) {
+    if (!report.canManagePayouts || (p.duePendingCents <= 0 && p.tipsDueCents <= 0) || (!p.payableEntryCount && !p.payableTipCount) || report.filters.status==="legacy_pending_reconciliation") return null;
+    const page = pagePayoutCandidates(p.professionalProfileId);
+    const totalCount = p.payableEntryCount + p.payableTipCount;
+    if (!page.count) return (
+      <p className="text-xs text-muted-foreground max-w-48">
+        Há {totalCount} item(ns) devido(s) fora desta página.{" "}
+        <Link href={pageUrl("entries",1,undefined,p.professionalProfileId)} onClick={()=>setActiveTab("entries")} className="font-medium text-primary hover:underline">Consultar apurações</Link>.
+      </p>
+    );
+    return (
+      <div className="space-y-0.5">
+        <Button variant="outline" size="sm" className="min-h-11 lg:min-h-8 whitespace-normal text-left max-w-full" onClick={()=>openPayoutSheetForProf(p.professionalProfileId)}>
+          <HandCoins className="h-3.5 w-3.5" aria-hidden="true"/>
+          {page.count === totalCount ? "Registrar repasse" : "Repasse da página"} · {formatCurrencyCentsPtBr(page.cents)}
+        </Button>
+        {page.count < totalCount ? <p className="text-[11px] text-muted-foreground">{page.count} de {totalCount} itens elegíveis</p> : null}
+      </div>
+    );
+  }
 
   const selectedCommTotal = payoutCandidateEntries
     .filter((e) => selectedEntryIds.includes(e.id))
@@ -316,57 +413,37 @@ export function CommissionsReportManager({
   }
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+    <div className="space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            <h1 className="text-xl font-semibold tracking-tight text-foreground md:text-2xl">
               {report.mode === "own"
-                ? "Minhas comissões e gorjetas"
-                : "Comissões e repasses"}
+                ? "Minhas comissões"
+                : "Comissões"}
             </h1>
             <Badge variant={report.mode === "own" ? "info" : "secondary"}>
               {report.mode === "own" ? "Visão própria" : "Visão gerencial"}
             </Badge>
           </div>
-          <p className="mt-1 text-sm text-muted-foreground">
-            {report.mode === "own"
-              ? `Acompanhe seus serviços realizados, comissões apuradas e gorjetas separadas em ${locationName}.`
-              : `Apuração transacional por serviço realizado em ${locationName}, com snapshots imutáveis e baixas manuais.`}
-          </p>
+
         </div>
 
         {report.canManageRules ? (
           <Link
             href={`${unitBase}/servicos`}
-            className="inline-flex min-h-11 items-center justify-center gap-2 rounded-[10px] border border-border bg-card px-4 py-2 text-sm font-semibold text-foreground hover:bg-muted"
+            className="inline-flex min-h-11 md:min-h-9 items-center justify-center gap-2 rounded-[10px] border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
-            Configurar regras em Serviços
+            Regras de comissão
           </Link>
         ) : null}
       </div>
 
-      {/* Banner explícito da política ativa no salão */}
-      <Alert variant="info">
-        <div className="space-y-1 text-xs">
-          <p>
-            <strong>Política ativa neste salão:</strong>{" "}
-            {COMMISSION_CALCULATION_BASE_LABELS[report.settings.calculationBase]}
-            {" · "}
-            {
-              COMMISSION_RECOGNITION_POLICY_LABELS[
-                report.settings.recognitionPolicy
-              ]
-            }
-          </p>
-          <p className="text-muted-foreground">
-            Gorjetas são registradas separadamente por beneficiário e nunca
-            integram a base de comissão. Repasses são baixas manuais de controle
-            interno (nenhuma transferência bancária externa é executada).
-          </p>
-        </div>
-      </Alert>
+      <p className="text-xs text-muted-foreground">
+        {locationName} · <strong className="text-foreground">Política:</strong>{" "}
+        {COMMISSION_CALCULATION_BASE_LABELS[report.settings.calculationBase]} · {COMMISSION_RECOGNITION_POLICY_LABELS[report.settings.recognitionPolicy]}. Gorjetas separadas; repasses são baixas internas manuais.
+      </p>
 
       {feedback ? (
         <Alert
@@ -376,83 +453,50 @@ export function CommissionsReportManager({
         </Alert>
       ) : null}
 
-      {report.totals.unconfiguredCount > 0 ? (
-        <Alert variant="warning">
-          Existem <strong>{report.totals.unconfiguredCount}</strong> serviço(s)
-          realizado(s) no período sem regra de comissão configurada (marcados
-          como &ldquo;Não configurada&rdquo;).
-        </Alert>
-      ) : null}
-
-      {/* KPIs */}
-      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">
-              Comissão devida (a repassar)
-            </p>
-            <p className="mt-1 text-xl font-bold text-warning">
-              {formatCurrencyCentsPtBr(report.totals.totalDuePendingCents)}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Pronta para baixa manual
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">
-              Comissão prevista (a receber)
-            </p>
-            <p className="mt-1 text-xl font-bold text-info">
-              {formatCurrencyCentsPtBr(report.totals.totalForecastCents)}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Aguardando quitação de parcelas
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">
-              Comissão liquidada (repassada)
-            </p>
-            <p className="mt-1 text-xl font-bold text-success">
-              {formatCurrencyCentsPtBr(report.totals.totalSettledCents)}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Base líquida apurada:{" "}
-              {formatCurrencyCentsPtBr(report.totals.totalBaseCents)}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardContent className="p-4">
-            <p className="text-xs text-muted-foreground">
-              Gorjetas separadas (a repassar)
-            </p>
-            <p className="mt-1 text-xl font-bold text-foreground">
-              {formatCurrencyCentsPtBr(report.totals.totalTipsDueCents)}
-            </p>
-            <p className="text-[11px] text-muted-foreground">
-              Já repassadas:{" "}
-              {formatCurrencyCentsPtBr(report.totals.totalTipsSettledCents)}
-            </p>
-          </CardContent>
-        </Card>
+      {/* Totais de todo o recorte, nunca apenas dos detalhes exibidos. */}
+      <div className="grid grid-cols-2 gap-2 xl:grid-cols-6">
+        {[
+          { label:"Comissão apurada", cents:report.totals.totalCommissionNetCents, tone:"text-foreground", note:"Inclui legado, ajustes e estornos" },
+          { label:"Devida (a repassar)", cents:report.totals.totalDuePendingCents, tone:"text-warning", note:"Saldo operacional" },
+          { label:"Prevista", cents:report.totals.totalForecastCents, tone:"text-info", note:"Aguardando quitação" },
+          { label:"Liquidada (repassada)", cents:report.totals.totalSettledCents, tone:"text-success", note:`Base: ${formatCurrencyCentsPtBr(report.totals.totalBaseCents)}` },
+          { label:"Legado a conciliar", cents:report.totals.totalLegacyPendingCents, tone:"text-foreground", note:`${report.totals.legacyPendingCount.toLocaleString("pt-BR")} lançamento(s) · não é dívida` },
+          { label:"Gorjetas a repassar", cents:report.totals.totalTipsDueCents, tone:"text-foreground", note:`Repassadas: ${formatCurrencyCentsPtBr(report.totals.totalTipsSettledCents)}` },
+        ].map(kpi=>(
+          <Card key={kpi.label} className={kpi.label==="Legado a conciliar"?"border-warning-border bg-warning-surface/35":undefined}>
+            <CardContent className="p-2.5">
+              <p className="text-xs font-medium text-muted-foreground">{kpi.label}</p>
+              <p className={cn("mt-0.5 text-base font-semibold tabular-nums md:text-lg break-words",kpi.tone)}>{formatCurrencyCentsPtBr(kpi.cents)}</p>
+              <p className="text-[11px] text-muted-foreground">{kpi.note}</p>
+            </CardContent>
+          </Card>
+        ))}
       </div>
+      {report.totals.legacyPendingCount > 0 || report.totals.unconfiguredCount > 0 ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {report.totals.legacyPendingCount > 0 ? <span><strong className="text-warning">Legado a conciliar:</strong> aguarda confirmação da última folha paga; não entra em dívida, previsão, ajuste ou baixa operacional. </span> : null}
+          {report.totals.unconfiguredCount > 0 ? <span><strong className="text-warning">{report.totals.unconfiguredCount} serviço(s) sem regra.</strong></span> : null}
+        </p>
+      ) : null}
 
       {/* Filtros */}
       <Card>
-        <CardContent className="p-4">
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-6">
+        <CardContent className="p-3">
+          {periodError || report.periodWarning ? <Alert variant="warning" className="mb-2">{periodError ?? report.periodWarning}</Alert> : null}
+          <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-4 xl:grid-cols-7">
+            <Field label="Período" htmlFor={periodId}>
+              <select id={periodId} className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")} value={period} onChange={e=>changePeriod(e.target.value as CommissionReportPeriod)}>
+                <option value="current">Quinzena atual</option>
+                <option value="previous">Quinzena anterior</option>
+                <option value="custom">Personalizado</option>
+              </select>
+            </Field>
             <Field label="De" htmlFor={startId}>
               <Input
                 id={startId}
+                className="min-w-0 md:min-h-9 md:h-9 md:py-1.5"
                 type="date"
+                readOnly={period!=="custom"}
                 value={startDate}
                 onChange={(e) => setStartDate(e.target.value)}
               />
@@ -460,7 +504,9 @@ export function CommissionsReportManager({
             <Field label="Até" htmlFor={endId}>
               <Input
                 id={endId}
+                className="min-w-0 md:min-h-9 md:h-9 md:py-1.5"
                 type="date"
+                readOnly={period!=="custom"}
                 value={endDate}
                 onChange={(e) => setEndDate(e.target.value)}
               />
@@ -470,7 +516,7 @@ export function CommissionsReportManager({
               <Field label="Profissional" htmlFor={profFilterId}>
                 <select
                   id={profFilterId}
-                  className={selectClassName}
+                  className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
                   value={profId}
                   onChange={(e) => setProfId(e.target.value)}
                 >
@@ -488,7 +534,7 @@ export function CommissionsReportManager({
               <Field label="Serviço" htmlFor={svcFilterId}>
                 <select
                   id={svcFilterId}
-                  className={selectClassName}
+                  className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
                   value={svcId}
                   onChange={(e) => setSvcId(e.target.value)}
                 >
@@ -502,10 +548,10 @@ export function CommissionsReportManager({
               </Field>
             ) : null}
 
-            <Field label="Status" htmlFor={statusFilterId}>
+            <Field label="Status da comissão" htmlFor={statusFilterId}>
               <select
                 id={statusFilterId}
-                className={selectClassName}
+                className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
                 value={statusFilter}
                 onChange={(e) => setStatusFilter(e.target.value)}
               >
@@ -522,7 +568,7 @@ export function CommissionsReportManager({
               <Button
                 variant="primary"
                 size="md"
-                className="w-full"
+                className="w-full min-h-11 md:min-h-9"
                 onClick={handleApplyFilters}
               >
                 <Filter className="h-4 w-4" aria-hidden="true" />
@@ -530,6 +576,7 @@ export function CommissionsReportManager({
               </Button>
             </div>
           </div>
+          <p className="mt-2 text-[11px] text-muted-foreground">Totais de {report.filters.startDate.split("-").reverse().join("/")} a {report.filters.endDate.split("-").reverse().join("/")}, sobre todos os registros. Serviço/status filtram apurações; gorjetas seguem período/profissional.</p>
         </CardContent>
       </Card>
 
@@ -568,7 +615,7 @@ export function CommissionsReportManager({
           )}
         >
           <Percent className="h-4 w-4" aria-hidden="true" />
-          Apurações ({report.entries.length})
+          Apurações ({report.pagination.entries.total.toLocaleString("pt-BR")})
         </button>
 
         <button
@@ -584,7 +631,7 @@ export function CommissionsReportManager({
           )}
         >
           <Sparkles className="h-4 w-4" aria-hidden="true" />
-          Gorjetas ({report.tips.length})
+          Gorjetas ({report.pagination.tips.total.toLocaleString("pt-BR")})
         </button>
 
         <button
@@ -600,7 +647,7 @@ export function CommissionsReportManager({
           )}
         >
           <HandCoins className="h-4 w-4" aria-hidden="true" />
-          Repasses ({report.payouts.length})
+          Repasses recentes ({report.payouts.length})
         </button>
       </div>
 
@@ -613,92 +660,67 @@ export function CommissionsReportManager({
             description="As comissões são geradas atomicamente no fechamento de comandas com serviços realizados."
           />
         ) : (
-          <div className="grid gap-4 md:grid-cols-2">
-            {report.byProfessional.map((p) => {
-              const hasPayable = p.duePendingCents > 0 || p.tipsDueCents > 0;
-              return (
-                <Card key={p.professionalProfileId}>
-                  <CardHeader className="pb-2">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <CardTitle className="text-base">
-                        {p.professionalName}
-                      </CardTitle>
-                      <div className="flex flex-wrap gap-1.5">
-                        <Badge variant="outline">
-                          {p.servicesCount} serviço(s)
-                        </Badge>
-                        {p.unconfiguredCount > 0 ? (
-                          <Badge variant="warning">
-                            <AlertTriangle
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
-                            {p.unconfiguredCount} sem regra
-                          </Badge>
-                        ) : null}
+          <Card className="overflow-hidden">
+            <Table aria-label="Resumo por profissional">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>Profissional</TableHead>
+                  <TableHead className="lg:hidden" aria-sort={sortDirection==="desc"?"descending":"ascending"}>{sortCommissionButton()} / saldos</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Serviços</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right" title="Base de cálculo registrada no snapshot de cada serviço">Base apurada</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right" aria-sort={sortDirection==="desc"?"descending":"ascending"}>{sortCommissionButton()}</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Devida</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Prevista</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Liquidada</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Legado a conciliar</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right">Gorjetas devidas</TableHead>
+                  {report.canManagePayouts ? <TableHead className="hidden lg:table-cell">Ações</TableHead> : null}
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {sortedProfessionals.map(p=>(
+                  <TableRow key={p.professionalProfileId}>
+                    <TableCell className="min-w-0 align-top lg:align-middle font-medium">
+                      <p className="break-words">{p.professionalName}</p>
+                      {p.unconfiguredCount>0?<Badge variant="warning" className="mt-1">{p.unconfiguredCount} sem regra</Badge>:null}
+                      <div className="mt-1 space-y-0.5 text-xs text-muted-foreground lg:hidden">
+                        <p>{p.servicesCount} serviços</p>
+                        <p>Base: {formatCurrencyCentsPtBr(p.grossBaseCents)}</p>
                       </div>
-                    </div>
-                    <CardDescription>
-                      Base líquida apurada:{" "}
-                      {formatCurrencyCentsPtBr(p.grossBaseCents)}
-                    </CardDescription>
-                  </CardHeader>
-                  <CardContent className="space-y-3">
-                    <div className="grid grid-cols-2 gap-2 text-xs">
-                      <div className="rounded-[8px] border border-border bg-muted/35 p-2.5">
-                        <p className="text-muted-foreground">
-                          Comissão devida
-                        </p>
-                        <p className="mt-0.5 text-sm font-bold text-warning">
-                          {formatCurrencyCentsPtBr(p.duePendingCents)}
-                        </p>
-                      </div>
-                      <div className="rounded-[8px] border border-border bg-muted/35 p-2.5">
-                        <p className="text-muted-foreground">
-                          Prevista (parcelas)
-                        </p>
-                        <p className="mt-0.5 text-sm font-bold text-info">
-                          {formatCurrencyCentsPtBr(p.forecastCents)}
-                        </p>
-                      </div>
-                      <div className="rounded-[8px] border border-border bg-muted/35 p-2.5">
-                        <p className="text-muted-foreground">Já liquidada</p>
-                        <p className="mt-0.5 text-sm font-bold text-success">
-                          {formatCurrencyCentsPtBr(p.settledCents)}
-                        </p>
-                      </div>
-                      <div className="rounded-[8px] border border-border bg-muted/35 p-2.5">
-                        <p className="text-muted-foreground">
-                          Gorjetas a repassar
-                        </p>
-                        <p className="mt-0.5 text-sm font-bold text-foreground">
-                          {formatCurrencyCentsPtBr(p.tipsDueCents)}
-                        </p>
-                      </div>
-                    </div>
-
-                    {report.canManagePayouts && hasPayable ? (
-                      <Button
-                        variant="primary"
-                        size="md"
-                        className="w-full"
-                        onClick={() =>
-                          openPayoutSheetForProf(p.professionalProfileId)
-                        }
-                      >
-                        <HandCoins className="h-4 w-4" aria-hidden="true" />
-                        Registrar repasse manual (
-                        {formatCurrencyCentsPtBr(
-                          Math.max(0, p.duePendingCents) + p.tipsDueCents,
-                        )}
-                        )
-                      </Button>
-                    ) : null}
-                  </CardContent>
-                </Card>
-              );
-            })}
-          </div>
+                    </TableCell>
+                    <TableCell className="lg:hidden align-top text-xs">
+                      <dl className="space-y-1">
+                        {[
+                          ["Apurada",p.commissionNetCents,"text-foreground"],["Devida",p.duePendingCents,"text-warning"],["Prevista",p.forecastCents,"text-info"],
+                          ["Liquidada",p.settledCents,"text-success"],["Gorjetas devidas",p.tipsDueCents,"text-foreground"],
+                          ["Legado a conciliar",p.legacyPendingCents,"text-foreground"],
+                        ].map(([label,cents,tone])=>(
+                          <div key={String(label)}>
+                            <dt className="text-muted-foreground">{label}</dt>
+                            <dd className={cn("font-semibold tabular-nums whitespace-nowrap",String(tone))}>{formatCurrencyCentsPtBr(Number(cents))}</dd>
+                            {label==="Legado a conciliar"&&p.legacyPendingCount>0?<span className="text-[11px] text-muted-foreground">{p.legacyPendingCount} lançamentos</span>:null}
+                          </div>
+                        ))}
+                      </dl>
+                      <div className="mt-2">{payoutControl(p)}</div>
+                    </TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums">{p.servicesCount}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.grossBaseCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{formatCurrencyCentsPtBr(p.commissionNetCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{formatCurrencyCentsPtBr(p.duePendingCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-info">{formatCurrencyCentsPtBr(p.forecastCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-success">{formatCurrencyCentsPtBr(p.settledCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">
+                      {formatCurrencyCentsPtBr(p.legacyPendingCents)}
+                      {p.legacyPendingCount>0?<p className="text-[11px] text-muted-foreground">{p.legacyPendingCount} a conciliar</p>:null}
+                    </TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.tipsDueCents)}</TableCell>
+                    {report.canManagePayouts ? <TableCell className="hidden lg:table-cell">{payoutControl(p)}</TableCell> : null}
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Card>
         )
       ) : null}
 
@@ -721,11 +743,12 @@ export function CommissionsReportManager({
                 comanda.
               </CardDescription>
             </CardHeader>
+            {paginationBar("entries")}
             <CardContent className="divide-y divide-border p-0">
               {report.entries.map((e) => (
                 <div
                   key={e.id}
-                  className="flex flex-col gap-3 px-5 py-4 text-xs sm:flex-row sm:items-start sm:justify-between"
+                  className="flex flex-col gap-3 px-3 py-2 text-xs sm:flex-row sm:items-start sm:justify-between"
                 >
                   <div className="space-y-1">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -804,7 +827,7 @@ export function CommissionsReportManager({
                           : ""}
                       {formatCurrencyCentsPtBr(Math.abs(e.commissionCents))}
                     </p>
-                    {report.canAdjust && e.entryKind === "original" ? (
+                    {report.canAdjust && e.entryKind === "original" && e.status !== "legacy_pending_reconciliation" ? (
                       <Button
                         variant="outline"
                         size="sm"
@@ -817,6 +840,7 @@ export function CommissionsReportManager({
                 </div>
               ))}
             </CardContent>
+            {paginationBar("entries")}
           </Card>
         )
       ) : null}
@@ -840,11 +864,12 @@ export function CommissionsReportManager({
                 sem incidência de percentual de comissão.
               </CardDescription>
             </CardHeader>
+            {paginationBar("tips")}
             <CardContent className="divide-y divide-border p-0">
               {report.tips.map((t) => (
                 <div
                   key={t.id}
-                  className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
                 >
                   <div className="space-y-0.5">
                     <div className="flex flex-wrap items-center gap-1.5">
@@ -881,6 +906,7 @@ export function CommissionsReportManager({
                 </div>
               ))}
             </CardContent>
+            {paginationBar("tips")}
           </Card>
         )
       ) : null}
@@ -900,8 +926,7 @@ export function CommissionsReportManager({
                 Histórico de repasses manuais
               </CardTitle>
               <CardDescription>
-                Baixas internas registradas pela gestão (sem transferências
-                bancárias externas).
+                Últimos 100 repasses internos registrados pela gestão (sem transferências bancárias externas).
               </CardDescription>
             </CardHeader>
             <CardContent className="divide-y divide-border p-0">
@@ -1018,6 +1043,9 @@ export function CommissionsReportManager({
         description="Baixa de controle interno das comissões devidas e gorjetas selecionadas. Nenhuma transferência bancária externa é executada."
       >
         <div className="space-y-4">
+          {payoutPageCount < payoutWholeCount ? (
+            <Alert variant="warning">Esta seleção inclui somente {payoutPageCount} de {payoutWholeCount} itens elegíveis no período. Revise os itens e o valor selecionado; não é a baixa integral do saldo.</Alert>
+          ) : null}
           {payError ? <Alert variant="destructive">{payError}</Alert> : null}
 
           <div className="rounded-[8px] border border-border bg-muted/40 p-3 text-xs space-y-1">

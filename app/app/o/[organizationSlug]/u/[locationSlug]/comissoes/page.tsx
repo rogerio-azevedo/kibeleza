@@ -22,11 +22,16 @@ async function CommissionsPageContent({
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
   searchParams: Promise<{
+    period?: string;
     startDate?: string;
     endDate?: string;
     professionalProfileId?: string;
     serviceId?: string;
     status?: string;
+    entryPage?: string;
+    tipPage?: string;
+    pageSize?: string;
+    tab?: string;
   }>;
 }) {
   const [{ organizationSlug, locationSlug }, sp] = await Promise.all([
@@ -69,11 +74,15 @@ async function CommissionsPageContent({
       actor,
       organizationSlug,
       locationSlug,
+      period: sp.period,
       startDate: sp.startDate,
       endDate: sp.endDate,
       professionalProfileId: sp.professionalProfileId,
       serviceId: sp.serviceId,
       status: sp.status,
+      entryPage: Number(sp.entryPage ?? "1"),
+      tipPage: Number(sp.tipPage ?? "1"),
+      pageSize: sp.pageSize === "25" ? 25 : 50,
     });
   } catch (error) {
     if (!isDomainError(error) || error.code !== "FORBIDDEN") {
@@ -92,11 +101,13 @@ async function CommissionsPageContent({
 
   return (
     <CommissionsReportManager
+      key={JSON.stringify(report.filters)}
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       locationName={scope.locationName}
       locationTimezone={scope.locationTimezone}
       report={report}
+      initialTab={sp.tab === "entries" || sp.tab === "tips" || sp.tab === "payouts" ? sp.tab : "summary"}
     />
   );
 }
@@ -107,11 +118,16 @@ export default function UnitCommissionsPage({
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
   searchParams: Promise<{
+    period?: string;
     startDate?: string;
     endDate?: string;
     professionalProfileId?: string;
     serviceId?: string;
     status?: string;
+    entryPage?: string;
+    tipPage?: string;
+    pageSize?: string;
+    tab?: string;
   }>;
 }) {
   return (
