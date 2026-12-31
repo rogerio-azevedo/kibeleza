@@ -34,6 +34,12 @@ function parsePendingFilter(raw: string | undefined): CustomerPendingFilter {
   return "all";
 }
 
+function parsePageSize(raw: string | undefined): 25 | 50 {
+  const parsed = Number(raw);
+  if (parsed === 50) return 50;
+  return 25;
+}
+
 async function CustomersPageContent({
   params,
   searchParams,
@@ -44,6 +50,7 @@ async function CustomersPageContent({
     situacao?: string;
     pendencias?: string;
     pagina?: string;
+    porPagina?: string;
   }>;
 }) {
   const [{ organizationSlug, locationSlug }, query] = await Promise.all([
@@ -81,6 +88,7 @@ async function CustomersPageContent({
   const pendingFilter = parsePendingFilter(query.pendencias);
   const pageNum = Number(query.pagina ?? "1");
   const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.floor(pageNum) : 1;
+  const pageSize = parsePageSize(query.porPagina);
 
   const data = await listCustomers({
     actor,
@@ -91,7 +99,7 @@ async function CustomersPageContent({
       status,
       pendingFilter,
       page,
-      pageSize: 20,
+      pageSize,
     },
   });
 
@@ -119,6 +127,7 @@ export default function UnitCustomersPage({
     situacao?: string;
     pendencias?: string;
     pagina?: string;
+    porPagina?: string;
   }>;
 }) {
   return (
@@ -127,8 +136,7 @@ export default function UnitCustomersPage({
         <div className="space-y-4">
           <Skeleton className="h-10 w-56" />
           <Skeleton className="h-28 w-full" />
-          <Skeleton className="h-24 w-full" />
-          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-80 w-full" />
         </div>
       }
     >

@@ -24,6 +24,17 @@ export function formatDatePtBr(
   }).format(date);
 }
 
+export function formatDateShortPtBr(
+  value: Date | string,
+  timeZone: string = DEFAULT_TIMEZONE,
+): string {
+  const date = typeof value === "string" ? new Date(value) : value;
+  return new Intl.DateTimeFormat(DEFAULT_LOCALE, {
+    dateStyle: "short",
+    timeZone,
+  }).format(date);
+}
+
 export function normalizeEmail(raw: string): string {
   return raw.trim().toLowerCase();
 }

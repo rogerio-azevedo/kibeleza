@@ -39,8 +39,16 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { cn } from "@/lib/cn";
-import { formatDatePtBr } from "@/lib/format";
+import { formatDatePtBr, formatDateShortPtBr } from "@/lib/format";
 import {
   ACQUISITION_ORIGIN_LABELS,
   type CustomerPendingFilter,
@@ -253,15 +261,18 @@ export function CustomersDirectory({
     status?: CustomerStatusFilter;
     pendingFilter?: CustomerPendingFilter;
     page?: number;
+    pageSize?: number;
   }) {
     const params = new URLSearchParams();
     const s = (next.search ?? initialSearch).trim();
     const st = next.status ?? initialStatus;
     const pf = next.pendingFilter ?? initialPendingFilter;
     const p = next.page ?? 1;
+    const ps = next.pageSize ?? data.pageSize;
     if (s) params.set("busca", s);
     if (st !== "active") params.set("situacao", st);
     if (pf !== "all") params.set("pendencias", pf);
+    if (ps !== 25) params.set("porPagina", String(ps));
     if (p > 1) params.set("pagina", String(p));
     const qs = params.toString();
     return qs ? `${unitBase}/clientes?${qs}` : `${unitBase}/clientes`;
@@ -321,8 +332,120 @@ export function CustomersDirectory({
     { value: "all", label: "Todos", count: data.counts.all },
   ];
 
+  const pageSizeOptions = [25, 50] as const;
+  const rangeStart =
+    data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
+  const rangeEnd = Math.min(data.page * data.pageSize, data.total);
+
+  function renderPaginationBar(className?: string) {
+    return (
+      <nav
+        aria-label="Paginação e densidade da lista de clientes"
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-3",
+          className,
+        )}
+      >
+        <p className="text-xs text-muted-foreground tabular-nums">
+          Mostrando{" "}
+          <strong className="font-medium text-foreground">
+            {rangeStart.toLocaleString("pt-BR")}–
+            {rangeEnd.toLocaleString("pt-BR")}
+          </strong>{" "}
+          de{" "}
+          <strong className="font-medium text-foreground">
+            {data.total.toLocaleString("pt-BR")}
+          </strong>
+          {data.totalPages > 1
+            ? ` · Página ${data.page} de ${data.totalPages}`
+            : ""}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            role="group"
+            aria-label="Clientes por página"
+          >
+            <span>Por página:</span>
+            <div className="inline-flex rounded-[8px] border border-border bg-background p-0.5">
+              {pageSizeOptions.map((sizeOption) => {
+                const isSelected = data.pageSize === sizeOption;
+                return (
+                  <Link
+                    key={sizeOption}
+                    href={buildUrl({ pageSize: sizeOption, page: 1 })}
+                    aria-current={isSelected ? "page" : undefined}
+                    className={cn(
+                      "inline-flex min-h-7 min-w-8 items-center justify-center rounded-[6px] px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isSelected
+                        ? "bg-primary text-primary-foreground"
+                        : "text-foreground hover:bg-muted",
+                    )}
+                  >
+                    {sizeOption}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          {data.totalPages > 1 ? (
+            <div className="flex items-center gap-1.5">
+              {data.page > 1 ? (
+                <Link
+                  href={buildUrl({ page: data.page - 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Button>
+              )}
+
+              {data.page < data.totalPages ? (
+                <Link
+                  href={buildUrl({ page: data.page + 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </nav>
+    );
+  }
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Cabeçalho */}
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1 min-w-0">
@@ -442,7 +565,7 @@ export function CustomersDirectory({
                           : "bg-muted text-muted-foreground",
                       )}
                     >
-                      {tab.count}
+                      {tab.count.toLocaleString("pt-BR")}
                     </span>
                   </Link>
                 );
@@ -475,15 +598,15 @@ export function CustomersDirectory({
                       : "bg-[#D97724]/15 text-[#9A3E00]",
                   )}
                 >
-                  {data.counts.pendingCorrection}
+                  {data.counts.pendingCorrection.toLocaleString("pt-BR")}
                 </span>
               </Link>
             </div>
 
-            <p className="text-xs text-muted-foreground">
+            <p className="text-xs text-muted-foreground tabular-nums">
               {data.total === 1
                 ? "1 cliente encontrado"
-                : `${data.total} clientes encontrados`}
+                : `${data.total.toLocaleString("pt-BR")} clientes encontrados`}
             </p>
           </div>
         </CardContent>
@@ -539,179 +662,366 @@ export function CustomersDirectory({
           }
         />
       ) : (
-        <div className="space-y-3">
-          {data.items.map((customer) => (
-            <Card key={customer.id} className="transition-colors hover:border-primary/35">
-              <CardContent className="p-4">
-                <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                  <div className="min-w-0 space-y-1.5">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Link
-                        href={`${unitBase}/clientes/${customer.id}`}
-                        className="text-base font-semibold text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
-                      >
-                        {customer.fullName}
-                      </Link>
-                      {customer.hasPendingCorrection ? (
-                        <PendingCorrectionBadge
-                          count={customer.openPendingsCount}
-                        />
-                      ) : null}
-                      {customer.status === "active" ? (
-                        <Badge variant="success">
-                          <CheckCircle2
-                            className="h-3 w-3"
-                            aria-hidden="true"
-                          />
-                          Ativo
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline">
-                          <Archive className="h-3 w-3" aria-hidden="true" />
-                          Inativo
-                        </Badge>
-                      )}
-                      {customer.acquisitionOrigin ? (
-                        <Badge variant="secondary">
-                          {ACQUISITION_ORIGIN_LABELS[customer.acquisitionOrigin]}
-                        </Badge>
-                      ) : null}
-                    </div>
+        <>
+          {/* Tabela densa no desktop/tablet */}
+          <Card className="hidden md:block overflow-hidden">
+            <Table aria-label="Lista de clientes">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="px-3">Cliente</TableHead>
+                  <TableHead className="px-3">Celular</TableHead>
+                  <TableHead className="hidden xl:table-cell px-3">
+                    E-mail
+                  </TableHead>
+                  <TableHead className="hidden xl:table-cell px-3">
+                    Cadastro
+                  </TableHead>
+                  <TableHead className="px-3">Situação</TableHead>
+                  <TableHead className="px-3 text-right">Ações</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.items.map((customer) => {
+                  const createdShort = formatDateShortPtBr(customer.createdAt);
+                  const createdFull = formatDatePtBr(customer.createdAt);
+                  const registrationTitle = customer.originLocationName
+                    ? `Cadastro em ${customer.originLocationName} em ${createdFull}`
+                    : `Cadastrado em ${createdFull}`;
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                      <span
-                        className={cn(
-                          "inline-flex items-center gap-1.5 font-medium",
-                          customer.contactStatus === "pending_phone"
-                            ? "text-[#9A3E00]"
-                            : "text-foreground/90",
-                        )}
-                      >
-                        <Phone
+                  return (
+                    <TableRow key={customer.id}>
+                      <TableCell className="px-3 py-1.5 max-w-[280px]">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <Link
+                              href={`${unitBase}/clientes/${customer.id}`}
+                              title={customer.fullName}
+                              className="truncate font-medium text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+                            >
+                              {customer.fullName}
+                            </Link>
+                            {customer.acquisitionOrigin ? (
+                              <Badge
+                                variant="secondary"
+                                className="shrink-0 py-0 px-2 text-[11px] leading-5"
+                              >
+                                {
+                                  ACQUISITION_ORIGIN_LABELS[
+                                    customer.acquisitionOrigin
+                                  ]
+                                }
+                              </Badge>
+                            ) : null}
+                          </div>
+                          <div className="xl:hidden flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                            {customer.email ? (
+                              <span className="truncate max-w-[220px]">
+                                {customer.email}
+                              </span>
+                            ) : null}
+                            <span className="tabular-nums whitespace-nowrap">
+                              {customer.originLocationName
+                                ? `${customer.originLocationName} · ${createdShort}`
+                                : createdShort}
+                            </span>
+                          </div>
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                        <span
                           className={cn(
-                            "h-3.5 w-3.5 shrink-0",
+                            "inline-flex items-center gap-1.5 text-sm tabular-nums",
                             customer.contactStatus === "pending_phone"
-                              ? "text-[#D97724]"
-                              : "text-primary",
+                              ? "font-medium text-[#9A3E00]"
+                              : "text-foreground/90",
                           )}
-                          aria-hidden="true"
-                        />
-                        {customer.phoneDisplay}
-                      </span>
-                      {customer.email ? (
-                        <span className="inline-flex items-center gap-1.5 truncate max-w-full">
-                          <Mail
-                            className="h-3.5 w-3.5 shrink-0"
+                        >
+                          <Phone
+                            className={cn(
+                              "h-3.5 w-3.5 shrink-0",
+                              customer.contactStatus === "pending_phone"
+                                ? "text-[#D97724]"
+                                : "text-primary/80",
+                            )}
                             aria-hidden="true"
                           />
-                          <span className="truncate">{customer.email}</span>
+                          {customer.phoneDisplay}
                         </span>
-                      ) : null}
-                      {customer.originLocationName ? (
-                        <span className="inline-flex items-center gap-1">
-                          <MapPin
-                            className="h-3.5 w-3.5 shrink-0"
-                            aria-hidden="true"
-                          />
-                          Cadastro em {customer.originLocationName}
-                        </span>
-                      ) : null}
-                      <span>Desde {formatDatePtBr(customer.createdAt)}</span>
-                    </div>
-                  </div>
+                      </TableCell>
 
-                  <div className="flex flex-wrap items-center gap-2 shrink-0">
-                    <Link
-                      href={`${unitBase}/clientes/${customer.id}`}
-                      className={buttonVariants({
-                        variant: "outline",
-                        size: "sm",
-                      })}
-                    >
-                      <span>Abrir ficha</span>
-                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                    </Link>
+                      <TableCell className="hidden xl:table-cell px-3 py-1.5 max-w-[210px]">
+                        {customer.email ? (
+                          <span
+                            className="block truncate text-xs text-muted-foreground"
+                            title={customer.email}
+                          >
+                            {customer.email}
+                          </span>
+                        ) : (
+                          <span
+                            className="text-xs text-muted-foreground/55"
+                            aria-label="Sem e-mail cadastrado"
+                          >
+                            —
+                          </span>
+                        )}
+                      </TableCell>
 
-                    {canManage ? (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => setStatusTarget(customer)}
+                      <TableCell
+                        className="hidden xl:table-cell px-3 py-1.5 whitespace-nowrap text-xs text-muted-foreground tabular-nums"
+                        title={registrationTitle}
                       >
-                        {customer.status === "active" ? (
+                        {customer.originLocationName ? (
                           <>
-                            <Archive
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            Inativar
+                            <span className="text-foreground/85">
+                              {customer.originLocationName}
+                            </span>
+                            <span className="mx-1 text-muted-foreground/60">
+                              ·
+                            </span>
+                            <span>{createdShort}</span>
                           </>
                         ) : (
-                          <>
-                            <RotateCcw
+                          createdShort
+                        )}
+                      </TableCell>
+
+                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                          {customer.status === "active" ? (
+                            <Badge
+                              variant="success"
+                              className="py-0 px-2 text-[11px] leading-5"
+                            >
+                              <CheckCircle2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Ativo
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="py-0 px-2 text-[11px] leading-5"
+                            >
+                              <Archive
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Inativo
+                            </Badge>
+                          )}
+                          {customer.hasPendingCorrection ? (
+                            <PendingCorrectionBadge
+                              count={customer.openPendingsCount}
+                              className="py-0 px-2 text-[11px] leading-5"
+                            />
+                          ) : null}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap w-[1%]">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Link
+                            href={`${unitBase}/clientes/${customer.id}`}
+                            className={cn(
+                              buttonVariants({
+                                variant: "outline",
+                                size: "sm",
+                              }),
+                              "min-h-8 h-8 px-2.5",
+                            )}
+                          >
+                            <span>Abrir ficha</span>
+                            <ArrowRight
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
                             />
-                            Reativar
-                          </>
+                          </Link>
+
+                          {canManage ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-8 h-8 px-2.5 text-muted-foreground hover:text-foreground"
+                              aria-label={
+                                customer.status === "active"
+                                  ? `Inativar ${customer.fullName}`
+                                  : `Reativar ${customer.fullName}`
+                              }
+                              onClick={() => setStatusTarget(customer)}
+                            >
+                              {customer.status === "active" ? (
+                                <>
+                                  <Archive
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Inativar
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Reativar
+                                </>
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+
+            {renderPaginationBar(
+              "border-t border-border bg-muted/30 px-4 py-2.5",
+            )}
+          </Card>
+
+          {/* Cards empilhados no mobile (< md) */}
+          <div className="space-y-2.5 md:hidden">
+            {data.items.map((customer) => (
+              <Card
+                key={customer.id}
+                className="transition-colors hover:border-primary/35"
+              >
+                <CardContent className="p-3.5">
+                  <div className="flex flex-col gap-3">
+                    <div className="min-w-0 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`${unitBase}/clientes/${customer.id}`}
+                          className="text-base font-semibold text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+                        >
+                          {customer.fullName}
+                        </Link>
+                        {customer.hasPendingCorrection ? (
+                          <PendingCorrectionBadge
+                            count={customer.openPendingsCount}
+                          />
+                        ) : null}
+                        {customer.status === "active" ? (
+                          <Badge variant="success">
+                            <CheckCircle2
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                            Ativo
+                          </Badge>
+                        ) : (
+                          <Badge variant="outline">
+                            <Archive className="h-3 w-3" aria-hidden="true" />
+                            Inativo
+                          </Badge>
                         )}
-                      </Button>
-                    ) : null}
+                        {customer.acquisitionOrigin ? (
+                          <Badge variant="secondary">
+                            {
+                              ACQUISITION_ORIGIN_LABELS[
+                                customer.acquisitionOrigin
+                              ]
+                            }
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5 font-medium tabular-nums",
+                            customer.contactStatus === "pending_phone"
+                              ? "text-[#9A3E00]"
+                              : "text-foreground/90",
+                          )}
+                        >
+                          <Phone
+                            className={cn(
+                              "h-3.5 w-3.5 shrink-0",
+                              customer.contactStatus === "pending_phone"
+                                ? "text-[#D97724]"
+                                : "text-primary",
+                            )}
+                            aria-hidden="true"
+                          />
+                          {customer.phoneDisplay}
+                        </span>
+                        {customer.email ? (
+                          <span className="inline-flex items-center gap-1.5 truncate max-w-full">
+                            <Mail
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            <span className="truncate">{customer.email}</span>
+                          </span>
+                        ) : null}
+                        {customer.originLocationName ? (
+                          <span className="inline-flex items-center gap-1">
+                            <MapPin
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                            Cadastro em {customer.originLocationName}
+                          </span>
+                        ) : null}
+                        <span>Desde {formatDatePtBr(customer.createdAt)}</span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2 shrink-0">
+                      <Link
+                        href={`${unitBase}/clientes/${customer.id}`}
+                        className={buttonVariants({
+                          variant: "outline",
+                          size: "sm",
+                        })}
+                      >
+                        <span>Abrir ficha</span>
+                        <ArrowRight
+                          className="h-3.5 w-3.5"
+                          aria-hidden="true"
+                        />
+                      </Link>
+
+                      {canManage ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => setStatusTarget(customer)}
+                        >
+                          {customer.status === "active" ? (
+                            <>
+                              <Archive
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Inativar
+                            </>
+                          ) : (
+                            <>
+                              <RotateCcw
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Reativar
+                            </>
+                          )}
+                        </Button>
+                      ) : null}
+                    </div>
                   </div>
-                </div>
-              </CardContent>
-            </Card>
-          ))}
+                </CardContent>
+              </Card>
+            ))}
 
-          {/* Paginação */}
-          {data.totalPages > 1 ? (
-            <nav
-              aria-label="Paginação de clientes"
-              className="flex flex-wrap items-center justify-between gap-3 pt-2"
-            >
-              <p className="text-xs text-muted-foreground">
-                Página {data.page} de {data.totalPages}
-              </p>
-              <div className="flex items-center gap-2">
-                {data.page > 1 ? (
-                  <Link
-                    href={buildUrl({ page: data.page - 1 })}
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                    })}
-                  >
-                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                    Anterior
-                  </Link>
-                ) : (
-                  <Button variant="outline" size="sm" disabled>
-                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                    Anterior
-                  </Button>
-                )}
-
-                {data.page < data.totalPages ? (
-                  <Link
-                    href={buildUrl({ page: data.page + 1 })}
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                    })}
-                  >
-                    Próxima
-                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                  </Link>
-                ) : (
-                  <Button variant="outline" size="sm" disabled>
-                    Próxima
-                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                  </Button>
-                )}
-              </div>
-            </nav>
-          ) : null}
-        </div>
+            {renderPaginationBar("pt-2")}
+          </div>
+        </>
       )}
 
       {/* Sheet de cadastro rápido de balcão */}

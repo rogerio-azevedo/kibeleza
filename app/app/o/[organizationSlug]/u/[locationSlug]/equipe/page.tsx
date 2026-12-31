@@ -38,6 +38,12 @@ function parseFilter<T extends string>(
   return fallback;
 }
 
+function parsePageSize(raw: string | undefined): 25 | 50 {
+  const parsed = Number(raw);
+  if (parsed === 50) return 50;
+  return 25;
+}
+
 async function TeamPageContent({
   params,
   searchParams,
@@ -50,6 +56,7 @@ async function TeamPageContent({
     escopo?: string;
     pendencias?: string;
     pagina?: string;
+    porPagina?: string;
   }>;
 }) {
   const [{ organizationSlug, locationSlug }, query] = await Promise.all([
@@ -105,6 +112,7 @@ async function TeamPageContent({
   );
   const pageNum = Number(query.pagina ?? "1");
   const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.floor(pageNum) : 1;
+  const pageSize = parsePageSize(query.porPagina);
   const canManage = scope.permissions.includes("team:manage");
 
   const [data, linkablePersons] = await Promise.all([
@@ -119,7 +127,7 @@ async function TeamPageContent({
         locationFilter,
         pendingFilter,
         page,
-        pageSize: 20,
+        pageSize,
       },
     }),
     canManage
@@ -158,6 +166,7 @@ export default function UnitTeamPage({
     escopo?: string;
     pendencias?: string;
     pagina?: string;
+    porPagina?: string;
   }>;
 }) {
   return (
@@ -166,7 +175,7 @@ export default function UnitTeamPage({
         <div className="space-y-4">
           <Skeleton className="h-10 w-64" />
           <Skeleton className="h-28 w-full" />
-          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-80 w-full" />
         </div>
       }
     >
