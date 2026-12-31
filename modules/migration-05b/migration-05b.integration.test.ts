@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import { Client } from "pg";
+import { applyLegacyCutoff, previewLegacyCutoff } from "@/modules/commissions/legacy-cutoff";
+import { DECLARED_SETTLED_REASON, DECLARED_DUE_REASON } from "@/modules/commissions/legacy-cutoff-labels";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,6 +9,7 @@ import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { closeDb, getDb } from "@/db";
 import {
+  auditEvents,
   cashSessions,
   commandItems,
   commandPayments,
@@ -1077,6 +1081,58 @@ describe("migration-05b — integration tests (PG descartável)", () => {
     expect(promo.promotedToDueTotalCents).toBe(4000);
     expect(promo.professionalConsumptionPostCutoffCount).toBe(1); // 12/11/2025 (R$ 35,00)
     expect(promo.professionalConsumptionPostCutoffCents).toBe(3500);
+    // Reproduz somente no ensaio isolado o estado importado anterior à classificação.
+    const pendingSeed = await db.update(commissionEntries).set({
+      status: "legacy_pending_reconciliation", dueCents: 0, forecastCents: 0
+    }).where(and(eq(commissionEntries.organizationId,tenant.orgAId),eq(commissionEntries.locationId,tenant.locAId),
+      eq(commissionEntries.isLegacyImport,true),eq(commissionEntries.legacyPaidFlag,false))).returning();
+    expect(pendingSeed).toHaveLength(2);
+    const c = new Client({connectionString: TEST_DATABASE_URL});
+    await c.connect();
+    try {
+      const scope = {organizationId:tenant.orgAId,locationId:tenant.locAId,organizationSlug:tenant.orgASlug,
+        locationSlug:tenant.locASlug,dueFrom:"2025-11-01",dueThrough:"2025-11-30",targetFingerprint:"synthetic"};
+      const beforePayments = await db.select().from(commandPayments);
+      const beforeLedger = await db.select().from(ledgerEntries);
+      const beforeReceivables = await db.select().from(receivables);
+      const beforePayouts = await db.select().from(commissionPayouts);
+      const beforeFiscal = await db.select().from(fiscalDocuments);
+      const beforeFuture = await previewLegacyCutoff(c,{...scope,dueThrough:"2025-10-31"}).catch(()=>null);
+      expect(beforeFuture).toBeNull(); // recorte inválido não consulta/grava
+      const preview = await previewLegacyCutoff(c,scope);
+      expect(preview).toMatchObject({historical:{count:1},current:{count:1,cents:4000},blocked:{count:0},sourcePaidConflict:{count:0}});
+      const approval={digest:preview.digest,confirmation:"CLASSIFICAR_COMISSOES_LEGADAS" as const,declarationRef:"synthetic-owner-declaration",
+        backupSha256:"a".repeat(64),backupRef:"synthetic-backup",backupVerifiedAt:new Date().toISOString()};
+      await expect(applyLegacyCutoff(c,scope,{...approval,digest:"b".repeat(64)})).rejects.toThrow(/divergiram/);
+      await expect(previewLegacyCutoff(c,{...scope,locationId:crypto.randomUUID()})).rejects.toThrow(/divergentes/);
+      expect(await applyLegacyCutoff(c,scope,approval)).toMatchObject({status:"applied"});
+      expect(await applyLegacyCutoff(c,scope,approval)).toMatchObject({status:"already_applied"});
+      const after=await db.select().from(commissionEntries).where(eq(commissionEntries.organizationId,tenant.orgAId));
+      const historical=after.find(e=>e.legacyPaidFlag===false && e.status==="settled");
+      const current=after.find(e=>e.legacyPaidFlag===false && e.status==="due");
+      expect(historical?.reason).toContain(DECLARED_SETTLED_REASON);
+      expect(current?.reason).toContain(DECLARED_DUE_REASON);
+      expect(current?.dueCents).toBe(4000);
+      const classified=await getCommissionsReport({actor:tenant.ownerActor,organizationSlug:tenant.orgASlug,locationSlug:tenant.locASlug,startDate:"2025-10-01",endDate:"2025-11-30"});
+      expect(classified.totals.totalDuePendingCents).toBe(4000);
+      expect(classified.totals.legacyPendingCount).toBe(0);
+      expect(classified.entries.find(e=>e.id===historical?.id)?.legacyDeclaredPaid).toBe(true);
+      const held=classified.entries.find(e=>e.id===current?.id)!;
+      expect(held.legacyHeldForDeduction).toBe(true);
+      await expect(createCommissionPayout({actor:tenant.ownerActor,organizationSlug:tenant.orgASlug,locationSlug:tenant.locASlug,
+        input:{professionalProfileId:held.professionalProfileId,entryIds:[held.id],tipIds:[],
+          expectedEntries:[{id:held.id,amountCents:held.dueCents,version:held.payoutVersion}],expectedTips:[]}})).rejects.toThrow(/consumo interno/);
+
+      expect(after.map(e=>e.payoutId).every(e=>e===null)).toBe(true);
+      expect(await db.select().from(commandPayments)).toEqual(beforePayments);
+      expect(await db.select().from(ledgerEntries)).toEqual(beforeLedger);
+      expect(await db.select().from(receivables)).toEqual(beforeReceivables);
+      expect(await db.select().from(commissionPayouts)).toEqual(beforePayouts);
+      expect(await db.select().from(fiscalDocuments)).toEqual(beforeFiscal);
+      expect(await db.select().from(auditEvents).where(eq(auditEvents.action,"commission.legacy_cutoff_classified"))).toHaveLength(2);
+      expect(await db.select().from(auditEvents).where(eq(auditEvents.action,"commission.legacy_cutoff_batch"))).toHaveLength(1);
+    } finally {await c.end();}
+
 
     // -----------------------------------------------------------------------
     // 6) Idempotência, convivência pós-virada e Rollback cirúrgico

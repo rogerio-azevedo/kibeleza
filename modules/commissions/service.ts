@@ -1,3 +1,4 @@
+import { DECLARED_SETTLED_REASON } from "./legacy-cutoff-labels";
 import "server-only";
 import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { and, asc, desc, eq, exists, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
@@ -864,7 +865,8 @@ export async function getCommissionsReport(params: {
       legacyPendingCount: toNumber(sql<number>`count(*) filter (where ${e.status}='legacy_pending_reconciliation')`),
       forecastCents: toNumber(sql<number>`coalesce(sum(${e.forecastCents}) filter (where ${e.status} not in ('settled','reversed','legacy_pending_reconciliation')),0)`),
       duePendingCents: toNumber(sql<number>`coalesce(sum(${e.dueCents}) filter (where ${e.status} not in ('settled','reversed','legacy_pending_reconciliation') and ${e.payoutId} is null),0)`),
-      payableEntryCount: toNumber(sql<number>`count(*) filter (where ${e.status} in ('due','adjusted') and ${e.payoutId} is null and ${e.dueCents}<>0)`),
+      legacyDueHeldCents: toNumber(sql<number>`coalesce(sum(${e.dueCents}) filter (where ${e.isLegacyImport} and ${e.status}='due' and ${e.payoutId} is null),0)`),
+      payableEntryCount: toNumber(sql<number>`count(*) filter (where not ${e.isLegacyImport} and ${e.status} in ('due','adjusted') and ${e.payoutId} is null and ${e.dueCents}<>0)`),
     }).from(e).where(and(...entryConditions)).groupBy(e.professionalProfileId);
     const tipAgg = await tx.select({
       id: t.professionalProfileId,
@@ -998,6 +1000,8 @@ export async function getCommissionsReport(params: {
     occurredDate: e.occurredDate,
     closedAt: e.closedAt.toISOString(),
     reason: e.reason,
+    legacyDeclaredPaid: e.isLegacyImport && e.legacyPaidFlag === false && e.status === "settled" && e.payoutId === null && Boolean(e.reason?.startsWith(DECLARED_SETTLED_REASON)),
+    legacyHeldForDeduction: e.isLegacyImport && e.status === "due" && e.payoutId === null,
   }));
 
   const tips: TipPayoutEntryDTO[] = tipRows.map((t) => ({
@@ -1082,6 +1086,7 @@ export async function getCommissionsReport(params: {
     item.forecastCents = e.forecastCents;
     item.duePendingCents = e.duePendingCents;
     item.payableEntryCount = e.payableEntryCount;
+    item.legacyDueHeldCents = e.legacyDueHeldCents;
     totals.totalCommissionNetCents += e.net;
     totals.totalBaseCents += e.grossBaseCents;
     totals.totalForecastCents += e.forecastCents;
@@ -1191,6 +1196,9 @@ export async function adjustCommissionEntry(
       );
     }
 
+    if (orig.isLegacyImport && orig.status === "due") {
+      throw new DomainError("CONFLICT", "Comissão legada devida aguarda conferência de consumo interno antes de ajuste ou repasse.");
+    }
     if (orig.status === "legacy_pending_reconciliation") {
       throw new DomainError(
         "VALIDATION_ERROR",
@@ -1360,6 +1368,13 @@ export async function createCommissionPayout(
       );
     }
 
+    const [legacyHeld] = await tx.select({ id: commissionEntries.id }).from(commissionEntries).where(and(
+      eq(commissionEntries.organizationId, scope.organizationId), eq(commissionEntries.locationId, scope.locationId),
+      eq(commissionEntries.professionalProfileId, professionalProfileId), eq(commissionEntries.isLegacyImport, true),
+      eq(commissionEntries.status, "due"), isNull(commissionEntries.payoutId),
+      sql`${commissionEntries.dueCents} > 0`
+    )).limit(1);
+    if (legacyHeld) throw new DomainError("CONFLICT", "Repasse aguarda a conferência dos descontos de consumo interno do legado.");
     const lockedEntries =
       entryIds.length > 0
         ? await tx
@@ -1388,6 +1403,7 @@ export async function createCommissionPayout(
     }
 
     for (const e of lockedEntries) {
+      if (e.isLegacyImport && e.status === "due") throw new DomainError("CONFLICT", "Comissão legada devida aguarda conferência dos descontos de consumo interno.");
       if (e.payoutId !== null || e.status === "settled") {
         throw new DomainError(
           "CONFLICT",

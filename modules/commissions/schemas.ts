@@ -289,6 +289,8 @@ export type CommissionEntryDTO = {
   occurredDate: string;
   closedAt: string;
   reason: string | null;
+  legacyDeclaredPaid?: boolean;
+  legacyHeldForDeduction?: boolean;
 };
 
 export type TipPayoutEntryDTO = {
@@ -336,6 +338,7 @@ export type CommissionProfessionalSummaryDTO = {
   reversedNetCents: number;
   legacyPendingCents: number;
   legacyPendingCount: number;
+  legacyDueHeldCents?: number;
   payableEntryCount: number;
   payableTipCount: number;
   tipsDueCents: number;

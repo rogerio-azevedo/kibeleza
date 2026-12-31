@@ -332,6 +332,7 @@ export function CommissionsReportManager({
     const entries = report.entries.filter(e =>
       e.professionalProfileId === professionalProfileId &&
       e.payoutId === null &&
+      !e.legacyHeldForDeduction &&
       (e.status === "due" || e.status === "adjusted") &&
       e.dueCents !== 0,
     );
@@ -416,6 +417,7 @@ export function CommissionsReportManager({
   }
 
   function payoutControl(p: CommissionProfessionalSummaryDTO) {
+    if (report.canManagePayouts && (p.legacyDueHeldCents ?? 0) > 0) return <span className="text-xs text-warning">Conferir abatimentos</span>;
     if (!report.canManagePayouts || (p.duePendingCents <= 0 && p.tipsDueCents <= 0) || (!p.payableEntryCount && !p.payableTipCount) || report.filters.status==="legacy_pending_reconciliation") return null;
     const page = pagePayoutCandidates(p.professionalProfileId);
     const totalCount = p.payableEntryCount + p.payableTipCount;
@@ -731,6 +733,13 @@ export function CommissionsReportManager({
         </p>
       ) : null}
 
+      {activeTab === "summary" && (summaryTotals.legacyPendingCount > 0 || summaryTotals.totalForecastCents !== 0) ? (
+        <p className="flex flex-wrap gap-x-3 text-xs text-muted-foreground">
+          {summaryTotals.legacyPendingCount > 0 ? <span className="text-warning">{summaryTotals.legacyPendingCount} lançamentos legados a conciliar · {formatCurrencyCentsPtBr(summaryTotals.totalLegacyPendingCents)} (não é dívida)</span> : null}
+          {summaryTotals.totalForecastCents !== 0 ? <span>Prevista, não devida: {formatCurrencyCentsPtBr(summaryTotals.totalForecastCents)}</span> : null}
+          <Link href={pageUrl("entries", 1)} onClick={()=>setActiveTab("entries")} className="font-medium text-primary hover:underline">Ver apurações</Link>
+        </p>
+      ) : null}
       {/* ABA 1: RESUMO POR PROFISSIONAL */}
       {activeTab === "summary" ? (
         visibility.visible.length === 0 ? (
@@ -750,9 +759,7 @@ export function CommissionsReportManager({
                   <TableHead className="hidden lg:table-cell text-right" title="Base de cálculo registrada no snapshot de cada serviço">Base apurada</TableHead>
                   <TableHead className="hidden lg:table-cell text-right" aria-sort={sortDirection==="desc"?"descending":"ascending"}>{sortCommissionButton()}</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Devida</TableHead>
-                  <TableHead className="hidden lg:table-cell text-right">Prevista</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Liquidada</TableHead>
-                  <TableHead className="hidden lg:table-cell text-right" title="Aguarda confirmação da última folha paga; não é dívida operacional.">Legado a conciliar</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Gorjetas devidas</TableHead>
                   {report.canManagePayouts ? <TableHead className="hidden lg:table-cell">Ações</TableHead> : null}
                 </TableRow>
@@ -770,16 +777,12 @@ export function CommissionsReportManager({
                         { label: "Base apurada", cents: summaryTotals.totalBaseCents },
                         { label: "Apurada", cents: summaryTotals.totalCommissionNetCents },
                         { label: "Devida", cents: summaryTotals.totalDuePendingCents, color: "text-warning" },
-                        { label: "Prevista", cents: summaryTotals.totalForecastCents, color: "text-info" },
                         { label: "Liquidada", cents: summaryTotals.totalSettledCents, color: "text-success" },
-                        { label: "Legado a conciliar", cents: summaryTotals.totalLegacyPendingCents, color: "text-warning" },
                         { label: "Gorjetas devidas", cents: summaryTotals.totalTipsDueCents },
                         { label: "Gorjetas repassadas", cents: summaryTotals.totalTipsSettledCents },
                       ].map(t => <div key={t.label} className="min-w-0">
                         <dt className="font-normal text-muted-foreground">{t.label}</dt>
                         <dd className={cn("tabular-nums break-words", t.color)}>{formatCurrencyCentsPtBr(t.cents)}</dd>
-                        {t.label === "Legado a conciliar" && summaryTotals.legacyPendingCount > 0
-                          ? <span className="text-[11px] font-normal text-warning">{summaryTotals.legacyPendingCount.toLocaleString("pt-BR")} lançamentos · não é dívida</span> : null}
                       </div>)}
                     </dl>
                     {summaryTotals.unconfiguredCount > 0 ? <p className="mt-1 text-xs font-normal text-warning">{summaryTotals.unconfiguredCount} sem regra</p> : null}
@@ -792,12 +795,7 @@ export function CommissionsReportManager({
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalBaseCents)}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalCommissionNetCents)}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{formatCurrencyCentsPtBr(summaryTotals.totalDuePendingCents)}</TableCell>
-                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-info">{formatCurrencyCentsPtBr(summaryTotals.totalForecastCents)}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-success">{formatCurrencyCentsPtBr(summaryTotals.totalSettledCents)}</TableCell>
-                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap" title="Aguarda confirmação da última folha paga; não entra em dívida, ajuste ou baixa.">
-                    <span className={cn(summaryTotals.legacyPendingCount > 0 && "text-warning")}>{formatCurrencyCentsPtBr(summaryTotals.totalLegacyPendingCents)}</span>
-                    {summaryTotals.legacyPendingCount > 0 ? <p className="text-[11px] font-normal text-warning">{summaryTotals.legacyPendingCount.toLocaleString("pt-BR")} · não é dívida</p> : null}
-                  </TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">
                     {formatCurrencyCentsPtBr(summaryTotals.totalTipsDueCents)}
                     <p className="text-[11px] font-normal text-muted-foreground">Repassadas: {formatCurrencyCentsPtBr(summaryTotals.totalTipsSettledCents)}</p>
@@ -818,14 +816,12 @@ export function CommissionsReportManager({
                     <TableCell className="lg:hidden align-top text-xs">
                       <dl className="space-y-1">
                         {[
-                          ["Apurada",p.commissionNetCents,"text-foreground"],["Devida",p.duePendingCents,"text-warning"],["Prevista",p.forecastCents,"text-info"],
+                          ["Apurada",p.commissionNetCents,"text-foreground"],["Devida",p.duePendingCents,"text-warning"],
                           ["Liquidada",p.settledCents,"text-success"],["Gorjetas devidas",p.tipsDueCents,"text-foreground"],
-                          ["Legado a conciliar",p.legacyPendingCents,"text-foreground"],
                         ].map(([label,cents,tone])=>(
                           <div key={String(label)}>
                             <dt className="text-muted-foreground">{label}</dt>
                             <dd className={cn("font-semibold tabular-nums whitespace-nowrap",String(tone))}>{formatCurrencyCentsPtBr(Number(cents))}</dd>
-                            {label==="Legado a conciliar"&&p.legacyPendingCount>0?<span className="text-[11px] text-muted-foreground">{p.legacyPendingCount} lançamentos</span>:null}
                           </div>
                         ))}
                       </dl>
@@ -835,12 +831,7 @@ export function CommissionsReportManager({
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.grossBaseCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{formatCurrencyCentsPtBr(p.commissionNetCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{formatCurrencyCentsPtBr(p.duePendingCents)}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-info">{formatCurrencyCentsPtBr(p.forecastCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-success">{formatCurrencyCentsPtBr(p.settledCents)}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">
-                      <span className={cn(p.legacyPendingCount > 0 && "text-warning")}>{formatCurrencyCentsPtBr(p.legacyPendingCents)}</span>
-                      {p.legacyPendingCount>0?<p className="text-[11px] text-muted-foreground">{p.legacyPendingCount} a conciliar</p>:null}
-                    </TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.tipsDueCents)}</TableCell>
                     {report.canManagePayouts ? <TableCell className="hidden lg:table-cell">{payoutControl(p)}</TableCell> : null}
                   </TableRow>
@@ -884,7 +875,7 @@ export function CommissionsReportManager({
                         {e.quantity > 1 ? ` (${e.quantity}x)` : ""}
                       </span>
                       <Badge variant={entryStatusBadgeVariant(e.status)}>
-                        {COMMISSION_ENTRY_STATUS_LABELS[e.status]}
+                        {e.legacyDeclaredPaid ? "Quitado por declaração" : COMMISSION_ENTRY_STATUS_LABELS[e.status]}
                       </Badge>
                       {e.entryKind !== "original" ? (
                         <Badge variant="outline">
@@ -954,7 +945,7 @@ export function CommissionsReportManager({
                           : ""}
                       {formatCurrencyCentsPtBr(Math.abs(e.commissionCents))}
                     </p>
-                    {report.canAdjust && e.entryKind === "original" && e.status !== "legacy_pending_reconciliation" ? (
+                    {report.canAdjust && e.entryKind === "original" && e.status !== "legacy_pending_reconciliation" && !e.legacyHeldForDeduction ? (
                       <Button
                         variant="outline"
                         size="sm"
