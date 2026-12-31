@@ -35,6 +35,9 @@ import { closeDb, getDb } from "@/db";
 import {
   account as accountTable,
   appointments,
+  commandItems,
+  commands,
+  professionalProfiles,
   locations,
   membershipAccessProfiles,
   memberships,
@@ -1171,4 +1174,87 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
     );
     expect(linkDenied.status).toBe(403);
   });
+  it("aplica busca, situação, data local e profissional antes da paginação de mais de 120 comandas, preservando escopo", async () => {
+    const db = getDb();
+    const base = {
+      organizationId: orgA.id,
+      locationId: locA1.id,
+      customerProfileId: customer1Id,
+      originType: "walk_in" as const,
+    };
+    const [older] = await db.insert(commands).values({
+      ...base, commandNumber: 1, status: "closed", financialStatus: "settled",
+      isLegacyImport: true, legacyCommandCode: "987654321",
+      openedAt: new Date("2026-07-16T02:59:00Z"),
+      closedAt: new Date("2026-07-16T03:00:00Z"),
+      subtotalServicesCents: 3500, grossSubtotalCents: 3500, netTotalCents: 3500,
+    }).returning({ id: commands.id });
+    await db.insert(commands).values(Array.from({ length: 130 }, (_, i) => ({
+      ...base, commandNumber: i + 2, openedAt: new Date("2026-07-16T04:00:00Z"),
+    })));
+    await db.update(commands).set({ status: "cancelled", cancellationReason: "Cancelamento sintético" })
+      .where(eq(commands.commandNumber, 2));
+    await db.update(commands).set({ status: "ready_for_payment" }).where(eq(commands.commandNumber, 3));
+    await db.insert(commands).values([
+      { ...base, commandNumber: 1, locationId: locA2.id },
+      { ...base, commandNumber: 500, customerProfileId: null,
+        commandKind: "professional_consumption", consumerProfessionalProfileId: prof1Id },
+    ]);
+    // Nome histórico diferente do atual: identidade por ID, não por texto.
+    await db.insert(commandItems).values({
+      organizationId: orgA.id, locationId: locA1.id, commandId: older.id,
+      itemType: "service", originType: "manual", serviceId: serviceEscovaId,
+      professionalProfileId: prof1Id, professionalNameSnapshot: "NOME HISTÓRICO",
+      descriptionSnapshot: "Serviço sintético", unitPriceCents: 3500,
+      grossAmountCents: 3500, netAmountCents: 3500,
+    });
+    await db.update(professionalProfiles).set({ status: "inactive" })
+      .where(eq(professionalProfiles.id, prof1Id));
+
+    const locParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug }) };
+    const list = async (query: string) => {
+      const res = await listCommandsRoute(jsonReq(`http://localhost/api/commands?${query}`, "GET", recepCookie), locParams);
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+
+    const first = await list("page=1&pageSize=50");
+    expect(first.total).toBe(131);
+    expect(first.totalPages).toBe(3);
+    expect(first.counts).toEqual({ all: 131, open: 128, closed: 1, cancelled: 1, ready_for_payment: 1 });
+    expect(first.commands).toHaveLength(50);
+    expect(first.commands[0].commandNumber).toBe(131);
+    expect(first.professionalOptions).toContainEqual(expect.objectContaining({ professionalProfileId: prof1Id }));
+    const second = await list("page=2&pageSize=50");
+    expect(second.commands).toHaveLength(50);
+    expect(second.commands[0].commandNumber).toBe(81);
+    const third = await list("page=99&pageSize=50");
+    expect(third.page).toBe(3);
+    expect(third.commands).toHaveLength(31);
+    expect(third.commands.at(-1).id).toBe(older.id);
+
+    const filtered = await list(`page=1&search=987654321&status=closed&professionalId=${prof1Id}&date=2026-07-15`);
+    expect(filtered.total).toBe(1);
+    expect(filtered.commands[0]).toMatchObject({ id: older.id, netTotalCents: 3500, professionalNames: ["NOME HISTÓRICO"], activeItemsCount: 1 });
+    expect(filtered.counts.all).toBe(131);
+    const sameDateNextDay = await list("page=1&date=2026-07-16");
+    expect(sameDateNextDay.total).toBe(130);
+    const cancelled = await list("page=1&status=cancelled");
+    expect(cancelled.total).toBe(1);
+    expect(cancelled.commands[0].commandNumber).toBe(2);
+    const open = await list("page=1&status=open");
+    expect(open.total).toBe(128);
+    const ready = await list("page=1&status=ready_for_payment");
+    expect(ready.total).toBe(1);
+    const denied = await list(`page=1&professionalId=${prof2Id}`);
+    expect(denied.total).toBe(0);
+    const byName = await list("page=1&search=mar%C3%ADa%20silva");
+    expect(byName.total).toBe(131);
+    const noWildcard = await list("page=1&search=%25");
+    expect(noWildcard.total).toBe(0);
+    const legacyShape = await list("search=987654321");
+    expect(Object.keys(legacyShape)).toEqual(["commands"]);
+    expect(legacyShape.commands[0].id).toBe(older.id);
+  });
+
 });

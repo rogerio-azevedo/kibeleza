@@ -476,6 +476,23 @@ export type CommandSummaryDTO = {
   version: number;
 };
 
+export type CommandListFilters = {
+  search?: string | null;
+  status?: CommandStatus | "all" | null;
+  dateIso?: string | null;
+  professionalProfileId?: string | null;
+};
+
+export type CommandListPageDTO = {
+  items: CommandSummaryDTO[];
+  total: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  counts: Record<CommandStatus | "all", number>;
+  professionalOptions: { professionalProfileId: string; displayName: string }[];
+};
+
 export type CommandDetailDTO = CommandSummaryDTO & {
   organizationName: string;
   locationTimezone: string;
