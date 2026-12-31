@@ -3,6 +3,8 @@ import { and, eq, gt, inArray, isNotNull, isNull, lte, ne, sql } from "drizzle-o
 import type { Database } from "@/db";
 import {
   appointments,
+  auditEvents,
+  cashSessions,
   commandHistoryEvents,
   commandItems,
   commandPayments,
@@ -17,6 +19,7 @@ import {
   fiscalProductProfiles,
   fiscalServiceProfiles,
   inventoryCounts,
+  invitations,
   ledgerEntries,
   legacyEntityMappings,
   legacyFiscalDocuments,
@@ -43,6 +46,11 @@ import {
 import type { PaymentMethodType } from "@/db/schema/payments";
 import { normalizeSearchText } from "@/lib/br-format";
 import { DomainError } from "@/lib/errors";
+import {
+  recordAuditEventInputSchema,
+  sanitizeAuditMetadata,
+  type AuditAction,
+} from "@/modules/audit/schemas";
 import { DEMO_ORGANIZATION_SLUGS } from "@/modules/migration-05a/constants";
 import {
   BASE_PAYMENT_METHOD_SPECS,
@@ -59,10 +67,380 @@ import {
   type Rollback05BResult,
 } from "./types";
 
-type DbOrTx = Pick<
+export type DbOrTx05B = Pick<
   Database,
   "select" | "selectDistinct" | "insert" | "update" | "delete" | "execute"
 >;
+
+type DbOrTx = DbOrTx05B;
+
+export type BaselineCounts05B = {
+  persons: number;
+  customersActive: number;
+  customersInactive: number;
+  professionalsActive: number;
+  professionalsInactive: number;
+  servicesActive: number;
+  servicesInactive: number;
+  productsActive: number;
+  productsInactive: number;
+  paymentMethods: number;
+  commandsCustomer: number;
+  commandsProfessionalConsumption: number;
+  commandItems: number;
+  commandPayments: number;
+  commissionEntriesSettled: number;
+  commissionEntriesPendingReconciliation: number;
+  commissionEntriesDueCentsSum: number;
+  legacyFiscalDocuments: number;
+  activeMappings: number;
+  fiscalDocuments: number;
+  fiscalJobs: number;
+  stockMovements: number;
+  cashSessions: number;
+  ledgerEntries: number;
+  receivables: number;
+  commissionPayouts: number;
+  invitations: number;
+};
+
+export async function acquireOrganization05BLock(
+  tx: DbOrTx,
+  organizationId: string,
+): Promise<void> {
+  await tx.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtext(${`migration_05b:${organizationId}`}))`,
+  );
+}
+
+async function insert05BAuditEvent(
+  tx: DbOrTx,
+  params: {
+    organizationId: string;
+    locationId: string;
+    actorUserId: string | null;
+    action: AuditAction;
+    targetType: string;
+    targetId: string | null;
+    outcome: "succeeded" | "denied" | "failed";
+    metadata: Record<string, unknown>;
+  },
+): Promise<void> {
+  const parsed = recordAuditEventInputSchema.parse(params);
+  await tx.insert(auditEvents).values({
+    organizationId: parsed.organizationId ?? null,
+    locationId: parsed.locationId ?? null,
+    actorUserId: parsed.actorUserId ?? null,
+    action: parsed.action,
+    targetType: parsed.targetType,
+    targetId: parsed.targetId ?? null,
+    outcome: parsed.outcome,
+    metadata: sanitizeAuditMetadata(parsed.metadata),
+  });
+}
+
+/**
+ * Coleta contagens estritamente agregadas do tenant/unidade (zero PII) para
+ * preflight, revalidação TOCTOU dentro do lock e conferência pós-escrita.
+ */
+export async function loadBaselineCountsFor05B(
+  tx: DbOrTx,
+  organizationId: string,
+  locationId: string,
+): Promise<BaselineCounts05B> {
+  const countOne = async (query: Promise<Array<{ cnt: number }>>): Promise<number> => {
+    const [row] = await query;
+    return Number(row?.cnt ?? 0);
+  };
+
+  const personsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(persons)
+      .where(eq(persons.organizationId, organizationId)),
+  );
+  const customersActive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(customerProfiles)
+      .where(
+        and(
+          eq(customerProfiles.organizationId, organizationId),
+          eq(customerProfiles.status, "active"),
+        ),
+      ),
+  );
+  const customersInactive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(customerProfiles)
+      .where(
+        and(
+          eq(customerProfiles.organizationId, organizationId),
+          eq(customerProfiles.status, "inactive"),
+        ),
+      ),
+  );
+  const professionalsActive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(professionalProfiles)
+      .where(
+        and(
+          eq(professionalProfiles.organizationId, organizationId),
+          eq(professionalProfiles.status, "active"),
+        ),
+      ),
+  );
+  const professionalsInactive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(professionalProfiles)
+      .where(
+        and(
+          eq(professionalProfiles.organizationId, organizationId),
+          eq(professionalProfiles.status, "inactive"),
+        ),
+      ),
+  );
+  const servicesActive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(services)
+      .where(
+        and(
+          eq(services.organizationId, organizationId),
+          eq(services.status, "active"),
+        ),
+      ),
+  );
+  const servicesInactive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(services)
+      .where(
+        and(
+          eq(services.organizationId, organizationId),
+          eq(services.status, "inactive"),
+        ),
+      ),
+  );
+  const productsActive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(products)
+      .where(
+        and(
+          eq(products.organizationId, organizationId),
+          eq(products.status, "active"),
+        ),
+      ),
+  );
+  const productsInactive = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(products)
+      .where(
+        and(
+          eq(products.organizationId, organizationId),
+          eq(products.status, "inactive"),
+        ),
+      ),
+  );
+  const paymentMethodsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(paymentMethods)
+      .where(
+        and(
+          eq(paymentMethods.organizationId, organizationId),
+          eq(paymentMethods.locationId, locationId),
+        ),
+      ),
+  );
+  const commandsCustomer = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commands)
+      .where(
+        and(
+          eq(commands.organizationId, organizationId),
+          eq(commands.locationId, locationId),
+          eq(commands.commandKind, "customer"),
+        ),
+      ),
+  );
+  const commandsProfessionalConsumption = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commands)
+      .where(
+        and(
+          eq(commands.organizationId, organizationId),
+          eq(commands.locationId, locationId),
+          eq(commands.commandKind, "professional_consumption"),
+        ),
+      ),
+  );
+  const commandItemsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commandItems)
+      .where(
+        and(
+          eq(commandItems.organizationId, organizationId),
+          eq(commandItems.locationId, locationId),
+        ),
+      ),
+  );
+  const commandPaymentsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commandPayments)
+      .where(
+        and(
+          eq(commandPayments.organizationId, organizationId),
+          eq(commandPayments.locationId, locationId),
+        ),
+      ),
+  );
+  const commissionEntriesSettled = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commissionEntries)
+      .where(
+        and(
+          eq(commissionEntries.organizationId, organizationId),
+          eq(commissionEntries.locationId, locationId),
+          eq(commissionEntries.status, "settled"),
+        ),
+      ),
+  );
+  const commissionEntriesPendingReconciliation = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commissionEntries)
+      .where(
+        and(
+          eq(commissionEntries.organizationId, organizationId),
+          eq(commissionEntries.locationId, locationId),
+          eq(commissionEntries.status, "legacy_pending_reconciliation"),
+        ),
+      ),
+  );
+  const [dueAgg] = await tx
+    .select({
+      total: sql<number>`coalesce(sum(${commissionEntries.dueCents}), 0)::bigint`,
+    })
+    .from(commissionEntries)
+    .where(
+      and(
+        eq(commissionEntries.organizationId, organizationId),
+        eq(commissionEntries.locationId, locationId),
+      ),
+    );
+  const legacyFiscalDocumentsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(legacyFiscalDocuments)
+      .where(
+        and(
+          eq(legacyFiscalDocuments.organizationId, organizationId),
+          eq(legacyFiscalDocuments.locationId, locationId),
+        ),
+      ),
+  );
+  const activeMappings = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(legacyEntityMappings)
+      .where(
+        and(
+          eq(legacyEntityMappings.organizationId, organizationId),
+          eq(legacyEntityMappings.sourceSystem, MIGRATION_05B_SOURCE_SYSTEM),
+          ne(legacyEntityMappings.resolutionStatus, "rolled_back"),
+        ),
+      ),
+  );
+  const fiscalDocumentsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(fiscalDocuments)
+      .where(eq(fiscalDocuments.organizationId, organizationId)),
+  );
+  const fiscalJobsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(fiscalJobs)
+      .where(eq(fiscalJobs.organizationId, organizationId)),
+  );
+  const stockMovementsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(stockMovements)
+      .where(eq(stockMovements.organizationId, organizationId)),
+  );
+  const cashSessionsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(cashSessions)
+      .where(eq(cashSessions.organizationId, organizationId)),
+  );
+  const ledgerEntriesCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(ledgerEntries)
+      .where(eq(ledgerEntries.organizationId, organizationId)),
+  );
+  const receivablesCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(receivables)
+      .where(eq(receivables.organizationId, organizationId)),
+  );
+  const commissionPayoutsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(commissionPayouts)
+      .where(eq(commissionPayouts.organizationId, organizationId)),
+  );
+  const invitationsCnt = await countOne(
+    tx
+      .select({ cnt: sql<number>`count(*)::int` })
+      .from(invitations)
+      .where(eq(invitations.organizationId, organizationId)),
+  );
+
+  return {
+    persons: personsCnt,
+    customersActive,
+    customersInactive,
+    professionalsActive,
+    professionalsInactive,
+    servicesActive,
+    servicesInactive,
+    productsActive,
+    productsInactive,
+    paymentMethods: paymentMethodsCnt,
+    commandsCustomer,
+    commandsProfessionalConsumption,
+    commandItems: commandItemsCnt,
+    commandPayments: commandPaymentsCnt,
+    commissionEntriesSettled,
+    commissionEntriesPendingReconciliation,
+    commissionEntriesDueCentsSum: Number(dueAgg?.total ?? 0),
+    legacyFiscalDocuments: legacyFiscalDocumentsCnt,
+    activeMappings,
+    fiscalDocuments: fiscalDocumentsCnt,
+    fiscalJobs: fiscalJobsCnt,
+    stockMovements: stockMovementsCnt,
+    cashSessions: cashSessionsCnt,
+    ledgerEntries: ledgerEntriesCnt,
+    receivables: receivablesCnt,
+    commissionPayouts: commissionPayoutsCnt,
+    invitations: invitationsCnt,
+  };
+}
 
 function chunkArray<T>(items: readonly T[], size = BULK_INSERT_CHUNK_SIZE): T[][] {
   const chunks: T[][] = [];
@@ -287,7 +665,7 @@ async function loadTenantIdsInternal(
 }
 
 export async function loadExistingTenantIdsFor05B(params: {
-  db: Database;
+  db: DbOrTx;
   organizationId: string;
   locationId: string;
 }): Promise<ExistingTenantIdsFor05B> {
@@ -305,10 +683,31 @@ export async function loadExistingTenantIdsFor05B(params: {
   };
 }
 
+export type ExecuteApplyRound2Hooks = {
+  extraOptionsSnapshot?: Record<string, unknown>;
+  extraAuditMetadata?: Record<string, unknown>;
+  recordAudit?: boolean;
+  validateInsideLock?: (ctx: {
+    tx: DbOrTx;
+    loaded: ExistingTenantIdsFor05B;
+    baselineCounts: BaselineCounts05B;
+    alreadyAppliedBatchId: string | null;
+  }) => void | Promise<void>;
+  verifyPostWriteInsideTx?: (ctx: {
+    preCounts: BaselineCounts05B;
+    postCounts: BaselineCounts05B;
+    created: ApplyRound2Result["created"];
+    reusedExisting: ApplyRound2Result["reusedExisting"];
+  }) => void;
+  _testInjectFailureAfterTable?: "products" | "services";
+};
+
 /**
  * Executa a Onda 1 (05A Rodada 2) em transação única e chunked:
- * - Clientes removidos (`inactive`) sem alterar ativos e limpando eventual CPF conflitante;
- * - Profissionais removidos (`inactive`, `acceptsBookings: false`, ZERO login/convite/papel/agenda);
+ * - Clientes removidos (`inactive`) sem alterar ativos e limpando eventual CPF conflitante
+ *   (reutiliza 100% quando já presentes via 05A);
+ * - Profissionais removidos (`inactive`, `acceptsBookings: false`, ZERO login/convite/papel/agenda;
+ *   reutiliza 100% quando já presentes via 05A);
  * - Serviços removidos descobertos no histórico (`inactive`, `bookable: false`);
  * - Produtos oficiais (`active`) + produto removido do histórico (`inactive`, ZERO `stock_movements`);
  * - Meios de pagamento base (reutiliza existentes quando já configurados na unidade).
@@ -319,11 +718,14 @@ export async function executeApplyRound2(params: {
   locationId: string;
   actorUserId?: string | null;
   plan: AnalyzedRound2Plan;
+  hooks?: ExecuteApplyRound2Hooks;
 }): Promise<ApplyRound2Result> {
-  const { db, organizationId, locationId, plan } = params;
+  const { db, organizationId, locationId, plan, hooks } = params;
   const actorUserId = params.actorUserId ?? null;
 
   return db.transaction(async (tx) => {
+    await acquireOrganization05BLock(tx, organizationId);
+
     const [existingBatch] = await tx
       .select({
         id: legacyMigrationBatches.id,
@@ -341,12 +743,45 @@ export async function executeApplyRound2(params: {
       )
       .limit(1);
 
+    if (existingBatch?.status === "applying") {
+      throw new DomainError(
+        "CONFLICT",
+        "Já existe uma aplicação 05A-R2 em andamento com o mesmo manifesto.",
+      );
+    }
+
+    const loaded = await loadTenantIdsInternal(tx, organizationId, locationId);
+    const preCounts =
+      hooks?.validateInsideLock || hooks?.verifyPostWriteInsideTx
+        ? await loadBaselineCountsFor05B(tx, organizationId, locationId)
+        : null;
+
+    if (hooks?.validateInsideLock) {
+      await hooks.validateInsideLock({
+        tx,
+        loaded,
+        baselineCounts: preCounts!,
+        alreadyAppliedBatchId: existingBatch?.id ?? null,
+      });
+    }
+
     if (existingBatch) {
-      if (existingBatch.status === "applying") {
-        throw new DomainError(
-          "CONFLICT",
-          "Já existe uma aplicação 05A-R2 em andamento com o mesmo manifesto.",
-        );
+      if (hooks?.recordAudit) {
+        await insert05BAuditEvent(tx, {
+          organizationId,
+          locationId,
+          actorUserId,
+          action: "migration.batch_applied",
+          targetType: "legacy_migration_batch",
+          targetId: existingBatch.id,
+          outcome: "succeeded",
+          metadata: {
+            wave: "05a_r2",
+            deduplicated: true,
+            manifestChecksum: plan.manifestChecksum,
+            ...(hooks.extraAuditMetadata ?? {}),
+          },
+        });
       }
       return {
         batchId: existingBatch.id,
@@ -389,13 +824,15 @@ export async function executeApplyRound2(params: {
         manifestChecksum: plan.manifestChecksum,
         sourceFilesMetadata: plan.sourceFiles,
         summary: plan.summary as Record<string, unknown>,
-        optionsSnapshot: { wave: "05a_r2" },
+        optionsSnapshot: {
+          wave: "05a_r2",
+          ...(hooks?.extraOptionsSnapshot ?? {}),
+        },
         createdByUserId: actorUserId,
       })
       .returning({ id: legacyMigrationBatches.id });
 
     const batchId = batch!.id;
-    const loaded = await loadTenantIdsInternal(tx, organizationId, locationId);
 
     // CPFs já existentes na organização (evita violação persons_org_cpf_uidx sem jamais mesclar)
     const cpfRows = await tx
@@ -898,8 +1335,20 @@ export async function executeApplyRound2(params: {
     for (const chunk of chunkArray(servicesToInsert)) {
       await tx.insert(services).values(chunk);
     }
+    if (hooks?._testInjectFailureAfterTable === "services") {
+      throw new DomainError(
+        "CONFLICT",
+        "Falha sintética injetada após services para teste de atomicidade R2.",
+      );
+    }
     for (const chunk of chunkArray(productsToInsert)) {
       await tx.insert(products).values(chunk);
+    }
+    if (hooks?._testInjectFailureAfterTable === "products") {
+      throw new DomainError(
+        "CONFLICT",
+        "Falha sintética injetada após products para teste de atomicidade R2.",
+      );
     }
     for (const chunk of chunkArray(paymentMethodsToInsert)) {
       await tx.insert(paymentMethods).values(chunk);
@@ -938,6 +1387,46 @@ export async function executeApplyRound2(params: {
         ),
       );
 
+    if (hooks?.verifyPostWriteInsideTx) {
+      const postCounts = await loadBaselineCountsFor05B(
+        tx,
+        organizationId,
+        locationId,
+      );
+      hooks.verifyPostWriteInsideTx({
+        preCounts: preCounts!,
+        postCounts,
+        created,
+        reusedExisting,
+      });
+    }
+
+    if (hooks?.recordAudit) {
+      await insert05BAuditEvent(tx, {
+        organizationId,
+        locationId,
+        actorUserId,
+        action: "migration.batch_applied",
+        targetType: "legacy_migration_batch",
+        targetId: batchId,
+        outcome: "succeeded",
+        metadata: {
+          wave: "05a_r2",
+          deduplicated: false,
+          manifestChecksum: plan.manifestChecksum,
+          customersRemovedCreated: created.customersRemoved,
+          customersReused: reusedExisting.customers,
+          professionalsRemovedCreated: created.professionalsRemoved,
+          professionalsReused: reusedExisting.professionals,
+          servicesRemovedCreated: created.servicesRemoved,
+          productsCreated: created.products,
+          paymentMethodsCreated: created.paymentMethods,
+          mappingsCreated: created.mappings,
+          ...(hooks.extraAuditMetadata ?? {}),
+        },
+      });
+    }
+
     return {
       batchId,
       status: "applied",
@@ -949,6 +1438,24 @@ export async function executeApplyRound2(params: {
     };
   });
 }
+
+export type ExecuteApplyHistory05BHooks = {
+  extraOptionsSnapshot?: Record<string, unknown>;
+  extraAuditMetadata?: Record<string, unknown>;
+  recordAudit?: boolean;
+  validateInsideLock?: (ctx: {
+    tx: DbOrTx;
+    loaded: ExistingTenantIdsFor05B;
+    baselineCounts: BaselineCounts05B;
+    alreadyAppliedBatchId: string | null;
+  }) => void | Promise<void>;
+  verifyPostWriteInsideTx?: (ctx: {
+    preCounts: BaselineCounts05B;
+    postCounts: BaselineCounts05B;
+    created: ApplyHistory05BResult["created"];
+  }) => void;
+  _testInjectFailureAfterTable?: "commands" | "command_items";
+};
 
 /**
  * Executa a Onda 3 (05B Histórico Integral ou 05C Delta) em transação única e chunked:
@@ -964,11 +1471,14 @@ export async function executeApplyHistory05B(params: {
   locationId: string;
   actorUserId?: string | null;
   plan: Analyzed05BPlan;
+  hooks?: ExecuteApplyHistory05BHooks;
 }): Promise<ApplyHistory05BResult> {
-  const { db, organizationId, locationId, plan } = params;
+  const { db, organizationId, locationId, plan, hooks } = params;
   const actorUserId = params.actorUserId ?? null;
 
   return db.transaction(async (tx) => {
+    await acquireOrganization05BLock(tx, organizationId);
+
     const [existingBatch] = await tx
       .select({
         id: legacyMigrationBatches.id,
@@ -986,12 +1496,46 @@ export async function executeApplyHistory05B(params: {
       )
       .limit(1);
 
+    if (existingBatch?.status === "applying") {
+      throw new DomainError(
+        "CONFLICT",
+        "Já existe uma importação 05B em andamento com o mesmo manifesto.",
+      );
+    }
+
+    const loaded = await loadTenantIdsInternal(tx, organizationId, locationId);
+    const preCounts =
+      hooks?.validateInsideLock || hooks?.verifyPostWriteInsideTx
+        ? await loadBaselineCountsFor05B(tx, organizationId, locationId)
+        : null;
+
+    if (hooks?.validateInsideLock) {
+      await hooks.validateInsideLock({
+        tx,
+        loaded,
+        baselineCounts: preCounts!,
+        alreadyAppliedBatchId: existingBatch?.id ?? null,
+      });
+    }
+
     if (existingBatch) {
-      if (existingBatch.status === "applying") {
-        throw new DomainError(
-          "CONFLICT",
-          "Já existe uma importação 05B em andamento com o mesmo manifesto.",
-        );
+      if (hooks?.recordAudit) {
+        await insert05BAuditEvent(tx, {
+          organizationId,
+          locationId,
+          actorUserId,
+          action: "migration.batch_applied",
+          targetType: "legacy_migration_batch",
+          targetId: existingBatch.id,
+          outcome: "succeeded",
+          metadata: {
+            wave: "05b",
+            batchKind: plan.batchKind,
+            deduplicated: true,
+            manifestChecksum: plan.manifestChecksum,
+            ...(hooks.extraAuditMetadata ?? {}),
+          },
+        });
       }
       return {
         batchId: existingBatch.id,
@@ -1025,8 +1569,6 @@ export async function executeApplyHistory05B(params: {
         summary: plan.summary,
       };
     }
-
-    const loaded = await loadTenantIdsInternal(tx, organizationId, locationId);
 
     // Carrega comandas legadas já importadas nesta organização (permite delta idempotente)
     const existingCmdRows = await tx
@@ -1240,6 +1782,7 @@ export async function executeApplyHistory05B(params: {
           includeOpen: plan.summary.includeOpen,
           includeDeniedFiscal: plan.summary.includeDeniedFiscal,
           monthsProcessed: plan.summary.monthsProcessed,
+          ...(hooks?.extraOptionsSnapshot ?? {}),
         },
         createdByUserId: actorUserId,
       })
@@ -1800,8 +2343,20 @@ export async function executeApplyHistory05B(params: {
     for (const chunk of chunkArray(commandsToInsert)) {
       await tx.insert(commands).values(chunk);
     }
+    if (hooks?._testInjectFailureAfterTable === "commands") {
+      throw new DomainError(
+        "CONFLICT",
+        "Falha sintética injetada após commands para teste de atomicidade 05B.",
+      );
+    }
     for (const chunk of chunkArray(itemsToInsert)) {
       await tx.insert(commandItems).values(chunk);
+    }
+    if (hooks?._testInjectFailureAfterTable === "command_items") {
+      throw new DomainError(
+        "CONFLICT",
+        "Falha sintética injetada após command_items para teste de atomicidade 05B.",
+      );
     }
     for (const chunk of chunkArray(paymentsToInsert)) {
       await tx.insert(commandPayments).values(chunk);
@@ -1852,6 +2407,45 @@ export async function executeApplyHistory05B(params: {
           eq(legacyMigrationBatches.id, batchId),
         ),
       );
+
+    if (hooks?.verifyPostWriteInsideTx) {
+      const postCounts = await loadBaselineCountsFor05B(
+        tx,
+        organizationId,
+        locationId,
+      );
+      hooks.verifyPostWriteInsideTx({
+        preCounts: preCounts!,
+        postCounts,
+        created,
+      });
+    }
+
+    if (hooks?.recordAudit) {
+      await insert05BAuditEvent(tx, {
+        organizationId,
+        locationId,
+        actorUserId,
+        action: "migration.batch_applied",
+        targetType: "legacy_migration_batch",
+        targetId: batchId,
+        outcome: "succeeded",
+        metadata: {
+          wave: "05b",
+          batchKind: plan.batchKind,
+          deduplicated: false,
+          manifestChecksum: plan.manifestChecksum,
+          commandsCreated: created.commands,
+          commandItemsCreated: created.commandItems,
+          commandPaymentsCreated: created.commandPayments,
+          commissionEntriesCreated: created.commissionEntries,
+          stagedUnmatchedCommissions: created.stagedUnmatchedCommissions,
+          legacyFiscalDocumentsCreated: created.legacyFiscalDocuments,
+          mappingsCreated: created.mappings,
+          ...(hooks.extraAuditMetadata ?? {}),
+        },
+      });
+    }
 
     return {
       batchId,
@@ -1905,6 +2499,8 @@ export async function executeRollback05B(params: {
   batchId: string;
   actorUserId?: string | null;
   reason: string;
+  recordAudit?: boolean;
+  extraAuditMetadata?: Record<string, unknown>;
 }): Promise<Rollback05BResult> {
   const reason = params.reason.trim();
   if (reason.length < 3) {
@@ -1915,6 +2511,8 @@ export async function executeRollback05B(params: {
   }
 
   return params.db.transaction(async (tx) => {
+    await acquireOrganization05BLock(tx, params.organizationId);
+
     const [batch] = await tx
       .select({
         id: legacyMigrationBatches.id,
@@ -2760,6 +3358,34 @@ export async function executeRollback05B(params: {
           eq(legacyMigrationBatches.id, params.batchId),
         ),
       );
+
+    if (params.recordAudit) {
+      await insert05BAuditEvent(tx, {
+        organizationId: orgId,
+        locationId: params.locationId,
+        actorUserId: params.actorUserId ?? null,
+        action: "migration.batch_rolled_back",
+        targetType: "legacy_migration_batch",
+        targetId: params.batchId,
+        outcome: "succeeded",
+        metadata: {
+          batchKind: batch.batchKind,
+          deletedCommands: deleted.commands,
+          deletedCommandItems: deleted.commandItems,
+          deletedCommandPayments: deleted.commandPayments,
+          deletedCommissionEntries: deleted.commissionEntries,
+          deletedLegacyFiscalDocuments: deleted.legacyFiscalDocuments,
+          deletedProducts: deleted.products,
+          deletedServices: deleted.services,
+          deletedPaymentMethods: deleted.paymentMethods,
+          deletedPersons: deleted.persons,
+          preservedCommands: preservedInUse.commands,
+          preservedPersons: preservedInUse.persons,
+          mappingsRolledBack: updatedMappings.length,
+          ...(params.extraAuditMetadata ?? {}),
+        },
+      });
+    }
 
     return {
       batchId: params.batchId,
