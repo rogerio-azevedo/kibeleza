@@ -57,6 +57,18 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Pacote pré-pago no checkout re
     };
     const input=(cmd:Awaited<ReturnType<typeof make>>,eligibilityId:string,payable:number)=>({expectedCommandVersion:cmd.command.version,checkoutIdempotencyKey:"pkg-checkout-"+cmd.command.id,expectedPayableCents:payable,packageSelections:cmd.items.map(i=>({commandItemId:i.id,eligibilityId,expectedItemQuantity:1,reason:"Sessão selecionada na comanda"}))});
     const close=(cmd:Awaited<ReturnType<typeof make>>,eligibilityId:string,payable:number)=>closeCommandCheckout({...context,commandId:cmd.command.id,input:input(cmd,eligibilityId,payable)});
+    // Fechar confirma a realização, mas jamais revive um agendamento cancelado/ausente.
+    for(const status of ["cancelled","no_show"] as const){
+      const blocked=await make([prof1]);
+      const [appt]=await db.insert(s.appointments).values({organizationId,locationId,customerProfileId:customer,professionalProfileId:prof1,serviceId:service,
+        startsAt:new Date("2026-12-31T15:00:00Z"),endsAt:new Date("2026-12-31T15:30:00Z"),timezone:"America/Cuiaba",serviceNameSnapshot:"Escova fixture",durationMinutesSnapshot:30,priceCentsSnapshot:7900,status,
+        ...(status==="cancelled"?{cancelledAt:new Date(),cancellationReason:"Cancelamento sintético"}:{})}).returning();
+      await db.update(s.commandItems).set({appointmentId:appt!.id,appointmentLinkActive:true,originType:"appointment"}).where(eq(s.commandItems.id,blocked.items[0]!.id));
+      await expect(close(blocked,e.id,0)).rejects.toThrow("agendamentos cancelados ou ausentes");
+      expect((await db.select().from(s.commandItems).where(eq(s.commandItems.id,blocked.items[0]!.id)))[0]).toMatchObject({servicePerformed:false,netAmountCents:7900});
+      expect(await db.select().from(s.packageSessionLedger).where(eq(s.packageSessionLedger.commandId,blocked.command.id))).toHaveLength(0);
+      expect(await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.commandId,blocked.command.id))).toHaveLength(0);
+    }
     const zero=await make([prof1]);
     vi.stubEnv("KB_PACKAGE_REDEMPTION_PILOT","off");
     await expect(close(zero,e.id,0)).rejects.toThrow("Piloto");
