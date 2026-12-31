@@ -52,6 +52,7 @@ import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import type { CommandStatus } from "@/db/schema/commands";
 import { cn } from "@/lib/cn";
 import { formatDateTimePtBr } from "@/lib/format";
@@ -79,9 +80,6 @@ import type {
 } from "@/modules/payments/schemas";
 import type { LocationServicesCatalogDTO } from "@/modules/services/schemas";
 import type { EligibleProfessionalDTO } from "@/modules/team/schemas";
-
-const selectClassName =
-  "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function statusVariant(
   status: CommandStatus,
@@ -181,9 +179,7 @@ export function CommandDetailManager({
   );
   const [addError, setAddError] = useState<string | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState("");
-  const [serviceSearch, setServiceSearch] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
-  const [productSearch, setProductSearch] = useState("");
   const [selectedProfId, setSelectedProfId] = useState("");
   const [addQty, setAddQty] = useState("1");
   const [addUnitPrice, setAddUnitPrice] = useState("");
@@ -242,8 +238,6 @@ export function CommandDetailManager({
 
   // Form field IDs
   const addSvcId = useId();
-  const addSvcSearchId = useId();
-  const addProdSearchId = useId();
   const addProdId = useId();
   const addProfId = useId();
   const addQtyId = useId();
@@ -289,18 +283,6 @@ export function CommandDetailManager({
     [products],
   );
 
-  const filteredResaleProducts = useMemo(() => {
-    const q = productSearch.trim().toLowerCase();
-    if (!q) return activeProducts;
-    return activeProducts.filter(
-      (p) =>
-        p.id === selectedProductId ||
-        p.name.toLowerCase().includes(q) ||
-        (p.sku?.toLowerCase().includes(q) ?? false) ||
-        (p.barcode?.toLowerCase().includes(q) ?? false),
-    );
-  }, [activeProducts, productSearch, selectedProductId]);
-
   const selectedAddProduct = useMemo(
     () => activeProducts.find((p) => p.id === selectedProductId) ?? null,
     [activeProducts, selectedProductId],
@@ -334,12 +316,10 @@ export function CommandDetailManager({
     setAddNotes("");
 
     if (mode === "service") {
-      setServiceSearch("");
       setSelectedServiceId("");
       setSelectedProfId("");
       setAddUnitPrice("");
     } else if (mode === "product") {
-      setProductSearch("");
       setSelectedProductId("");
       setSelectedProfId("");
       setAddUnitPrice("");
@@ -1539,90 +1519,47 @@ export function CommandDetailManager({
 
           {addMode === "service" ? (
             <>
-              <Field label="Buscar serviço" htmlFor={addSvcSearchId}>
-                <Input id={addSvcSearchId} type="search" placeholder="Nome do serviço" value={serviceSearch}
-                  onChange={e=>setServiceSearch(e.target.value)} />
-              </Field>
               <Field label="Serviço" htmlFor={addSvcId} required>
-                <select
-                  id={addSvcId}
-                  value={selectedServiceId}
-                  onChange={(e) => handleSelectAddService(e.target.value)}
-                  className={selectClassName}
-                >
-                  <option value="">Selecione o serviço</option>
-                  {activeServices.filter(s => s.id === selectedServiceId || s.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(serviceSearch.normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLowerCase())).map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.name} · {s.durationMinutes} min —{" "}
-                      {s.priceCents !== null
-                        ? formatCurrencyCentsPtBr(s.priceCents)
-                        : "Sob consulta"}
-                    </option>
-                  ))}
-                </select>
+                <SearchableCombobox id={addSvcId} required value={selectedServiceId}
+                  onValueChange={handleSelectAddService}
+                  placeholder="Digite o nome do serviço..."
+                  emptyMessage="Nenhum serviço encontrado."
+                  options={activeServices.map(s=>({
+                    value:s.id, label:s.name,
+                    detail:`${s.durationMinutes} min · ${s.priceCents !== null ? formatCurrencyCentsPtBr(s.priceCents) : "Sob consulta"}`,
+                  }))}
+                />
               </Field>
 
               <Field label="Profissional habilitado" htmlFor={addProfId} required>
-                <select
-                  id={addProfId}
-                  value={selectedProfId}
-                  onChange={(e) => handleSelectAddServiceProf(e.target.value)}
-                  className={selectClassName}
-                >
-                  <option value="">Selecione o profissional</option>
-                  {enabledProfsForSelectedService.map((l) => (
-                    <option
-                      key={l.professionalProfileId}
-                      value={l.professionalProfileId}
-                    >
-                      {l.professionalDisplayName} · {l.effectiveDurationMinutes} min
-                      {l.effectivePriceCents !== null
-                        ? ` (${formatCurrencyCentsPtBr(l.effectivePriceCents)})`
-                        : " (Sob consulta)"}
-                    </option>
-                  ))}
-                </select>
+                <SearchableCombobox id={addProfId} required value={selectedProfId}
+                  onValueChange={handleSelectAddServiceProf}
+                  disabled={!selectedServiceId}
+                  placeholder={selectedServiceId ? "Digite o nome do profissional..." : "Selecione o serviço primeiro"}
+                  emptyMessage="Nenhum profissional habilitado encontrado."
+                  options={enabledProfsForSelectedService.map(l=>({
+                    value:l.professionalProfileId, label:l.professionalDisplayName,
+                    detail:`${l.effectiveDurationMinutes} min · ${l.effectivePriceCents !== null ? formatCurrencyCentsPtBr(l.effectivePriceCents) : "Sob consulta"}`,
+                  }))}
+                />
               </Field>
             </>
           ) : null}
 
           {addMode === "product" ? (
             <>
-              <Field
-                label="Buscar por nome, SKU ou código de barras"
-                htmlFor={addProdSearchId}
-              >
-                <Input
-                  id={addProdSearchId}
-                  type="search"
-                  value={productSearch}
-                  onChange={(e) => setProductSearch(e.target.value)}
-                  placeholder="Digite para filtrar o catálogo de revenda..."
-                />
-              </Field>
-
               <Field label="Produto vendido" htmlFor={addProdId} required>
-                <select
-                  id={addProdId}
-                  value={selectedProductId}
-                  onChange={(e) => handleSelectAddProduct(e.target.value)}
-                  className={selectClassName}
-                >
-                  <option value="">Selecione o produto</option>
-                  {filteredResaleProducts.map((p) => {
-                    const unitShort = UNIT_META[p.stockUnit ?? "un"].shortLabel;
-                    const availStr =
-                      p.availableQtyMilli !== undefined
-                        ? ` · disp. ${formatQuantityMilliPtBr(p.availableQtyMilli)} ${unitShort}`
-                        : "";
-                    return (
-                      <option key={p.id} value={p.id}>
-                        {p.name} — {formatCurrencyCentsPtBr(p.priceCents)}
-                        {availStr}
-                      </option>
-                    );
-                  })}
-                </select>
+                <SearchableCombobox id={addProdId} required value={selectedProductId}
+                  onValueChange={handleSelectAddProduct}
+                  placeholder="Digite o nome, SKU ou código de barras..."
+                  emptyMessage="Nenhum produto encontrado."
+                  options={activeProducts.map(p=>({
+                    value:p.id, label:p.name,
+                    searchText:[p.sku,p.barcode].filter(Boolean).join(" "),
+                    detail:formatCurrencyCentsPtBr(p.priceCents)+(p.availableQtyMilli !== undefined
+                      ? ` · disp. ${formatQuantityMilliPtBr(p.availableQtyMilli)} ${UNIT_META[p.stockUnit ?? "un"].shortLabel}` : ""),
+                  }))}
+                />
               </Field>
 
               {selectedAddProduct &&
@@ -1639,53 +1576,24 @@ export function CommandDetailManager({
                 </Alert>
               ) : null}
 
-              <Field
-                label="Profissional que indicou/vendeu (opcional)"
-                htmlFor={addProfId}
-              >
-                <select
-                  id={addProfId}
-                  value={selectedProfId}
-                  onChange={(e) => setSelectedProfId(e.target.value)}
-                  className={selectClassName}
-                >
-                  <option value="">Sem vínculo de profissional</option>
-                  {professionals.map((p) => (
-                    <option
-                      key={p.professionalProfileId}
-                      value={p.professionalProfileId}
-                    >
-                      {p.displayName}
-                    </option>
-                  ))}
-                </select>
+              <Field label="Profissional que indicou/vendeu (opcional)" htmlFor={addProfId}>
+                <SearchableCombobox id={addProfId} value={selectedProfId}
+                  onValueChange={setSelectedProfId}
+                  placeholder="Sem vínculo de profissional"
+                  options={professionals.map(p=>({value:p.professionalProfileId, label:p.displayName}))}
+                />
               </Field>
             </>
           ) : null}
 
           {addMode === "tip" ? (
             <>
-              <Field
-                label="Profissional beneficiário"
-                htmlFor={addProfId}
-                required
-              >
-                <select
-                  id={addProfId}
-                  value={selectedProfId}
-                  onChange={(e) => setSelectedProfId(e.target.value)}
-                  className={selectClassName}
-                >
-                  <option value="">Selecione o profissional</option>
-                  {professionals.map((p) => (
-                    <option
-                      key={p.professionalProfileId}
-                      value={p.professionalProfileId}
-                    >
-                      {p.displayName}
-                    </option>
-                  ))}
-                </select>
+              <Field label="Profissional beneficiário" htmlFor={addProfId} required>
+                <SearchableCombobox id={addProfId} required value={selectedProfId}
+                  onValueChange={setSelectedProfId}
+                  placeholder="Digite o nome do profissional..."
+                  options={professionals.map(p=>({value:p.professionalProfileId, label:p.displayName}))}
+                />
               </Field>
 
               <Field label="Descrição (opcional)" htmlFor={addTipDescId}>
@@ -1877,25 +1785,19 @@ export function CommandDetailManager({
 
             {editingItem.itemType === "service" ? (
               <>
-                <Field
-                  label="Profissional executor"
-                  htmlFor={editProfIdField}
-                >
-                  <select
-                    id={editProfIdField}
-                    value={editProfId}
-                    onChange={(e) => setEditProfId(e.target.value)}
-                    className={selectClassName}
-                  >
-                    {enabledProfsForEditingService.map((l) => (
-                      <option
-                        key={l.professionalProfileId}
-                        value={l.professionalProfileId}
-                      >
-                        {l.professionalDisplayName}
-                      </option>
-                    ))}
-                  </select>
+                <Field label="Profissional executor" htmlFor={editProfIdField} required>
+                  <SearchableCombobox id={editProfIdField} required value={editProfId}
+                    onValueChange={setEditProfId}
+                    placeholder="Digite o nome do profissional..."
+                    options={[
+                      ...(editingItem.professionalProfileId && !enabledProfsForEditingService.some(l=>l.professionalProfileId === editingItem.professionalProfileId)
+                        ? [{ value:editingItem.professionalProfileId, label:editingItem.professionalNameSnapshot ?? "Profissional original", detail:"Vínculo original do item" }] : []),
+                      ...enabledProfsForEditingService.map(l=>({
+                        value:l.professionalProfileId, label:l.professionalDisplayName,
+                        detail:`${l.effectiveDurationMinutes} min · ${l.effectivePriceCents !== null ? formatCurrencyCentsPtBr(l.effectivePriceCents) : "Sob consulta"}`,
+                      })),
+                    ]}
+                  />
                 </Field>
                 {editProfId !== (editingItem.professionalProfileId ?? "") ? (
                   <Field
@@ -1966,7 +1868,7 @@ export function CommandDetailManager({
               variant="primary"
               size="md"
               className="w-full"
-              disabled={pending}
+              disabled={pending || (editingItem.itemType === "service" && !editProfId)}
               onClick={handleSubmitEditItem}
             >
               {pending ? "Salvando..." : "Salvar alterações do item"}
