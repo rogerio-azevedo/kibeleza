@@ -25,6 +25,7 @@ async function CommissionsPageContent({
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
   searchParams: Promise<{
     period?: string;
+    date?: string;
     startDate?: string;
     endDate?: string;
     professionalProfileId?: string;
@@ -73,7 +74,7 @@ async function CommissionsPageContent({
 
   if (!scope.permissions.includes("commissions:view_all") && scope.permissions.includes("commissions:view_own")) {
     let ownReport: Awaited<ReturnType<typeof getOwnCommissions>> | null = null;
-    try { ownReport = await getOwnCommissions({actor,organizationSlug,locationSlug,period:sp.period,page:Number(sp.entryPage??"1")}); }
+    try { ownReport = await getOwnCommissions({actor,organizationSlug,locationSlug,period:sp.period,date:sp.date,startDate:sp.startDate,endDate:sp.endDate,page:Number(sp.entryPage??"1")}); }
     catch(error) { if (!isDomainError(error) || error.code!=="FORBIDDEN") throw error; }
     return ownReport ? <OwnCommissions report={ownReport} baseHref={`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/comissoes`}/> : <AccessDeniedView/>;
   }

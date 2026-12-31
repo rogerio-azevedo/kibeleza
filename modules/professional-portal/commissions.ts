@@ -6,13 +6,30 @@ import type { AuthenticatedActor } from "@/modules/auth/session";
 import { requireLocationAccess } from "@/modules/authorization/service";
 import { DECLARED_SETTLED_REASON } from "@/modules/commissions/legacy-cutoff-labels";
 import { resolveCommissionReportPeriod } from "@/modules/commissions/period";
+import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { resolveActiveOwnProfessional } from "./service";
 
-export async function getOwnCommissions(params: { actor:AuthenticatedActor; organizationSlug:string; locationSlug:string; period?:string; page?:number; now?:Date }) {
+export async function getOwnCommissions(params: { actor:AuthenticatedActor; organizationSlug:string; locationSlug:string; period?:string; date?:string; startDate?:string; endDate?:string; page?:number; now?:Date }) {
   const scope = await requireLocationAccess({userId:params.actor.userId, organizationSlug:params.organizationSlug, locationSlug:params.locationSlug, requiredPermission:"commissions:view_own"});
   const own = await resolveActiveOwnProfessional({organizationId:scope.organizationId, locationId:scope.locationId, userId:params.actor.userId});
-  const period = resolveCommissionReportPeriod({period:params.period==="previous"?"previous":"current",timeZone:scope.locationTimezone,now:params.now});
-  const context = {period:period.period, ...period.range, professionalName: own?.displayName ?? null };
+  // The URL chooses a date window only. The identity and unit are always resolved
+  // through authorization, never from a professional supplied in query parameters.
+  const now = params.now ?? new Date();
+  const requestedDay = params.period === "day";
+  const period = resolveCommissionReportPeriod({
+    period: requestedDay || (params.period===undefined && (params.startDate!==undefined || params.endDate!==undefined)) ? "custom" : params.period,
+    startDate: requestedDay ? params.date : params.startDate,
+    endDate: requestedDay ? params.date : params.endDate,
+    timeZone: scope.locationTimezone,
+    now,
+  });
+  const context = {
+    period: requestedDay && period.period === "custom" ? "day" as const : period.period,
+    ...period.range,
+    today: getTodayIsoInTimeZone(scope.locationTimezone, now),
+    warning: period.warning,
+    professionalName: own?.displayName ?? null,
+  };
   const empty = {due:0,settled:0,legacy:0,declaredPaid:0,heldDue:0,tipsDue:0,tipsSettled:0,items:[],total:0,page:1,pages:1};
   if (!own) return {...context,...empty};
   const e = commissionEntries;

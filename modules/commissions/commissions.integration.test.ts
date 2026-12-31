@@ -1349,6 +1349,25 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(mobileReport.items.every(item=>item.amount===900||item.amount===600)).toBe(true);
     expect(await getOwnCommissions({...ownParams,period:"previous"})).toMatchObject({legacy:225000,due:0,settled:0,total:450,pages:18});
     expect(await getOwnCommissions({...ownParams,page:100})).toMatchObject({page:5,total:110,due:9000});
+    const day = await getOwnCommissions({...ownParams,period:"day",date:recentTime});
+    expect(day).toMatchObject({period:"day",startDate:recentTime,endDate:recentTime,due:9000,legacy:60000,settled:0,tipsDue:35000,total:110,pages:5,warning:null});
+    expect(day.items.every(item=>item.date===recentTime)).toBe(true);
+    expect(await getOwnCommissions({...ownParams,period:"day",date:recentTime,page:5})).toMatchObject({page:5,total:110,due:9000,tipsDue:35000});
+    expect(await getOwnCommissions({...ownParams,period:"day",date:legacyTime})).toMatchObject({period:"day",due:0,legacy:225000,tipsDue:0,total:450});
+    expect(await getOwnCommissions({...ownParams,period:"day",date:"2026-12-29"})).toMatchObject({period:"day",total:0,due:0,settled:0,legacy:0,tipsDue:0,items:[]});
+    const range=await getOwnCommissions({...ownParams,period:"custom",startDate:legacyTime,endDate:recentTime});
+    expect(range).toMatchObject({period:"custom",startDate:legacyTime,endDate:recentTime,total:560,due:9000,legacy:285000,tipsDue:35000,settled:0});
+    expect(range.items.every(item=>item.date>=legacyTime&&item.date<=recentTime)).toBe(true);
+    for (const invalid of [
+      {period:"day",date:"2026-02-30"}, {period:"day"},
+      {period:"custom",startDate:recentTime,endDate:legacyTime},
+      {period:"custom",startDate:legacyTime}, {startDate:legacyTime},
+    ]) {
+      expect(await getOwnCommissions({...ownParams,...invalid})).toMatchObject({period:"current",warning:expect.stringContaining("inválido"),total:110});
+    }
+    // Unidade ainda em 31/12 às 02:00 UTC de 01/01; não usar data UTC para os presets.
+    expect(await getOwnCommissions({...ownParams,now:new Date("2027-01-01T02:00:00Z")})).toMatchObject({today:"2026-12-31",startDate:"2026-12-16",endDate:"2026-12-31"});
+
     // Somente fixture sintética: estado pós declaração, sem criar repasse.
     await db.update(commissionEntries).set({status:"settled",reason:DECLARED_SETTLED_REASON})
       .where(and(eq(commissionEntries.organizationId,f.org.id),eq(commissionEntries.locationId,f.loc1.id),
@@ -1373,6 +1392,9 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     await expect(getOwnCommissions({...ownParams,organizationSlug:other.org.slug,locationSlug:other.loc1.slug})).rejects.toMatchObject({code:"FORBIDDEN"});
     const deniedActor=await requireAuthenticatedActor(new Headers({cookie:f.recepCookie}));
     await expect(getOwnCommissions({...ownParams,actor:deniedActor})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(getOwnCommissions({...ownParams,actor:deniedActor,period:"day",date:recentTime})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(getOwnCommissions({...ownParams,organizationSlug:other.org.slug,locationSlug:other.loc1.slug,period:"custom",startDate:legacyTime,endDate:recentTime})).rejects.toMatchObject({code:"FORBIDDEN"});
+
 
     // Inativar o profissional com dívida e legado apenas muda a apresentação:
     // histórico, totais gerais, repasse e acesso por ID permanecem preservados.
