@@ -42,11 +42,16 @@ export async function lockPackageBalanceTx(tx:PackageTx,scope:PackageScope,balan
   gate(b,"Saldo de pacote não encontrado nesta unidade.");
   return b;
 }
+async function contractLimits(tx:PackageTx,scope:PackageScope,b:{id:string;remainingSessions:number}){
+  const [row]=await tx.execute<{opening:number;lines:typeof s.packagePaidAllocations.$inferSelect["lines"]}>(sql`select a.total_sessions-a.historical_used_sessions opening,a.lines from package_paid_allocations a join package_contract_openings o on o.allocation_id=a.id and o.organization_id=a.organization_id and o.location_id=a.location_id where a.organization_id=${scope.organizationId} and a.location_id=${scope.locationId} and a.balance_id=${b.id} order by a.version desc limit 1`).then(r=>r.rows);
+  return {opening:row?.opening??b.remainingSessions,lines:row?.lines};
+}
 async function availability(tx:PackageTx,scope:PackageScope,b:{id:string;remainingSessions:number}){
+  const {opening}=await contractLimits(tx,scope,b);
   const [total]=await tx.select({used:sql<number>`coalesce(sum(case when ${s.packageSessionLedger.eventType}='redeem' then ${s.packageSessionLedger.sessions} else -${s.packageSessionLedger.sessions} end),0)::int`}).from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.locationId,scope.locationId),eq(s.packageSessionLedger.balanceId,b.id)));
   const used=total?.used??0;
-  gate(used>=0&&used<=b.remainingSessions,"Saldo de sessões inconsistente; revisão obrigatória.");
-  return b.remainingSessions-used;
+  gate(used>=0&&used<=opening,"Saldo de sessões inconsistente; revisão obrigatória.");
+  return opening-used;
 }
 function expiryAllowed(b:{expiryStatus:string;expiryDate:string|null},policy:"source_reported"|"explicit_no_expiry",date:string){
   gate(b.expiryStatus!=="review_required","Validade histórica exige revisão; não consumir.");
@@ -156,6 +161,13 @@ export async function redeemPackageSessionTx(tx:PackageTx,scope:PackageScope,raw
   gate(item.quantity%c.serviceUnits===0,"Quantidade do item não corresponde à composição de sessões.");
   const sessions=item.quantity/c.serviceUnits*c.sessionsPerRedemption,available=await availability(tx,scope,b);
   gate(sessions>0&&sessions<=available,"Saldo de sessões insuficiente.");
+  const limits=await contractLimits(tx,scope,b);
+  if(limits.lines){
+    const line=limits.lines.find(l=>l.serviceId===c.serviceId);
+    gate(line&&line.commissionRateBps!==null,"Serviço ou comissão contratual pendente.");
+    const used=(await tx.execute<{n:number}>(sql`select coalesce(sum(case when event_type='redeem' then sessions else -sessions end),0)::int n from package_session_ledger where organization_id=${scope.organizationId} and location_id=${scope.locationId} and balance_id=${b.id} and service_id=${c.serviceId}`)).rows[0]?.n??0;
+    gate(used>=0&&used+sessions<=line.totalSessions-line.historicalUsedSessions,"Saldo contratual deste serviço insuficiente.");
+  }
   const [event]=await tx.insert(s.packageSessionLedger).values({organizationId:scope.organizationId,locationId:scope.locationId,balanceId:b.id,catalogId:b.catalogId,customerProfileId:b.customerProfileId,compositionId:c.id,eligibilityId:e.id,serviceId:c.serviceId,commandId:command.id,commandItemId:item.id,eventType:"redeem",itemQuantity:item.quantity,serviceUnitsSnapshot:c.serviceUnits,sessionsPerRedemptionSnapshot:c.sessionsPerRedemption,sessions,idempotencyKey:input.idempotencyKey,actorUserId:scope.actorUserId,reason:input.reason}).returning();
   gate(event,"Resgate não gravado.");
   await audit(tx,scope,"package.session.redeemed",event.id,{balanceId:b.id,commandId:command.id,commandItemId:item.id,serviceId:c.serviceId,sessions,legacyPackageMarker:input.expectedLegacyPackageRef??null});
@@ -180,7 +192,7 @@ export async function reversePackageSessionTx(tx:PackageTx,scope:PackageScope,ra
   // For a closed command, external refund/fiscal/commission approval must happen first.
   gate(!item.servicePerformed&&((item.status==="removed"&&(command.status==="open"||command.status==="ready_for_payment"))||command.status==="cancelled"||(command.status==="closed"&&command.financialStatus==="refunded")),"Estorno exige serviço não realizado e cancelamento/remoção ou reembolso já confirmado.");
   const available=await availability(tx,scope,b);
-  gate(available+original.sessions<=b.remainingSessions,"Estorno excede saldo original.");
+  gate(available+original.sessions<=(await contractLimits(tx,scope,b)).opening,"Estorno excede saldo original.");
   const {id:_,occurredAt:__,actorUserId:___,idempotencyKey:____,reason:_____,eventType:______,reversalOfId:_______,...snapshot}=original;void _;void __;void ___;void ____;void _____;void ______;void _______;
   const [r]=await tx.insert(s.packageSessionLedger).values({...snapshot,eventType:"reverse",reversalOfId:original.id,idempotencyKey:input.idempotencyKey,actorUserId:scope.actorUserId,reason:input.reason}).returning();
   gate(r,"Estorno não gravado.");

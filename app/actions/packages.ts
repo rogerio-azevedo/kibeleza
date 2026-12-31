@@ -3,7 +3,7 @@ import {headers} from "next/headers";
 import {revalidatePath} from "next/cache";
 import {requireAuthenticatedActor} from "@/modules/auth/session";
 import {isDomainError} from "@/lib/errors";
-import {approvePackageAppointment,configurePackageSale,getAppointmentOperationalPackage,getOperationalCommandPackages} from "@/modules/package-balances/operational-service";
+import {approvePackageAppointment,previewPackageContract,configurePackageSale,getAppointmentOperationalPackage,getOperationalCommandPackages} from "@/modules/package-balances/operational-service";
 import type {PackageSetupInput} from "@/modules/package-balances/operational-contract";
 type Context={organizationSlug:string;locationSlug:string};
 const fail=(e:unknown)=>({ok:false as const,error:isDomainError(e)?e.message:"Operação de pacote bloqueada. Confira os dados e a autorização."});
@@ -18,4 +18,8 @@ export async function approvePackageAppointmentAction(p:Context&{appointmentId:s
 }
 export async function getOperationalCommandPackagesAction(p:Context&{commandId:string}){
   try{const actor=await requireAuthenticatedActor(await headers());return {ok:true as const,data:await getOperationalCommandPackages({...p,actor})};}catch(e){return fail(e);}
+}
+
+export async function previewPackageContractAction(p:Context&{input:PackageSetupInput}){
+  try{const actor=await requireAuthenticatedActor(await headers());return {ok:true as const,data:await previewPackageContract({...p,actor})};}catch(e){return fail(e);}
 }

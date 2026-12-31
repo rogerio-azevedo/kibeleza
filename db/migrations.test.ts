@@ -82,6 +82,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "organization_commission_settings",
         "organizations",
         "package_balance_eligibilities",
+        "package_contract_openings",
         "package_paid_allocations",
         "package_service_compositions",
         "package_session_ledger",
@@ -567,6 +568,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
 
       const down0021=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0021_package_session_redemption_down.sql"),"utf8");
       const down0022=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0022_package_paid_allocation_down.sql"),"utf8");
+      await pool.query(await readFile(path.resolve(process.cwd(),"drizzle/rollback/0023_package_contract_opening_down.sql"),"utf8"));
       await pool.query(down0022);
       await pool.query(down0021);
       await pool.query(down0020);

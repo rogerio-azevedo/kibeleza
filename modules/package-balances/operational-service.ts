@@ -9,7 +9,7 @@ import {getTodayIsoInTimeZone,utcToZonedDateMinute,isValidIsoDateString} from "@
 import {requireLocationAccess} from "@/modules/authorization/service";
 import type {AuthenticatedActor} from "@/modules/auth/session";
 import {approvePackageEligibilityTx,assertPackagePilot,packageRedemptionPilotEnabled,requirePackageActorTx,type PackageScope,type PackageTx} from "./redemption-core";
-import {approvePackagePaidAllocationTx,assertPaidAllocationReconciles} from "./paid-allocation";
+import {approvePackagePaidAllocationTx,assertCurrentAllocation,readContractOpening,contractOpeningPreview} from "./paid-allocation";
 import type {PackageUseOption,PackageAppointmentOperational,PackageCommandContext,PackageSetupInput} from "./operational-contract";
 type ReadDb=Pick<Database,"select"|"execute">;
 type Scope=Pick<PackageScope,"organizationId"|"locationId"> & {locationTimezone:string};
@@ -29,11 +29,11 @@ export async function eligibleOptions(db:ReadDb,scope:Scope,customerId:string,se
     if(!(b.expiryStatus==="not_reported"&&e.expiryPolicy==="explicit_no_expiry"&&b.expiryDate===null)&&!(b.expiryStatus==="reported"&&e.expiryPolicy==="source_reported"&&b.expiryDate&&isValidIsoDateString(b.expiryDate)&&today<=b.expiryDate))continue;
     const [a]=await db.select().from(s.packagePaidAllocations).where(and(eq(s.packagePaidAllocations.organizationId,scope.organizationId),eq(s.packagePaidAllocations.locationId,scope.locationId),eq(s.packagePaidAllocations.balanceId,b.id))).orderBy(desc(s.packagePaidAllocations.version)).limit(1);
     if(!a)continue;
-    try{assertPaidAllocationReconciles(b,{balanceId:b.id,mode:a.mode,confirmedNetPaidCents:a.netPaidCents,evidence:a.evidence,lines:a.lines});}catch{continue;}
-    const line=a.lines.find(l=>l.serviceId===e.serviceId);if(!line)continue;
+    let position;try{position=assertCurrentAllocation(b,a,await readContractOpening(db,scope,a.id));}catch{continue;}
+    const line=a.lines.find(l=>l.serviceId===e.serviceId);if(!line||line.commissionRateBps===null)continue;
     const [used]=await db.select({n:sql<number>`coalesce(sum(case when ${s.packageSessionLedger.eventType}='redeem' then ${s.packageSessionLedger.sessions} else -${s.packageSessionLedger.sessions} end),0)::int`}).from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.locationId,scope.locationId),eq(s.packageSessionLedger.balanceId,b.id)));
     const usedSlots=await db.execute<{n:number}>(sql`select coalesce(sum(jsonb_array_length(v.ordinals)),0)::int n from package_session_value_snapshots v where v.organization_id=${scope.organizationId} and v.location_id=${scope.locationId} and v.allocation_id=${a.id} and v.service_id=${e.serviceId} and not exists(select 1 from package_session_ledger r where r.organization_id=v.organization_id and r.reversal_of_id=v.redemption_id)`);
-    const availableSessions=b.remainingSessions-(used?.n??0),availableServiceSessions=line.totalSessions-line.historicalUsedSessions-(usedSlots.rows[0]?.n??0);
+    const availableSessions=position.remainingSessions-(used?.n??0),availableServiceSessions=line.totalSessions-line.historicalUsedSessions-(usedSlots.rows[0]?.n??0);
     if(availableSessions<c.sessionsPerRedemption||availableServiceSessions<c.sessionsPerRedemption)continue;
     out.push({eligibilityId:e.id,balanceId:b.id,description:b.description,serviceId:e.serviceId,serviceUnits:c.serviceUnits,sessionsPerRedemption:c.sessionsPerRedemption,availableSessions,availableServiceSessions});
   }
@@ -127,14 +127,30 @@ export async function getOperationalCommandPackages(params:Context&{commandId:st
   return out;
 }
 
+const setupSchema=z.object({balanceId:z.uuid(),mode:z.enum(["homogeneous","explicit_multiservice"]),confirmedNetPaidCents:z.number().int().positive(),expiryPolicy:z.enum(["source_reported","explicit_no_expiry"]),evidence:z.string().trim().min(8).max(600),
+    contract:z.object({checkedDate:z.string(),discrepancyReason:z.string().trim().min(8).max(600),previewDigest:z.string().regex(/^[a-f0-9]{64}$/)}).strict().optional(),
+    lines:z.array(z.object({serviceId:z.uuid(),serviceUnits:z.number().int().min(1).max(100),sessionsPerRedemption:z.number().int().min(1).max(100),totalSessions:z.number().int().positive(),historicalUsedSessions:z.number().int().nonnegative(),netPaidCents:z.number().int().nonnegative(),commissionRateBps:z.number().int().min(0).max(10000).nullable()}).strict()).min(1).max(20)}).strict();
+function paidInput(i:PackageSetupInput){return {balanceId:i.balanceId,mode:i.mode,confirmedNetPaidCents:i.confirmedNetPaidCents,evidence:i.evidence,lines:i.lines.map(({serviceId,totalSessions,historicalUsedSessions,netPaidCents,commissionRateBps})=>({serviceId,totalSessions,historicalUsedSessions,netPaidCents,commissionRateBps}))};}
+export async function previewPackageContract(params:Context&{input:PackageSetupInput}){
+  const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"services:manage"});
+  const sc={...scope,actorUserId:params.actor.userId};assertPackagePilot(sc);
+  const i=setupSchema.parse(params.input);
+  gate(i.contract&&i.lines.every(l=>l.serviceUnits===1&&l.sessionsPerRedemption===1),"Conferência contratual exige uma sessão por serviço realizado.");
+  return getDb().transaction(async tx=>{
+    await requirePackageActorTx(tx,sc,"services:manage",true);
+    const [b]=await tx.select().from(s.legacyPackageBalances).where(and(eq(s.legacyPackageBalances.organizationId,scope.organizationId),eq(s.legacyPackageBalances.locationId,scope.locationId),eq(s.legacyPackageBalances.id,i.balanceId)));
+    gate(b,"Saldo não encontrado.");
+    return contractOpeningPreview(b,paidInput(i),i.contract!);
+  },{accessMode:"read only"});
+}
 export async function configurePackageSale(params:Context&{input:PackageSetupInput}){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"services:manage"});
   const sc={...scope,actorUserId:params.actor.userId};assertPackagePilot(sc);
-  const i=z.object({balanceId:z.uuid(),mode:z.enum(["homogeneous","explicit_multiservice"]),confirmedNetPaidCents:z.number().int().positive(),expiryPolicy:z.enum(["source_reported","explicit_no_expiry"]),evidence:z.string().trim().min(8).max(600),
-    lines:z.array(z.object({serviceId:z.uuid(),serviceUnits:z.number().int().min(1).max(100),sessionsPerRedemption:z.number().int().min(1).max(100),totalSessions:z.number().int().positive(),historicalUsedSessions:z.number().int().nonnegative(),netPaidCents:z.number().int().positive(),commissionRateBps:z.number().int().min(0).max(10000)}).strict()).min(1).max(20)}).strict().parse(params.input);
+  const i=setupSchema.parse(params.input);
+  gate(!i.contract||i.lines.every(l=>l.serviceUnits===1&&l.sessionsPerRedemption===1),"Abertura contratual exige uma sessão por serviço realizado.");
   return getDb().transaction(async tx=>{
     for(const l of i.lines)await approvePackageEligibilityTx(tx,sc,{balanceId:i.balanceId,serviceId:l.serviceId,serviceUnits:l.serviceUnits,sessionsPerRedemption:l.sessionsPerRedemption,expiryPolicy:i.expiryPolicy,compositionEvidence:i.evidence,balanceEvidence:i.evidence});
-    return approvePackagePaidAllocationTx(tx,sc,{balanceId:i.balanceId,mode:i.mode,confirmedNetPaidCents:i.confirmedNetPaidCents,evidence:i.evidence,lines:i.lines.map(({serviceId,totalSessions,historicalUsedSessions,netPaidCents,commissionRateBps})=>({serviceId,totalSessions,historicalUsedSessions,netPaidCents,commissionRateBps}))});
+    return approvePackagePaidAllocationTx(tx,sc,paidInput(i),i.contract);
   });
 }
 export async function getPackageSetupData(params:Context&{balanceId:string}){

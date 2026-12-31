@@ -11,8 +11,10 @@ import { z } from "zod";
 
 type Context={actor:AuthenticatedActor;organizationSlug:string;locationSlug:string};
 // Historical opening position remains untouched. Operational movement is count only.
-const operationalRemaining=sql<number>`${legacyPackageBalances.remainingSessions} - coalesce((select sum(case when r.event_type='redeem' then r.sessions else -r.sessions end) from package_session_ledger r where r.organization_id=${legacyPackageBalances.organizationId} and r.location_id=${legacyPackageBalances.locationId} and r.balance_id=${legacyPackageBalances.id}),0)::int`.mapWith(Number);
-const operationalUsed=sql<number>`${legacyPackageBalances.totalSessions}-(${operationalRemaining})`.mapWith(Number);
+const contractTotal=sql<number>`coalesce((select a.total_sessions from package_paid_allocations a join package_contract_openings o on o.allocation_id=a.id and o.organization_id=a.organization_id and o.location_id=a.location_id where a.organization_id="legacy_package_balances"."organization_id" and a.location_id="legacy_package_balances"."location_id" and a.balance_id="legacy_package_balances"."id" order by a.version desc limit 1),"legacy_package_balances"."total_sessions")`.mapWith(Number);
+const contractRemaining=sql<number>`coalesce((select a.total_sessions-a.historical_used_sessions from package_paid_allocations a join package_contract_openings o on o.allocation_id=a.id and o.organization_id=a.organization_id and o.location_id=a.location_id where a.organization_id="legacy_package_balances"."organization_id" and a.location_id="legacy_package_balances"."location_id" and a.balance_id="legacy_package_balances"."id" order by a.version desc limit 1),"legacy_package_balances"."remaining_sessions")`.mapWith(Number);
+const operationalRemaining=sql<number>`${contractRemaining} - coalesce((select sum(case when r.event_type='redeem' then r.sessions else -r.sessions end) from package_session_ledger r where r.organization_id="legacy_package_balances"."organization_id" and r.location_id="legacy_package_balances"."location_id" and r.balance_id="legacy_package_balances"."id"),0)::int`.mapWith(Number);
+const operationalUsed=sql<number>`${contractTotal}-(${operationalRemaining})`.mapWith(Number);
 export async function listCustomerPackageBalances(params:Context & {customerProfileId:string}){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"clients:view"});
   const id=z.uuid().safeParse(params.customerProfileId);
@@ -20,7 +22,7 @@ export async function listCustomerPackageBalances(params:Context & {customerProf
   const db=getDb();
   const [customer]=await db.select({id:customerProfiles.id}).from(customerProfiles).where(and(eq(customerProfiles.organizationId,scope.organizationId),eq(customerProfiles.id,id.data)));
   if(!customer) throw new DomainError("NOT_FOUND","Cliente não encontrado neste salão.");
-  return db.select({id:legacyPackageBalances.id,description:legacyPackageBalances.description,totalSessions:legacyPackageBalances.totalSessions,usedSessions:operationalUsed,remainingSessions:operationalRemaining,originRemainingSessions:legacyPackageBalances.remainingSessions,creditCents:legacyPackageBalances.creditCents,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus}).from(legacyPackageBalances).where(and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,customer.id))).orderBy(asc(legacyPackageBalances.description),asc(legacyPackageBalances.id));
+  return db.select({id:legacyPackageBalances.id,description:legacyPackageBalances.description,totalSessions:contractTotal,usedSessions:operationalUsed,remainingSessions:operationalRemaining,originRemainingSessions:legacyPackageBalances.remainingSessions,creditCents:legacyPackageBalances.creditCents,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus}).from(legacyPackageBalances).where(and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,customer.id))).orderBy(asc(legacyPackageBalances.description),asc(legacyPackageBalances.id));
 }
 export async function listLegacyPackageCatalog(params:Context){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"services:view"});
@@ -68,7 +70,7 @@ export async function getAppointmentPackagePreview(params:Context & {appointment
 
 const packageBalanceColumns={
   id:legacyPackageBalances.id,description:legacyPackageBalances.description,
-  totalSessions:legacyPackageBalances.totalSessions,usedSessions:operationalUsed,
+  totalSessions:contractTotal,usedSessions:operationalUsed,
   remainingSessions:operationalRemaining,originRemainingSessions:legacyPackageBalances.remainingSessions,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus,
 };
 

@@ -93,7 +93,7 @@ export const packageSessionLedger=pgTable("package_session_ledger",{
 ]);
 
 /** Reviewed financial allocation of a prepaid LEGACY sale. Not a revenue/receivable. */
-export type PackagePaidAllocationLine={serviceId:string;totalSessions:number;historicalUsedSessions:number;netPaidCents:number;commissionRateBps:number};
+export type PackagePaidAllocationLine={serviceId:string;totalSessions:number;historicalUsedSessions:number;netPaidCents:number;commissionRateBps:number|null};
 export const packagePaidAllocations=pgTable("package_paid_allocations",{
   id:uuid("id").defaultRandom().primaryKey(),organizationId:uuid("organization_id").notNull(),locationId:uuid("location_id").notNull(),
   balanceId:uuid("balance_id").notNull(),catalogId:uuid("catalog_id").notNull(),customerProfileId:uuid("customer_profile_id").notNull(),
@@ -130,4 +130,19 @@ export const packageSessionValueSnapshots=pgTable("package_session_value_snapsho
   foreignKey({name:"pkg_value_commission_fk",columns:[t.organizationId,t.commissionEntryId],foreignColumns:[commissionEntries.organizationId,commissionEntries.id]}).onDelete("restrict"),
   index("pkg_value_alloc_idx").on(t.organizationId,t.locationId,t.allocationId),
   check("pkg_value_amount_chk",sql`${t.baseCents}>=0 and jsonb_typeof(${t.ordinals})='array' and jsonb_array_length(${t.ordinals})>0`),
+]);
+
+/** Contract reconciliation is append-only and linked to the exact paid allocation.
+ * The imported source is immutable; its counts/amounts remain available for audit. */
+export const packageContractOpenings=pgTable("package_contract_openings",{
+  id:uuid("id").defaultRandom().primaryKey(),organizationId:uuid("organization_id").notNull(),locationId:uuid("location_id").notNull(),
+  balanceId:uuid("balance_id").notNull(),catalogId:uuid("catalog_id").notNull(),customerProfileId:uuid("customer_profile_id").notNull(),allocationId:uuid("allocation_id").notNull(),
+  checkedDate:text("checked_date").notNull(),sourceSnapshot:jsonb("source_snapshot").$type<{totalSessions:number;usedSessions:number;remainingSessions:number;saleValueCents:number|null;creditCents:number|null}>().notNull(),
+  discrepancyReason:text("discrepancy_reason").notNull(),previewDigest:text("preview_digest").notNull(),approvedByUserId:text("approved_by_user_id").notNull(),
+  approvedAt:timestamp("approved_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[
+  unique("pkg_open_alloc_uq").on(t.organizationId,t.locationId,t.allocationId),
+  index("pkg_open_balance_idx").on(t.organizationId,t.locationId,t.balanceId),
+  foreignKey({name:"pkg_open_alloc_fk",columns:[t.organizationId,t.locationId,t.allocationId,t.balanceId,t.catalogId,t.customerProfileId],foreignColumns:[packagePaidAllocations.organizationId,packagePaidAllocations.locationId,packagePaidAllocations.id,packagePaidAllocations.balanceId,packagePaidAllocations.catalogId,packagePaidAllocations.customerProfileId]}).onDelete("restrict"),
+  check("pkg_open_evidence_chk",sql`length(btrim(${t.discrepancyReason}))>=8 and length(btrim(${t.approvedByUserId}))>0 and ${t.previewDigest} ~ '^[a-f0-9]{64}$' and jsonb_typeof(${t.sourceSnapshot})='object'`),
 ]);
