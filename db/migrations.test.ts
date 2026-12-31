@@ -1,4 +1,4 @@
-import { readFile } from "node:fs/promises";
+import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
 import { Pool } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
@@ -521,13 +521,38 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
       await expect(pool.query(down0026)).rejects.toThrow(/Rollback 0026 bloqueado/);
+      // Associações de convites profissionais: FK composta, papel correto,
+      // reserva única pendente e compatibilidade com convite pré-migração.
+      const invitationSql = `INSERT INTO invitations
+        (organization_id,location_id,professional_profile_id,scope_type,email,role_code,token_hash,invited_by_user_id,expires_at)
+        VALUES ($1,$2,$3,'location',$4,$5,$6,'u-fk-test',now()+interval '1 day')`;
+      await expect(pool.query(invitationSql,
+        [orgB.rows[0]!.id,locB.rows[0]!.id,profA.rows[0]!.id,"foreign-invite@example.test","profissional","foreign-token"]
+      )).rejects.toThrow(/invitations_org_professional_fk/);
+      await expect(pool.query(invitationSql,
+        [orgA.rows[0]!.id,locA.rows[0]!.id,profA.rows[0]!.id,"wrong-role@example.test","recepcionista","wrong-role-token"]
+      )).rejects.toThrow(/invitations_professional_scope_chk/);
+      await pool.query(invitationSql,
+        [orgA.rows[0]!.id,locA.rows[0]!.id,profA.rows[0]!.id,"linked-invite@example.test","profissional","linked-token"]);
+      await expect(pool.query(invitationSql,
+        [orgA.rows[0]!.id,locA.rows[0]!.id,profA.rows[0]!.id,"another-invite@example.test","profissional","another-token"]
+      )).rejects.toThrow(/invitations_pending_professional_uidx/);
+      await pool.query(invitationSql,
+        [orgA.rows[0]!.id,locA.rows[0]!.id,null,"legacy-invite@example.test","profissional","legacy-token"]);
+      const rollbackDir = path.resolve(process.cwd(),"drizzle/rollback");
+      const invitationDownFiles = (await readdir(rollbackDir)).filter(name=>name.endsWith("_professional_invitation_link_down.sql"));
+      expect(invitationDownFiles).toHaveLength(1);
+      const downProfessionalInvitation = await readFile(path.join(rollbackDir,invitationDownFiles[0]!),"utf8");
+      await expect(pool.query(downProfessionalInvitation)).rejects.toThrow(/Existem convites profissionais associados/);
+      await pool.query("DELETE FROM invitations;");
 
       // Remove dados de teste para validar rollback limpo
       await pool.query(
         "DELETE FROM professional_settlement_adjustments; DELETE FROM professional_settlement_deductions; DELETE FROM professional_advance_installments; DELETE FROM professional_advances; DELETE FROM professional_consumption_debits; DELETE FROM person_commercial_condition_revisions; DELETE FROM person_commercial_conditions; DELETE FROM legacy_package_balances; DELETE FROM legacy_package_catalog; DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0024 -> ... -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (convite -> anteriores).
+      await pool.query(downProfessionalInvitation);
       const down0019 = await readFile(
         path.resolve(
           process.cwd(),
