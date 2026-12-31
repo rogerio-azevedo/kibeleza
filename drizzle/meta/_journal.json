@@ -64,6 +64,13 @@
       "when": 1798671751426,
       "tag": "0008_encaixe_agendamento",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "7",
+      "when": 1798676224309,
+      "tag": "0009_comandas_atendimento",
+      "breakpoints": true
     }
   ]
 }

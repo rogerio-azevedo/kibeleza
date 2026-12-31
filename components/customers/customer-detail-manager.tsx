@@ -9,6 +9,7 @@ import {
   MapPin,
   MessageSquare,
   Phone,
+  ReceiptText,
   RefreshCw,
   RotateCcw,
   ShieldCheck,
@@ -42,6 +43,7 @@ import type {
   ConsentStatus,
 } from "@/db/schema/people";
 import { formatDatePtBr, formatDateTimePtBr } from "@/lib/format";
+import { formatCurrencyCentsPtBr } from "@/lib/money";
 import {
   formatMinutesToHHMM,
   formatPriceCentsPtBr,
@@ -51,6 +53,10 @@ import {
   BOOKING_SOURCE_LABELS,
   type CustomerAppointmentHistoryItemDTO,
 } from "@/modules/appointments/schemas";
+import {
+  COMMAND_STATUS_LABELS,
+  type CommandSummaryDTO,
+} from "@/modules/commands/schemas";
 import {
   CONSENT_CHANNEL_LABELS,
   CONSENT_COLLECTION_SOURCES,
@@ -147,6 +153,7 @@ function CustomerDetailInner({
   canManage,
   customer,
   appointmentHistory,
+  commandHistory,
   onReloadFresh,
 }: {
   organizationSlug: string;
@@ -154,6 +161,7 @@ function CustomerDetailInner({
   canManage: boolean;
   customer: CustomerDetailDTO;
   appointmentHistory: CustomerAppointmentHistoryItemDTO[];
+  commandHistory: CommandSummaryDTO[];
   onReloadFresh: (fresh: CustomerDetailDTO) => void;
 }) {
   const router = useRouter();
@@ -690,6 +698,66 @@ function CustomerDetailInner({
             </CardContent>
           </Card>
 
+          {/* Histórico real de comandas (04A) */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <ReceiptText
+                  className="h-4 w-4 text-primary"
+                  aria-hidden="true"
+                />
+                Histórico de comandas ({commandHistory.length})
+              </CardTitle>
+              <CardDescription>
+                Comandas registradas para este cliente no salão.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {commandHistory.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Nenhuma comanda registrada para este cliente ainda.
+                </p>
+              ) : (
+                <ul className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                  {commandHistory.map((cmd) => (
+                    <li
+                      key={cmd.id}
+                      className="rounded-[8px] border border-border bg-muted/35 p-2.5 text-xs space-y-1"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <Link
+                          href={`${unitBase}/comandas/${cmd.id}`}
+                          className="font-semibold text-primary hover:underline"
+                        >
+                          Comanda #{cmd.commandNumber}
+                        </Link>
+                        <Badge
+                          variant={
+                            cmd.status === "closed"
+                              ? "success"
+                              : cmd.status === "cancelled"
+                                ? "destructive"
+                                : cmd.status === "ready_for_payment"
+                                  ? "warning"
+                                  : "info"
+                          }
+                        >
+                          {COMMAND_STATUS_LABELS[cmd.status]}
+                        </Badge>
+                      </div>
+                      <p className="text-muted-foreground">
+                        {formatDateTimePtBr(cmd.openedAt)} · {cmd.locationName} ·{" "}
+                        <strong className="text-foreground">
+                          {formatCurrencyCentsPtBr(cmd.netTotalCents)}
+                        </strong>
+                      </p>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
+
           {/* Histórico real de agendamentos e atendimentos */}
           <Card>
             <CardHeader>
@@ -796,12 +864,14 @@ export function CustomerDetailManager({
   canManage,
   customer,
   appointmentHistory = [],
+  commandHistory = [],
 }: {
   organizationSlug: string;
   locationSlug: string;
   canManage: boolean;
   customer: CustomerDetailDTO;
   appointmentHistory?: CustomerAppointmentHistoryItemDTO[];
+  commandHistory?: CommandSummaryDTO[];
 }) {
   const [reloadState, setReloadState] = useState<{
     nonce: number;
@@ -821,6 +891,7 @@ export function CustomerDetailManager({
       canManage={canManage}
       customer={baseCustomer}
       appointmentHistory={appointmentHistory}
+      commandHistory={commandHistory}
       onReloadFresh={(fresh) =>
         setReloadState((prev) => ({
           nonce: prev.nonce + 1,

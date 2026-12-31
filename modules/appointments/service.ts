@@ -3,6 +3,8 @@ import { and, asc, desc, eq, gt, inArray, lt, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
   appointments,
+  commandItems,
+  commands,
   customerProfiles,
   locationOperatingHours,
   locations,
@@ -250,6 +252,29 @@ async function loadAppointmentDtoById(
     beforeUtc: dayStartUtc,
   });
 
+  const [linkedCmd] = await db
+    .select({
+      id: commands.id,
+      commandNumber: commands.commandNumber,
+      status: commands.status,
+    })
+    .from(commandItems)
+    .innerJoin(
+      commands,
+      and(
+        eq(commands.id, commandItems.commandId),
+        eq(commands.organizationId, commandItems.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(commandItems.organizationId, organizationId),
+        eq(commandItems.appointmentId, row.id),
+        eq(commandItems.appointmentLinkActive, true),
+      ),
+    )
+    .limit(1);
+
   return {
     id: row.id,
     locationId: row.locationId,
@@ -279,6 +304,7 @@ async function loadAppointmentDtoById(
     notes: row.notes,
     cancellationReason: row.cancellationReason,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    linkedCommand: linkedCmd ?? null,
     version: row.version,
     createdAt: row.createdAt.toISOString(),
   };
@@ -476,13 +502,55 @@ export async function getDayAgendaBoard(params: {
 
   const includeCustomerPhone =
     scope.permissions.includes("clients:view") || canManage;
+  const canViewCommands = scope.permissions.includes("commands:view");
+  const canManageCommands = scope.permissions.includes("commands:manage");
 
-  const returningCustomerIds = await loadReturningCustomerIdsBeforeDate({
-    db,
-    organizationId: scope.organizationId,
-    customerProfileIds: appointmentRows.map((row) => row.customerProfileId),
-    beforeUtc: dayStartUtc,
-  });
+  const [returningCustomerIds, linkedCommandRows] = await Promise.all([
+    loadReturningCustomerIdsBeforeDate({
+      db,
+      organizationId: scope.organizationId,
+      customerProfileIds: appointmentRows.map((row) => row.customerProfileId),
+      beforeUtc: dayStartUtc,
+    }),
+    canViewCommands && appointmentRows.length > 0
+      ? db
+          .select({
+            appointmentId: commandItems.appointmentId,
+            id: commands.id,
+            commandNumber: commands.commandNumber,
+            status: commands.status,
+          })
+          .from(commandItems)
+          .innerJoin(
+            commands,
+            and(
+              eq(commands.id, commandItems.commandId),
+              eq(commands.organizationId, commandItems.organizationId),
+            ),
+          )
+          .where(
+            and(
+              eq(commandItems.organizationId, scope.organizationId),
+              eq(commandItems.appointmentLinkActive, true),
+              inArray(
+                commandItems.appointmentId,
+                appointmentRows.map((r) => r.id),
+              ),
+            ),
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const linkedCommandByApptId = new Map(
+    linkedCommandRows
+      .filter((r): r is typeof r & { appointmentId: string } =>
+        Boolean(r.appointmentId),
+      )
+      .map((r) => [
+        r.appointmentId,
+        { id: r.id, commandNumber: r.commandNumber, status: r.status },
+      ]),
+  );
 
   const formattedAppointments: AppointmentDTO[] = appointmentRows.map((row) => {
     const localStart = utcToZonedDateMinute(row.startsAt, scope.locationTimezone);
@@ -521,6 +589,9 @@ export async function getDayAgendaBoard(params: {
       notes: row.notes,
       cancellationReason: row.cancellationReason,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+      linkedCommand: canViewCommands
+        ? (linkedCommandByApptId.get(row.id) ?? null)
+        : null,
       version: row.version,
       createdAt: row.createdAt.toISOString(),
     };
@@ -585,6 +656,8 @@ export async function getDayAgendaBoard(params: {
     gridStartMinute,
     gridEndMinute: Math.max(gridStartMinute + 60, gridEndMinute),
     canManage,
+    canViewCommands,
+    canManageCommands,
     isOwnScheduleOnly,
     ownProfessionalMissing,
     professionals: columns,

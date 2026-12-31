@@ -1,0 +1,3382 @@
+import "server-only";
+import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { getDb, type Database } from "@/db";
+import {
+  appointments,
+  commandHistoryEvents,
+  commandItems,
+  commands,
+  customerProfiles,
+  locationCommandCounters,
+  locations,
+  organizations,
+  persons,
+  products,
+  professionalProfiles,
+  professionalServices,
+  services,
+  staffLocationLinks,
+  staffMembers,
+  user,
+} from "@/db/schema";
+import type { CommandHistoryEventType, CommandStatus } from "@/db/schema/commands";
+import { formatPhoneForDisplay, normalizeSearchText } from "@/lib/br-format";
+import { DomainError } from "@/lib/errors";
+import { computeCommandTotals, formatCurrencyCentsPtBr } from "@/lib/money";
+import {
+  addDaysToIsoDate,
+  isValidIsoDateString,
+  utcToZonedDateMinute,
+  zonedDateMinuteToUtc,
+} from "@/lib/time-slots";
+import { recordAuditEvent } from "@/modules/audit/service";
+import type { AuthenticatedActor } from "@/modules/auth/session";
+import {
+  checkLocationAccess,
+  requireLocationAccess,
+} from "@/modules/authorization/service";
+import {
+  addCommandItemSchema,
+  COMMAND_STATUS_LABELS,
+  createProductSchema,
+  linkAppointmentsSchema,
+  openCommandSchema,
+  removeCommandItemSchema,
+  transitionCommandStatusSchema,
+  updateCommandItemSchema,
+  updateCommandNotesSchema,
+  updateGlobalDiscountSchema,
+  updateProductSchema,
+  uuidParamSchema,
+  type CommandDetailDTO,
+  type CommandHistoryEventDTO,
+  type CommandItemDTO,
+  type CommandSummaryDTO,
+  type GroupableAppointmentDTO,
+  type OwnCommandItemDTO,
+  type ProductDTO,
+} from "./schemas";
+
+type DbOrTx = Pick<
+  Database,
+  "select" | "selectDistinct" | "insert" | "update" | "execute"
+>;
+
+function getPgErrorCode(error: unknown): { code?: string; constraint?: string } {
+  if (!error || typeof error !== "object") return {};
+  const err = error as {
+    code?: string;
+    constraint?: string;
+    cause?: { code?: string; constraint?: string };
+  };
+  return {
+    code: err.code ?? err.cause?.code,
+    constraint: err.constraint ?? err.cause?.constraint,
+  };
+}
+
+function assertMutableCommand(status: CommandStatus) {
+  if (status === "closed") {
+    throw new DomainError(
+      "CONFLICT",
+      "Esta comanda já foi encerrada e não pode mais ser alterada.",
+    );
+  }
+  if (status === "cancelled") {
+    throw new DomainError(
+      "CONFLICT",
+      "Esta comanda foi cancelada e não pode mais ser alterada.",
+    );
+  }
+}
+
+async function lockCommandRow(params: {
+  tx: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  commandId: string;
+  expectedVersion: number;
+}) {
+  const [row] = await params.tx
+    .select()
+    .from(commands)
+    .where(
+      and(
+        eq(commands.organizationId, params.organizationId),
+        eq(commands.locationId, params.locationId),
+        eq(commands.id, params.commandId),
+      ),
+    )
+    .for("update")
+    .limit(1);
+
+  if (!row) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Comanda não encontrada nesta unidade.",
+    );
+  }
+
+  if (row.version !== params.expectedVersion) {
+    throw new DomainError(
+      "CONFLICT",
+      "Esta comanda foi atualizada por outra pessoa. Recarregue os dados antes de salvar novamente.",
+    );
+  }
+
+  return row;
+}
+
+async function recomputeAndPersistCommandTotals(params: {
+  tx: DbOrTx;
+  commandId: string;
+  organizationId: string;
+  locationId: string;
+  globalDiscountCents: number;
+  globalDiscountReason: string | null;
+  bumpVersion: boolean;
+  extraUpdates?: Partial<typeof commands.$inferInsert>;
+}) {
+  const activeRows = await params.tx
+    .select({
+      itemType: commandItems.itemType,
+      unitPriceCents: commandItems.unitPriceCents,
+      quantity: commandItems.quantity,
+      discountCents: commandItems.discountCents,
+    })
+    .from(commandItems)
+    .where(
+      and(
+        eq(commandItems.organizationId, params.organizationId),
+        eq(commandItems.locationId, params.locationId),
+        eq(commandItems.commandId, params.commandId),
+        eq(commandItems.status, "active"),
+      ),
+    );
+
+  let totals;
+  try {
+    totals = computeCommandTotals(activeRows, params.globalDiscountCents);
+  } catch (err) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      err instanceof Error
+        ? err.message
+        : "Não foi possível recalcular os totais da comanda.",
+    );
+  }
+
+  const now = new Date();
+  await params.tx
+    .update(commands)
+    .set({
+      globalDiscountCents: totals.globalDiscountCents,
+      globalDiscountReason:
+        totals.globalDiscountCents > 0 ? params.globalDiscountReason : null,
+      subtotalServicesCents: totals.subtotalServicesCents,
+      subtotalProductsCents: totals.subtotalProductsCents,
+      subtotalTipsCents: totals.subtotalTipsCents,
+      itemDiscountsCents: totals.itemDiscountsCents,
+      grossSubtotalCents: totals.grossSubtotalCents,
+      totalDiscountCents: totals.totalDiscountCents,
+      netTotalCents: totals.netTotalCents,
+      ...(params.bumpVersion ? { version: sql`${commands.version} + 1` } : {}),
+      updatedAt: now,
+      ...(params.extraUpdates ?? {}),
+    })
+    .where(
+      and(
+        eq(commands.organizationId, params.organizationId),
+        eq(commands.locationId, params.locationId),
+        eq(commands.id, params.commandId),
+      ),
+    );
+
+  return totals;
+}
+
+async function appendCommandHistory(params: {
+  tx: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  commandId: string;
+  eventType: CommandHistoryEventType;
+  actorUserId: string | null;
+  reason?: string | null;
+  summary: string;
+  beforeSnapshot?: Record<string, unknown> | null;
+  afterSnapshot?: Record<string, unknown> | null;
+}) {
+  await params.tx.insert(commandHistoryEvents).values({
+    organizationId: params.organizationId,
+    locationId: params.locationId,
+    commandId: params.commandId,
+    eventType: params.eventType,
+    actorUserId: params.actorUserId,
+    reason: params.reason ?? null,
+    summary: params.summary,
+    beforeSnapshot: params.beforeSnapshot ?? null,
+    afterSnapshot: params.afterSnapshot ?? null,
+  });
+}
+
+async function allocateNextCommandNumber(params: {
+  tx: DbOrTx;
+  organizationId: string;
+  locationId: string;
+}): Promise<number> {
+  const [counter] = await params.tx
+    .insert(locationCommandCounters)
+    .values({
+      organizationId: params.organizationId,
+      locationId: params.locationId,
+      lastNumber: 1,
+      updatedAt: new Date(),
+    })
+    .onConflictDoUpdate({
+      target: [
+        locationCommandCounters.organizationId,
+        locationCommandCounters.locationId,
+      ],
+      set: {
+        lastNumber: sql`${locationCommandCounters.lastNumber} + 1`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning({ lastNumber: locationCommandCounters.lastNumber });
+
+  return counter!.lastNumber;
+}
+
+async function verifyProfessionalInLocation(params: {
+  tx: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  professionalProfileId: string;
+}): Promise<{ id: string; displayName: string }> {
+  const [row] = await params.tx
+    .select({
+      id: professionalProfiles.id,
+      displayName: professionalProfiles.displayName,
+    })
+    .from(professionalProfiles)
+    .innerJoin(
+      staffMembers,
+      and(
+        eq(staffMembers.id, professionalProfiles.staffMemberId),
+        eq(staffMembers.organizationId, professionalProfiles.organizationId),
+        eq(staffMembers.status, "active"),
+      ),
+    )
+    .innerJoin(
+      staffLocationLinks,
+      and(
+        eq(staffLocationLinks.staffMemberId, staffMembers.id),
+        eq(staffLocationLinks.organizationId, staffMembers.organizationId),
+        eq(staffLocationLinks.locationId, params.locationId),
+        eq(staffLocationLinks.status, "active"),
+      ),
+    )
+    .where(
+      and(
+        eq(professionalProfiles.organizationId, params.organizationId),
+        eq(professionalProfiles.id, params.professionalProfileId),
+        eq(professionalProfiles.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!row) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "O profissional selecionado não está ativo ou não está vinculado a esta unidade.",
+    );
+  }
+
+  return row;
+}
+
+async function resolveActiveServiceAndEnabledProfessional(params: {
+  tx: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  serviceId: string;
+  professionalProfileId: string;
+}): Promise<{
+  serviceName: string;
+  effectiveCatalogPriceCents: number | null;
+  professionalDisplayName: string;
+}> {
+  const [svc] = await params.tx
+    .select({
+      id: services.id,
+      name: services.name,
+      priceCents: services.priceCents,
+      status: services.status,
+    })
+    .from(services)
+    .where(
+      and(
+        eq(services.organizationId, params.organizationId),
+        eq(services.id, params.serviceId),
+      ),
+    )
+    .limit(1);
+
+  if (!svc) {
+    throw new DomainError("NOT_FOUND", "Serviço não encontrado neste salão.");
+  }
+  if (svc.status !== "active") {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "Este serviço está inativo e não pode ser incluído em uma comanda.",
+    );
+  }
+
+  const prof = await verifyProfessionalInLocation({
+    tx: params.tx,
+    organizationId: params.organizationId,
+    locationId: params.locationId,
+    professionalProfileId: params.professionalProfileId,
+  });
+
+  const [link] = await params.tx
+    .select({
+      customPriceCents: professionalServices.customPriceCents,
+      status: professionalServices.status,
+    })
+    .from(professionalServices)
+    .where(
+      and(
+        eq(professionalServices.organizationId, params.organizationId),
+        eq(professionalServices.locationId, params.locationId),
+        eq(professionalServices.professionalProfileId, prof.id),
+        eq(professionalServices.serviceId, svc.id),
+        eq(professionalServices.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!link) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      `${prof.displayName} não está habilitado(a) para executar o serviço "${svc.name}" nesta unidade.`,
+    );
+  }
+
+  return {
+    serviceName: svc.name,
+    effectiveCatalogPriceCents: link.customPriceCents ?? svc.priceCents,
+    professionalDisplayName: prof.displayName,
+  };
+}
+
+// ============================================================================
+// PRODUTOS (CADASTRO MÍNIMO DE VENDA AO CLIENTE)
+// ============================================================================
+
+export async function listProducts(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  includeInactive?: boolean;
+}): Promise<ProductDTO[]> {
+  const scope = await checkLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "operations:view",
+  });
+
+  if (
+    !scope ||
+    (!scope.permissions.includes("products:view") &&
+      !scope.permissions.includes("commands:view"))
+  ) {
+    throw new DomainError(
+      "FORBIDDEN",
+      "Você não tem permissão para consultar produtos nesta unidade.",
+    );
+  }
+
+  const db = getDb();
+  const conditions = [eq(products.organizationId, scope.organizationId)];
+  if (!params.includeInactive) {
+    conditions.push(eq(products.status, "active"));
+  }
+
+  const rows = await db
+    .select({
+      id: products.id,
+      sku: products.sku,
+      name: products.name,
+      description: products.description,
+      priceCents: products.priceCents,
+      status: products.status,
+      version: products.version,
+    })
+    .from(products)
+    .where(and(...conditions))
+    .orderBy(asc(products.name));
+
+  return rows;
+}
+
+export async function createProduct(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<ProductDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "products:manage",
+  });
+
+  const parsed = createProductSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados do produto inválidos.",
+    );
+  }
+
+  const db = getDb();
+  try {
+    const [inserted] = await db
+      .insert(products)
+      .values({
+        organizationId: scope.organizationId,
+        sku: parsed.data.sku,
+        name: parsed.data.name,
+        nameNormalized: normalizeSearchText(parsed.data.name),
+        description: parsed.data.description,
+        priceCents: parsed.data.priceCents,
+        status: "active",
+        version: 1,
+        createdByUserId: params.actor.userId,
+        updatedByUserId: params.actor.userId,
+      })
+      .returning({
+        id: products.id,
+        sku: products.sku,
+        name: products.name,
+        description: products.description,
+        priceCents: products.priceCents,
+        status: products.status,
+        version: products.version,
+      });
+
+    await recordAuditEvent({
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      actorUserId: params.actor.userId,
+      action: "product.created",
+      targetType: "product",
+      targetId: inserted!.id,
+      outcome: "succeeded",
+      metadata: {
+        priceCents: inserted!.priceCents,
+        hasSku: Boolean(inserted!.sku),
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+
+    return inserted!;
+  } catch (error) {
+    const pgErr = getPgErrorCode(error);
+    if (pgErr.code === "23505" && pgErr.constraint === "products_org_sku_uidx") {
+      throw new DomainError(
+        "CONFLICT",
+        "Já existe um produto cadastrado com este SKU neste salão.",
+      );
+    }
+    throw error;
+  }
+}
+
+export async function updateProduct(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  productId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<ProductDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "products:manage",
+  });
+
+  if (!uuidParamSchema.safeParse(params.productId).success) {
+    throw new DomainError("NOT_FOUND", "Produto não encontrado.");
+  }
+
+  const parsed = updateProductSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados do produto inválidos.",
+    );
+  }
+
+  const db = getDb();
+  const [existing] = await db
+    .select()
+    .from(products)
+    .where(
+      and(
+        eq(products.organizationId, scope.organizationId),
+        eq(products.id, params.productId),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new DomainError("NOT_FOUND", "Produto não encontrado neste salão.");
+  }
+
+  if (existing.version !== parsed.data.expectedVersion) {
+    throw new DomainError(
+      "CONFLICT",
+      "Este produto foi alterado por outra pessoa. Recarregue antes de salvar.",
+    );
+  }
+
+  const nextStatus = parsed.data.status ?? existing.status;
+
+  try {
+    const [updated] = await db
+      .update(products)
+      .set({
+        name: parsed.data.name,
+        nameNormalized: normalizeSearchText(parsed.data.name),
+        sku: parsed.data.sku,
+        description: parsed.data.description,
+        priceCents: parsed.data.priceCents,
+        status: nextStatus,
+        inactivatedAt:
+          nextStatus === "inactive" ? existing.inactivatedAt ?? new Date() : null,
+        version: existing.version + 1,
+        updatedByUserId: params.actor.userId,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(products.organizationId, scope.organizationId),
+          eq(products.id, existing.id),
+          eq(products.version, existing.version),
+        ),
+      )
+      .returning({
+        id: products.id,
+        sku: products.sku,
+        name: products.name,
+        description: products.description,
+        priceCents: products.priceCents,
+        status: products.status,
+        version: products.version,
+      });
+
+    if (!updated) {
+      throw new DomainError(
+        "CONFLICT",
+        "Este produto foi alterado simultaneamente. Tente novamente.",
+      );
+    }
+
+    await recordAuditEvent({
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      actorUserId: params.actor.userId,
+      action:
+        nextStatus !== existing.status
+          ? nextStatus === "inactive"
+            ? "product.inactivated"
+            : "product.restored"
+          : "product.updated",
+      targetType: "product",
+      targetId: updated.id,
+      outcome: "succeeded",
+      metadata: {
+        previousPriceCents: existing.priceCents,
+        newPriceCents: updated.priceCents,
+        status: updated.status,
+      },
+      ipAddress: params.ipAddress,
+      userAgent: params.userAgent,
+    });
+
+    return updated;
+  } catch (error) {
+    const pgErr = getPgErrorCode(error);
+    if (pgErr.code === "23505" && pgErr.constraint === "products_org_sku_uidx") {
+      throw new DomainError(
+        "CONFLICT",
+        "Já existe outro produto cadastrado com este SKU neste salão.",
+      );
+    }
+    throw error;
+  }
+}
+
+// ============================================================================
+// LEITURA DE COMANDAS E HISTÓRICO
+// ============================================================================
+
+async function loadGroupableAppointmentsInternal(params: {
+  db: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  locationTimezone: string;
+  customerProfileId: string;
+  dateIso: string;
+}): Promise<GroupableAppointmentDTO[]> {
+  const dayStartUtc = zonedDateMinuteToUtc(
+    params.dateIso,
+    0,
+    params.locationTimezone,
+  );
+  const dayEndUtc = zonedDateMinuteToUtc(
+    addDaysToIsoDate(params.dateIso, 1),
+    0,
+    params.locationTimezone,
+  );
+
+  const dayAppts = await params.db
+    .select({
+      id: appointments.id,
+      startsAt: appointments.startsAt,
+      endsAt: appointments.endsAt,
+      timezone: appointments.timezone,
+      serviceId: appointments.serviceId,
+      serviceNameSnapshot: appointments.serviceNameSnapshot,
+      professionalProfileId: appointments.professionalProfileId,
+      professionalDisplayName: professionalProfiles.displayName,
+      priceCentsSnapshot: appointments.priceCentsSnapshot,
+      status: appointments.status,
+    })
+    .from(appointments)
+    .innerJoin(
+      professionalProfiles,
+      and(
+        eq(professionalProfiles.id, appointments.professionalProfileId),
+        eq(professionalProfiles.organizationId, appointments.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(appointments.organizationId, params.organizationId),
+        eq(appointments.locationId, params.locationId),
+        eq(appointments.customerProfileId, params.customerProfileId),
+        inArray(appointments.status, ["scheduled", "confirmed", "completed"]),
+        gte(appointments.startsAt, dayStartUtc),
+        lt(appointments.startsAt, dayEndUtc),
+      ),
+    )
+    .orderBy(asc(appointments.startsAt));
+
+  if (dayAppts.length === 0) return [];
+
+  const linkedRows = await params.db
+    .select({ appointmentId: commandItems.appointmentId })
+    .from(commandItems)
+    .where(
+      and(
+        eq(commandItems.organizationId, params.organizationId),
+        eq(commandItems.appointmentLinkActive, true),
+        inArray(
+          commandItems.appointmentId,
+          dayAppts.map((a) => a.id),
+        ),
+      ),
+    );
+
+  const linkedSet = new Set(
+    linkedRows.map((r) => r.appointmentId).filter(Boolean),
+  );
+
+  return dayAppts
+    .filter((a) => !linkedSet.has(a.id))
+    .map((a) => {
+      const start = utcToZonedDateMinute(a.startsAt, a.timezone);
+      const end = utcToZonedDateMinute(a.endsAt, a.timezone);
+      return {
+        id: a.id,
+        dateIso: start.dateIso,
+        startMinute: start.minuteOfDay,
+        endMinute: end.minuteOfDay,
+        serviceId: a.serviceId,
+        serviceNameSnapshot: a.serviceNameSnapshot,
+        professionalProfileId: a.professionalProfileId,
+        professionalDisplayName: a.professionalDisplayName,
+        priceCentsSnapshot: a.priceCentsSnapshot,
+        status: a.status,
+      };
+    });
+}
+
+export async function listGroupableAppointmentsForCustomer(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  customerProfileId: string;
+  dateIso: string;
+}): Promise<GroupableAppointmentDTO[]> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:view",
+  });
+
+  if (
+    !uuidParamSchema.safeParse(params.customerProfileId).success ||
+    !isValidIsoDateString(params.dateIso)
+  ) {
+    return [];
+  }
+
+  return loadGroupableAppointmentsInternal({
+    db: getDb(),
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    locationTimezone: scope.locationTimezone,
+    customerProfileId: params.customerProfileId,
+    dateIso: params.dateIso,
+  });
+}
+
+async function loadCommandDetailInternal(params: {
+  db: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  commandId: string;
+  permissions: {
+    canManage: boolean;
+    canDiscount: boolean;
+    canCancel: boolean;
+  };
+}): Promise<CommandDetailDTO | null> {
+  const [row] = await params.db
+    .select({
+      id: commands.id,
+      commandNumber: commands.commandNumber,
+      organizationId: commands.organizationId,
+      organizationName: organizations.name,
+      locationId: commands.locationId,
+      locationName: locations.name,
+      locationTimezone: locations.timezone,
+      customerProfileId: commands.customerProfileId,
+      customerName: persons.fullName,
+      customerPhoneE164: persons.phoneE164,
+      originType: commands.originType,
+      status: commands.status,
+      openedAt: commands.openedAt,
+      readyAt: commands.readyAt,
+      closedAt: commands.closedAt,
+      cancelledAt: commands.cancelledAt,
+      attendantName: user.name,
+      globalDiscountCents: commands.globalDiscountCents,
+      globalDiscountReason: commands.globalDiscountReason,
+      subtotalServicesCents: commands.subtotalServicesCents,
+      subtotalProductsCents: commands.subtotalProductsCents,
+      subtotalTipsCents: commands.subtotalTipsCents,
+      itemDiscountsCents: commands.itemDiscountsCents,
+      grossSubtotalCents: commands.grossSubtotalCents,
+      totalDiscountCents: commands.totalDiscountCents,
+      netTotalCents: commands.netTotalCents,
+      notes: commands.notes,
+      cancellationReason: commands.cancellationReason,
+      version: commands.version,
+    })
+    .from(commands)
+    .innerJoin(organizations, eq(organizations.id, commands.organizationId))
+    .innerJoin(
+      locations,
+      and(
+        eq(locations.id, commands.locationId),
+        eq(locations.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      customerProfiles,
+      and(
+        eq(customerProfiles.id, commands.customerProfileId),
+        eq(customerProfiles.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, customerProfiles.personId),
+        eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .leftJoin(user, eq(user.id, commands.attendantUserId))
+    .where(
+      and(
+        eq(commands.organizationId, params.organizationId),
+        eq(commands.locationId, params.locationId),
+        eq(commands.id, params.commandId),
+      ),
+    )
+    .limit(1);
+
+  if (!row) return null;
+
+  const [itemRows, historyRows] = await Promise.all([
+    params.db
+      .select({
+        id: commandItems.id,
+        itemType: commandItems.itemType,
+        originType: commandItems.originType,
+        status: commandItems.status,
+        appointmentId: commandItems.appointmentId,
+        appointmentStartsAt: appointments.startsAt,
+        appointmentTimezone: appointments.timezone,
+        appointmentStatus: appointments.status,
+        serviceId: commandItems.serviceId,
+        productId: commandItems.productId,
+        professionalProfileId: commandItems.professionalProfileId,
+        descriptionSnapshot: commandItems.descriptionSnapshot,
+        professionalNameSnapshot: commandItems.professionalNameSnapshot,
+        quantity: commandItems.quantity,
+        catalogUnitPriceCents: commandItems.catalogUnitPriceCents,
+        unitPriceCents: commandItems.unitPriceCents,
+        priceOverrideReason: commandItems.priceOverrideReason,
+        grossAmountCents: commandItems.grossAmountCents,
+        discountCents: commandItems.discountCents,
+        discountReason: commandItems.discountReason,
+        netAmountCents: commandItems.netAmountCents,
+        servicePerformed: commandItems.servicePerformed,
+        notes: commandItems.notes,
+        removalReason: commandItems.removalReason,
+        createdAt: commandItems.createdAt,
+        updatedAt: commandItems.updatedAt,
+      })
+      .from(commandItems)
+      .leftJoin(
+        appointments,
+        and(
+          eq(appointments.id, commandItems.appointmentId),
+          eq(appointments.organizationId, commandItems.organizationId),
+        ),
+      )
+      .where(
+        and(
+          eq(commandItems.organizationId, params.organizationId),
+          eq(commandItems.locationId, params.locationId),
+          eq(commandItems.commandId, row.id),
+        ),
+      )
+      .orderBy(asc(commandItems.createdAt)),
+    params.db
+      .select({
+        id: commandHistoryEvents.id,
+        eventType: commandHistoryEvents.eventType,
+        actorName: user.name,
+        reason: commandHistoryEvents.reason,
+        summary: commandHistoryEvents.summary,
+        beforeSnapshot: commandHistoryEvents.beforeSnapshot,
+        afterSnapshot: commandHistoryEvents.afterSnapshot,
+        createdAt: commandHistoryEvents.createdAt,
+      })
+      .from(commandHistoryEvents)
+      .leftJoin(user, eq(user.id, commandHistoryEvents.actorUserId))
+      .where(
+        and(
+          eq(commandHistoryEvents.organizationId, params.organizationId),
+          eq(commandHistoryEvents.locationId, params.locationId),
+          eq(commandHistoryEvents.commandId, row.id),
+        ),
+      )
+      .orderBy(desc(commandHistoryEvents.createdAt)),
+  ]);
+
+  const mapItem = (item: (typeof itemRows)[number]): CommandItemDTO => {
+    const apptZoned =
+      item.appointmentStartsAt && item.appointmentTimezone
+        ? utcToZonedDateMinute(
+            item.appointmentStartsAt,
+            item.appointmentTimezone,
+          )
+        : null;
+    return {
+      id: item.id,
+      itemType: item.itemType,
+      originType: item.originType,
+      status: item.status,
+      appointmentId: item.appointmentId,
+      appointmentDateIso: apptZoned?.dateIso ?? null,
+      appointmentStartMinute: apptZoned?.minuteOfDay ?? null,
+      appointmentStatus: item.appointmentStatus ?? null,
+      serviceId: item.serviceId,
+      productId: item.productId,
+      professionalProfileId: item.professionalProfileId,
+      descriptionSnapshot: item.descriptionSnapshot,
+      professionalNameSnapshot: item.professionalNameSnapshot,
+      quantity: item.quantity,
+      catalogUnitPriceCents: item.catalogUnitPriceCents,
+      unitPriceCents: item.unitPriceCents,
+      priceOverrideReason: item.priceOverrideReason,
+      grossAmountCents: item.grossAmountCents,
+      discountCents: item.discountCents,
+      discountReason: item.discountReason,
+      netAmountCents: item.netAmountCents,
+      servicePerformed: item.servicePerformed,
+      notes: item.notes,
+      removalReason: item.removalReason,
+      createdAt: item.createdAt.toISOString(),
+      updatedAt: item.updatedAt.toISOString(),
+    };
+  };
+
+  const activeItems = itemRows
+    .filter((i) => i.status === "active")
+    .map(mapItem);
+  const removedItems = itemRows
+    .filter((i) => i.status === "removed")
+    .map(mapItem);
+
+  const openedLocal = utcToZonedDateMinute(row.openedAt, row.locationTimezone);
+  const referenceDateIso =
+    activeItems.find((i) => i.appointmentDateIso)?.appointmentDateIso ??
+    openedLocal.dateIso;
+
+  const groupableAppointments =
+    row.status === "open" || row.status === "ready_for_payment"
+      ? await loadGroupableAppointmentsInternal({
+          db: params.db,
+          organizationId: params.organizationId,
+          locationId: params.locationId,
+          locationTimezone: row.locationTimezone,
+          customerProfileId: row.customerProfileId,
+          dateIso: referenceDateIso,
+        })
+      : [];
+
+  const professionalNames = Array.from(
+    new Set(
+      activeItems
+        .map((i) => i.professionalNameSnapshot)
+        .filter((n): n is string => Boolean(n)),
+    ),
+  );
+
+  const unperformedServicesCount = activeItems.filter(
+    (i) => i.itemType === "service" && !i.servicePerformed,
+  ).length;
+
+  const discountableSubtotalCents =
+    row.subtotalServicesCents +
+    row.subtotalProductsCents -
+    row.itemDiscountsCents;
+
+  const history: CommandHistoryEventDTO[] = historyRows.map((h) => ({
+    id: h.id,
+    eventType: h.eventType,
+    actorName: h.actorName ?? null,
+    reason: h.reason,
+    summary: h.summary,
+    beforeSnapshot: h.beforeSnapshot,
+    afterSnapshot: h.afterSnapshot,
+    createdAt: h.createdAt.toISOString(),
+  }));
+
+  return {
+    id: row.id,
+    commandNumber: row.commandNumber,
+    organizationName: row.organizationName,
+    locationId: row.locationId,
+    locationName: row.locationName,
+    locationTimezone: row.locationTimezone,
+    customerProfileId: row.customerProfileId,
+    customerName: row.customerName,
+    customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+    originType: row.originType,
+    status: row.status,
+    openedAt: row.openedAt.toISOString(),
+    readyAt: row.readyAt ? row.readyAt.toISOString() : null,
+    closedAt: row.closedAt ? row.closedAt.toISOString() : null,
+    cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+    attendantName: row.attendantName ?? null,
+    activeItemsCount: activeItems.length,
+    unperformedServicesCount,
+    professionalNames,
+    subtotalServicesCents: row.subtotalServicesCents,
+    subtotalProductsCents: row.subtotalProductsCents,
+    subtotalTipsCents: row.subtotalTipsCents,
+    itemDiscountsCents: row.itemDiscountsCents,
+    globalDiscountCents: row.globalDiscountCents,
+    grossSubtotalCents: row.grossSubtotalCents,
+    totalDiscountCents: row.totalDiscountCents,
+    netTotalCents: row.netTotalCents,
+    discountableSubtotalCents,
+    version: row.version,
+    notes: row.notes,
+    globalDiscountReason: row.globalDiscountReason,
+    cancellationReason: row.cancellationReason,
+    items: activeItems,
+    removedItems,
+    history,
+    groupableAppointments,
+    permissions: params.permissions,
+  };
+}
+
+export async function getCommandDetail(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:view",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const detail = await loadCommandDetailInternal({
+    db: getDb(),
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    commandId: params.commandId,
+    permissions: {
+      canManage: scope.permissions.includes("commands:manage"),
+      canDiscount: scope.permissions.includes("commands:discount"),
+      canCancel: scope.permissions.includes("commands:cancel"),
+    },
+  });
+
+  if (!detail) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Comanda não encontrada nesta unidade.",
+    );
+  }
+
+  return detail;
+}
+
+export async function listLocationCommands(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  filters?: {
+    search?: string | null;
+    status?: CommandStatus | "all" | null;
+    dateIso?: string | null;
+    professionalProfileId?: string | null;
+  };
+}): Promise<CommandSummaryDTO[]> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:view",
+  });
+
+  const db = getDb();
+  const conditions = [
+    eq(commands.organizationId, scope.organizationId),
+    eq(commands.locationId, scope.locationId),
+  ];
+
+  if (params.filters?.status && params.filters.status !== "all") {
+    conditions.push(eq(commands.status, params.filters.status));
+  }
+
+  if (
+    params.filters?.dateIso &&
+    isValidIsoDateString(params.filters.dateIso.trim())
+  ) {
+    const dateIso = params.filters.dateIso.trim();
+    const startUtc = zonedDateMinuteToUtc(dateIso, 0, scope.locationTimezone);
+    const endUtc = zonedDateMinuteToUtc(
+      addDaysToIsoDate(dateIso, 1),
+      0,
+      scope.locationTimezone,
+    );
+    conditions.push(gte(commands.openedAt, startUtc));
+    conditions.push(lt(commands.openedAt, endUtc));
+  }
+
+  const rows = await db
+    .select({
+      id: commands.id,
+      commandNumber: commands.commandNumber,
+      locationId: commands.locationId,
+      locationName: locations.name,
+      customerProfileId: commands.customerProfileId,
+      customerName: persons.fullName,
+      customerNameNormalized: persons.fullNameNormalized,
+      customerPhoneE164: persons.phoneE164,
+      originType: commands.originType,
+      status: commands.status,
+      openedAt: commands.openedAt,
+      readyAt: commands.readyAt,
+      closedAt: commands.closedAt,
+      cancelledAt: commands.cancelledAt,
+      attendantName: user.name,
+      subtotalServicesCents: commands.subtotalServicesCents,
+      subtotalProductsCents: commands.subtotalProductsCents,
+      subtotalTipsCents: commands.subtotalTipsCents,
+      itemDiscountsCents: commands.itemDiscountsCents,
+      globalDiscountCents: commands.globalDiscountCents,
+      grossSubtotalCents: commands.grossSubtotalCents,
+      totalDiscountCents: commands.totalDiscountCents,
+      netTotalCents: commands.netTotalCents,
+      version: commands.version,
+    })
+    .from(commands)
+    .innerJoin(
+      locations,
+      and(
+        eq(locations.id, commands.locationId),
+        eq(locations.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      customerProfiles,
+      and(
+        eq(customerProfiles.id, commands.customerProfileId),
+        eq(customerProfiles.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, customerProfiles.personId),
+        eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .leftJoin(user, eq(user.id, commands.attendantUserId))
+    .where(and(...conditions))
+    .orderBy(desc(commands.openedAt), desc(commands.commandNumber))
+    .limit(120);
+
+  if (rows.length === 0) return [];
+
+  const itemStats = await db
+    .select({
+      commandId: commandItems.commandId,
+      itemType: commandItems.itemType,
+      servicePerformed: commandItems.servicePerformed,
+      professionalProfileId: commandItems.professionalProfileId,
+      professionalNameSnapshot: commandItems.professionalNameSnapshot,
+    })
+    .from(commandItems)
+    .where(
+      and(
+        eq(commandItems.organizationId, scope.organizationId),
+        eq(commandItems.locationId, scope.locationId),
+        eq(commandItems.status, "active"),
+        inArray(
+          commandItems.commandId,
+          rows.map((r) => r.id),
+        ),
+      ),
+    );
+
+  const itemsByCommand = new Map<
+    string,
+    Array<(typeof itemStats)[number]>
+  >();
+  for (const it of itemStats) {
+    const list = itemsByCommand.get(it.commandId) ?? [];
+    list.push(it);
+    itemsByCommand.set(it.commandId, list);
+  }
+
+  const normalizedSearch = params.filters?.search?.trim()
+    ? normalizeSearchText(params.filters.search)
+    : "";
+  const numericSearch = params.filters?.search?.replace(/\D+/g, "") ?? "";
+  const profFilter =
+    params.filters?.professionalProfileId &&
+    uuidParamSchema.safeParse(params.filters.professionalProfileId).success
+      ? params.filters.professionalProfileId
+      : null;
+
+  return rows
+    .filter((row) => {
+      const cmdItems = itemsByCommand.get(row.id) ?? [];
+      if (
+        profFilter &&
+        !cmdItems.some((i) => i.professionalProfileId === profFilter)
+      ) {
+        return false;
+      }
+      if (!normalizedSearch) return true;
+      const matchesName = row.customerNameNormalized.includes(normalizedSearch);
+      const matchesNumber =
+        numericSearch.length > 0 &&
+        String(row.commandNumber).includes(numericSearch);
+      return matchesName || matchesNumber;
+    })
+    .map((row) => {
+      const cmdItems = itemsByCommand.get(row.id) ?? [];
+      return {
+        id: row.id,
+        commandNumber: row.commandNumber,
+        locationId: row.locationId,
+        locationName: row.locationName,
+        customerProfileId: row.customerProfileId,
+        customerName: row.customerName,
+        customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+        originType: row.originType,
+        status: row.status,
+        openedAt: row.openedAt.toISOString(),
+        readyAt: row.readyAt ? row.readyAt.toISOString() : null,
+        closedAt: row.closedAt ? row.closedAt.toISOString() : null,
+        cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+        attendantName: row.attendantName ?? null,
+        activeItemsCount: cmdItems.length,
+        unperformedServicesCount: cmdItems.filter(
+          (i) => i.itemType === "service" && !i.servicePerformed,
+        ).length,
+        professionalNames: Array.from(
+          new Set(
+            cmdItems
+              .map((i) => i.professionalNameSnapshot)
+              .filter((n): n is string => Boolean(n)),
+          ),
+        ),
+        subtotalServicesCents: row.subtotalServicesCents,
+        subtotalProductsCents: row.subtotalProductsCents,
+        subtotalTipsCents: row.subtotalTipsCents,
+        itemDiscountsCents: row.itemDiscountsCents,
+        globalDiscountCents: row.globalDiscountCents,
+        grossSubtotalCents: row.grossSubtotalCents,
+        totalDiscountCents: row.totalDiscountCents,
+        netTotalCents: row.netTotalCents,
+        version: row.version,
+      };
+    });
+}
+
+export async function listCustomerCommands(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  customerProfileId: string;
+}): Promise<CommandSummaryDTO[]> {
+  const scope = await checkLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:view",
+  });
+
+  if (!scope || !uuidParamSchema.safeParse(params.customerProfileId).success) {
+    return [];
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select({
+      id: commands.id,
+      commandNumber: commands.commandNumber,
+      locationId: commands.locationId,
+      locationName: locations.name,
+      customerProfileId: commands.customerProfileId,
+      customerName: persons.fullName,
+      customerPhoneE164: persons.phoneE164,
+      originType: commands.originType,
+      status: commands.status,
+      openedAt: commands.openedAt,
+      readyAt: commands.readyAt,
+      closedAt: commands.closedAt,
+      cancelledAt: commands.cancelledAt,
+      attendantName: user.name,
+      subtotalServicesCents: commands.subtotalServicesCents,
+      subtotalProductsCents: commands.subtotalProductsCents,
+      subtotalTipsCents: commands.subtotalTipsCents,
+      itemDiscountsCents: commands.itemDiscountsCents,
+      globalDiscountCents: commands.globalDiscountCents,
+      grossSubtotalCents: commands.grossSubtotalCents,
+      totalDiscountCents: commands.totalDiscountCents,
+      netTotalCents: commands.netTotalCents,
+      version: commands.version,
+    })
+    .from(commands)
+    .innerJoin(
+      locations,
+      and(
+        eq(locations.id, commands.locationId),
+        eq(locations.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      customerProfiles,
+      and(
+        eq(customerProfiles.id, commands.customerProfileId),
+        eq(customerProfiles.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, customerProfiles.personId),
+        eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .leftJoin(user, eq(user.id, commands.attendantUserId))
+    .where(
+      and(
+        eq(commands.organizationId, scope.organizationId),
+        eq(commands.customerProfileId, params.customerProfileId),
+      ),
+    )
+    .orderBy(desc(commands.openedAt))
+    .limit(50);
+
+  if (rows.length === 0) return [];
+
+  const itemStats = await db
+    .select({
+      commandId: commandItems.commandId,
+      itemType: commandItems.itemType,
+      servicePerformed: commandItems.servicePerformed,
+      professionalNameSnapshot: commandItems.professionalNameSnapshot,
+    })
+    .from(commandItems)
+    .where(
+      and(
+        eq(commandItems.organizationId, scope.organizationId),
+        eq(commandItems.status, "active"),
+        inArray(
+          commandItems.commandId,
+          rows.map((r) => r.id),
+        ),
+      ),
+    );
+
+  const itemsByCommand = new Map<string, Array<(typeof itemStats)[number]>>();
+  for (const it of itemStats) {
+    const arr = itemsByCommand.get(it.commandId) ?? [];
+    arr.push(it);
+    itemsByCommand.set(it.commandId, arr);
+  }
+
+  return rows.map((row) => {
+    const cmdItems = itemsByCommand.get(row.id) ?? [];
+    return {
+      id: row.id,
+      commandNumber: row.commandNumber,
+      locationId: row.locationId,
+      locationName: row.locationName,
+      customerProfileId: row.customerProfileId,
+      customerName: row.customerName,
+      customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+      originType: row.originType,
+      status: row.status,
+      openedAt: row.openedAt.toISOString(),
+      readyAt: row.readyAt ? row.readyAt.toISOString() : null,
+      closedAt: row.closedAt ? row.closedAt.toISOString() : null,
+      cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
+      attendantName: row.attendantName ?? null,
+      activeItemsCount: cmdItems.length,
+      unperformedServicesCount: cmdItems.filter(
+        (i) => i.itemType === "service" && !i.servicePerformed,
+      ).length,
+      professionalNames: Array.from(
+        new Set(
+          cmdItems
+            .map((i) => i.professionalNameSnapshot)
+            .filter((n): n is string => Boolean(n)),
+        ),
+      ),
+      subtotalServicesCents: row.subtotalServicesCents,
+      subtotalProductsCents: row.subtotalProductsCents,
+      subtotalTipsCents: row.subtotalTipsCents,
+      itemDiscountsCents: row.itemDiscountsCents,
+      globalDiscountCents: row.globalDiscountCents,
+      grossSubtotalCents: row.grossSubtotalCents,
+      totalDiscountCents: row.totalDiscountCents,
+      netTotalCents: row.netTotalCents,
+      version: row.version,
+    };
+  });
+}
+
+/**
+ * Visão estritamente limitada para profissional autorizado com `commands:view_own`.
+ */
+export async function listOwnProfessionalCommandItems(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+}): Promise<{ ownProfessionalFound: boolean; items: OwnCommandItemDTO[] }> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:view_own",
+  });
+
+  const db = getDb();
+  const [ownProf] = await db
+    .select({ id: professionalProfiles.id })
+    .from(professionalProfiles)
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, professionalProfiles.personId),
+        eq(persons.organizationId, professionalProfiles.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(professionalProfiles.organizationId, scope.organizationId),
+        eq(persons.userId, params.actor.userId),
+        eq(professionalProfiles.status, "active"),
+      ),
+    )
+    .limit(1);
+
+  if (!ownProf) {
+    return { ownProfessionalFound: false, items: [] };
+  }
+
+  const rows = await db
+    .select({
+      id: commandItems.id,
+      commandId: commands.id,
+      commandNumber: commands.commandNumber,
+      commandStatus: commands.status,
+      openedAt: commands.openedAt,
+      customerName: persons.fullName,
+      itemType: commandItems.itemType,
+      descriptionSnapshot: commandItems.descriptionSnapshot,
+      quantity: commandItems.quantity,
+      servicePerformed: commandItems.servicePerformed,
+    })
+    .from(commandItems)
+    .innerJoin(
+      commands,
+      and(
+        eq(commands.id, commandItems.commandId),
+        eq(commands.organizationId, commandItems.organizationId),
+        eq(commands.locationId, commandItems.locationId),
+      ),
+    )
+    .innerJoin(
+      customerProfiles,
+      and(
+        eq(customerProfiles.id, commands.customerProfileId),
+        eq(customerProfiles.organizationId, commands.organizationId),
+      ),
+    )
+    .innerJoin(
+      persons,
+      and(
+        eq(persons.id, customerProfiles.personId),
+        eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .where(
+      and(
+        eq(commandItems.organizationId, scope.organizationId),
+        eq(commandItems.locationId, scope.locationId),
+        eq(commandItems.professionalProfileId, ownProf.id),
+        eq(commandItems.status, "active"),
+        ne(commands.status, "cancelled"),
+      ),
+    )
+    .orderBy(desc(commands.openedAt))
+    .limit(80);
+
+  return {
+    ownProfessionalFound: true,
+    items: rows.map((r) => ({
+      id: r.id,
+      commandId: r.commandId,
+      commandNumber: r.commandNumber,
+      commandStatus: r.commandStatus,
+      openedAt: r.openedAt.toISOString(),
+      customerName: r.customerName,
+      itemType: r.itemType,
+      descriptionSnapshot: r.descriptionSnapshot,
+      quantity: r.quantity,
+      servicePerformed: r.servicePerformed,
+    })),
+  };
+}
+
+// ============================================================================
+// ABERTURA, AGRUPAMENTO E MUTAÇÕES DE COMANDAS
+// ============================================================================
+
+export async function openCommand(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<{ command: CommandDetailDTO; deduplicated: boolean }> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  const parsed = openCommandSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados para abrir comanda inválidos.",
+    );
+  }
+
+  const uniqueApptIds = Array.from(new Set(parsed.data.appointmentIds));
+  const permissions = {
+    canManage: scope.permissions.includes("commands:manage"),
+    canDiscount: scope.permissions.includes("commands:discount"),
+    canCancel: scope.permissions.includes("commands:cancel"),
+  };
+
+  const db = getDb();
+
+  // Deduplicação rápida por idempotencyKey antes da transação
+  if (parsed.data.idempotencyKey) {
+    const [existing] = await db
+      .select({ id: commands.id })
+      .from(commands)
+      .where(
+        and(
+          eq(commands.organizationId, scope.organizationId),
+          eq(commands.locationId, scope.locationId),
+          eq(commands.idempotencyKey, parsed.data.idempotencyKey),
+        ),
+      )
+      .limit(1);
+    if (existing) {
+      const detail = await loadCommandDetailInternal({
+        db,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: existing.id,
+        permissions,
+      });
+      if (detail) return { command: detail, deduplicated: true };
+    }
+  }
+
+  try {
+    const result = await db.transaction(async (tx) => {
+      if (parsed.data.idempotencyKey) {
+        const [existingInTx] = await tx
+          .select({ id: commands.id })
+          .from(commands)
+          .where(
+            and(
+              eq(commands.organizationId, scope.organizationId),
+              eq(commands.locationId, scope.locationId),
+              eq(commands.idempotencyKey, parsed.data.idempotencyKey),
+            ),
+          )
+          .limit(1);
+        if (existingInTx) {
+          return { commandId: existingInTx.id, deduplicated: true };
+        }
+      }
+
+      let resolvedCustomerId = parsed.data.customerProfileId;
+
+      type LoadedAppt = {
+        id: string;
+        locationId: string;
+        customerProfileId: string;
+        professionalProfileId: string;
+        professionalDisplayName: string;
+        serviceId: string;
+        serviceNameSnapshot: string;
+        priceCentsSnapshot: number | null;
+        status: string;
+        startsAt: Date;
+        timezone: string;
+      };
+
+      const loadedAppointments: LoadedAppt[] = [];
+
+      if (uniqueApptIds.length > 0) {
+        // Lock pessimista nos agendamentos selecionados para evitar corrida de vínculo duplo
+        const lockedRows = await tx
+          .select({
+            id: appointments.id,
+            locationId: appointments.locationId,
+            customerProfileId: appointments.customerProfileId,
+            professionalProfileId: appointments.professionalProfileId,
+            serviceId: appointments.serviceId,
+            serviceNameSnapshot: appointments.serviceNameSnapshot,
+            priceCentsSnapshot: appointments.priceCentsSnapshot,
+            status: appointments.status,
+            startsAt: appointments.startsAt,
+            timezone: appointments.timezone,
+          })
+          .from(appointments)
+          .where(
+            and(
+              eq(appointments.organizationId, scope.organizationId),
+              inArray(appointments.id, uniqueApptIds),
+            ),
+          )
+          .for("update");
+
+        if (lockedRows.length !== uniqueApptIds.length) {
+          throw new DomainError(
+            "NOT_FOUND",
+            "Um ou mais agendamentos informados não pertencem a este salão.",
+          );
+        }
+
+        const profIds = Array.from(
+          new Set(lockedRows.map((r) => r.professionalProfileId)),
+        );
+        const profRows = await tx
+          .select({
+            id: professionalProfiles.id,
+            displayName: professionalProfiles.displayName,
+          })
+          .from(professionalProfiles)
+          .where(
+            and(
+              eq(professionalProfiles.organizationId, scope.organizationId),
+              inArray(professionalProfiles.id, profIds),
+            ),
+          );
+        const profNameMap = new Map(profRows.map((p) => [p.id, p.displayName]));
+
+        const dayIsoSet = new Set<string>();
+        for (const a of lockedRows) {
+          if (a.locationId !== scope.locationId) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Todos os agendamentos agrupados precisam pertencer à unidade ativa.",
+            );
+          }
+          if (a.status === "cancelled" || a.status === "no_show") {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Agendamentos cancelados ou com ausência não podem ser vinculados a uma comanda.",
+            );
+          }
+          if (a.priceCentsSnapshot === null) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              `O serviço "${a.serviceNameSnapshot}" está sem preço definido ("Sob consulta"). Atualize o catálogo antes de abrir a comanda.`,
+            );
+          }
+
+          if (!resolvedCustomerId) {
+            resolvedCustomerId = a.customerProfileId;
+          } else if (resolvedCustomerId !== a.customerProfileId) {
+            throw new DomainError(
+              "VALIDATION_ERROR",
+              "Não é permitido agrupar agendamentos de clientes diferentes na mesma comanda.",
+            );
+          }
+
+          dayIsoSet.add(utcToZonedDateMinute(a.startsAt, a.timezone).dateIso);
+
+          loadedAppointments.push({
+            ...a,
+            professionalDisplayName:
+              profNameMap.get(a.professionalProfileId) ?? "Profissional",
+          });
+        }
+
+        if (dayIsoSet.size > 1) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Agrupe apenas agendamentos realizados no mesmo dia na mesma comanda.",
+          );
+        }
+
+        // Verifica se algum agendamento já tem item ativo vinculado
+        const existingLinks = await tx
+          .select({ appointmentId: commandItems.appointmentId })
+          .from(commandItems)
+          .where(
+            and(
+              eq(commandItems.organizationId, scope.organizationId),
+              eq(commandItems.appointmentLinkActive, true),
+              inArray(commandItems.appointmentId, uniqueApptIds),
+            ),
+          );
+
+        if (existingLinks.length > 0) {
+          throw new DomainError(
+            "CONFLICT",
+            "Um ou mais agendamentos selecionados já estão vinculados a outra comanda ativa.",
+          );
+        }
+      }
+
+      if (!resolvedCustomerId) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Selecione um cliente válido para abrir a comanda.",
+        );
+      }
+
+      // Valida que o cliente pertence à organização e está ativo
+      const [customer] = await tx
+        .select({
+          id: customerProfiles.id,
+          status: customerProfiles.status,
+          fullName: persons.fullName,
+        })
+        .from(customerProfiles)
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, customerProfiles.personId),
+            eq(persons.organizationId, customerProfiles.organizationId),
+          ),
+        )
+        .where(
+          and(
+            eq(customerProfiles.organizationId, scope.organizationId),
+            eq(customerProfiles.id, resolvedCustomerId),
+          ),
+        )
+        .limit(1);
+
+      if (!customer) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Cliente não encontrado neste salão.",
+        );
+      }
+      if (customer.status !== "active") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Não é possível abrir nova comanda para um cliente inativo.",
+        );
+      }
+
+      const commandNumber = await allocateNextCommandNumber({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+      });
+
+      const originType =
+        loadedAppointments.length > 0 ? "appointment" : "walk_in";
+
+      const [created] = await tx
+        .insert(commands)
+        .values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandNumber,
+          customerProfileId: customer.id,
+          originType,
+          status: "open",
+          openedByUserId: params.actor.userId,
+          attendantUserId: params.actor.userId,
+          notes: parsed.data.notes,
+          idempotencyKey: parsed.data.idempotencyKey,
+          version: 1,
+        })
+        .returning();
+
+      for (const appt of loadedAppointments) {
+        const unitPrice = appt.priceCentsSnapshot!;
+        await tx.insert(commandItems).values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: created!.id,
+          itemType: "service",
+          originType: "appointment",
+          status: "active",
+          appointmentId: appt.id,
+          appointmentLinkActive: true,
+          serviceId: appt.serviceId,
+          professionalProfileId: appt.professionalProfileId,
+          descriptionSnapshot: appt.serviceNameSnapshot,
+          professionalNameSnapshot: appt.professionalDisplayName,
+          quantity: 1,
+          catalogUnitPriceCents: unitPrice,
+          unitPriceCents: unitPrice,
+          grossAmountCents: unitPrice,
+          discountCents: 0,
+          netAmountCents: unitPrice,
+          servicePerformed: appt.status === "completed",
+          createdByUserId: params.actor.userId,
+          updatedByUserId: params.actor.userId,
+        });
+      }
+
+      const totals = await recomputeAndPersistCommandTotals({
+        tx,
+        commandId: created!.id,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        globalDiscountCents: 0,
+        globalDiscountReason: null,
+        bumpVersion: false,
+      });
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: created!.id,
+        eventType: "opened",
+        actorUserId: params.actor.userId,
+        summary:
+          originType === "appointment"
+            ? `Comanda #${commandNumber} aberta a partir da agenda (${loadedAppointments.length} agendamento(s)).`
+            : `Comanda avulsa #${commandNumber} aberta na recepção.`,
+        afterSnapshot: {
+          commandNumber,
+          originType,
+          linkedAppointmentsCount: loadedAppointments.length,
+          netTotalCents: totals.netTotalCents,
+        },
+      });
+
+      return { commandId: created!.id, deduplicated: false };
+    });
+
+    const detail = await loadCommandDetailInternal({
+      db,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: result.commandId,
+      permissions,
+    });
+
+    if (!detail) {
+      throw new DomainError("NOT_FOUND", "Falha ao carregar a comanda criada.");
+    }
+
+    if (!result.deduplicated) {
+      await recordAuditEvent({
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        actorUserId: params.actor.userId,
+        action: "command.opened",
+        targetType: "command",
+        targetId: detail.id,
+        outcome: "succeeded",
+        metadata: {
+          commandNumber: detail.commandNumber,
+          originType: detail.originType,
+          linkedAppointmentsCount: uniqueApptIds.length,
+          netTotalCents: detail.netTotalCents,
+        },
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      });
+    }
+
+    return { command: detail, deduplicated: result.deduplicated };
+  } catch (error) {
+    const pgErr = getPgErrorCode(error);
+    if (
+      pgErr.code === "23505" &&
+      pgErr.constraint === "commands_org_loc_idempotency_uidx" &&
+      parsed.data.idempotencyKey
+    ) {
+      const [existing] = await db
+        .select({ id: commands.id })
+        .from(commands)
+        .where(
+          and(
+            eq(commands.organizationId, scope.organizationId),
+            eq(commands.locationId, scope.locationId),
+            eq(commands.idempotencyKey, parsed.data.idempotencyKey),
+          ),
+        )
+        .limit(1);
+      if (existing) {
+        const detail = await loadCommandDetailInternal({
+          db,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: existing.id,
+          permissions,
+        });
+        if (detail) return { command: detail, deduplicated: true };
+      }
+    }
+
+    if (
+      pgErr.code === "23505" &&
+      pgErr.constraint === "command_items_active_appointment_uidx"
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Um ou mais agendamentos selecionados já estão vinculados a outra comanda ativa.",
+      );
+    }
+
+    throw error;
+  }
+}
+
+export async function linkAppointmentsToCommand(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const parsed = linkAppointmentsSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Agendamentos inválidos.",
+    );
+  }
+
+  const uniqueApptIds = Array.from(new Set(parsed.data.appointmentIds));
+  const db = getDb();
+
+  try {
+    await db.transaction(async (tx) => {
+      const cmd = await lockCommandRow({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: params.commandId,
+        expectedVersion: parsed.data.expectedVersion,
+      });
+      assertMutableCommand(cmd.status);
+
+      const lockedAppts = await tx
+        .select({
+          id: appointments.id,
+          locationId: appointments.locationId,
+          customerProfileId: appointments.customerProfileId,
+          professionalProfileId: appointments.professionalProfileId,
+          serviceId: appointments.serviceId,
+          serviceNameSnapshot: appointments.serviceNameSnapshot,
+          priceCentsSnapshot: appointments.priceCentsSnapshot,
+          status: appointments.status,
+          startsAt: appointments.startsAt,
+          timezone: appointments.timezone,
+        })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, scope.organizationId),
+            inArray(appointments.id, uniqueApptIds),
+          ),
+        )
+        .for("update");
+
+      if (lockedAppts.length !== uniqueApptIds.length) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Um ou mais agendamentos não foram encontrados neste salão.",
+        );
+      }
+
+      const profRows = await tx
+        .select({
+          id: professionalProfiles.id,
+          displayName: professionalProfiles.displayName,
+        })
+        .from(professionalProfiles)
+        .where(
+          and(
+            eq(professionalProfiles.organizationId, scope.organizationId),
+            inArray(
+              professionalProfiles.id,
+              lockedAppts.map((a) => a.professionalProfileId),
+            ),
+          ),
+        );
+      const profMap = new Map(profRows.map((p) => [p.id, p.displayName]));
+
+      const existingLinks = await tx
+        .select({ appointmentId: commandItems.appointmentId })
+        .from(commandItems)
+        .where(
+          and(
+            eq(commandItems.organizationId, scope.organizationId),
+            eq(commandItems.appointmentLinkActive, true),
+            inArray(commandItems.appointmentId, uniqueApptIds),
+          ),
+        );
+      if (existingLinks.length > 0) {
+        throw new DomainError(
+          "CONFLICT",
+          "Um ou mais agendamentos já estão vinculados a uma comanda ativa.",
+        );
+      }
+
+      for (const appt of lockedAppts) {
+        if (appt.locationId !== scope.locationId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Não é permitido agrupar agendamentos de outra unidade.",
+          );
+        }
+        if (appt.customerProfileId !== cmd.customerProfileId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Somente agendamentos do mesmo cliente podem ser agrupados nesta comanda.",
+          );
+        }
+        if (appt.status === "cancelled" || appt.status === "no_show") {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Agendamentos cancelados ou com ausência não podem ser agrupados.",
+          );
+        }
+        if (appt.priceCentsSnapshot === null) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            `O serviço "${appt.serviceNameSnapshot}" está sem preço definido ("Sob consulta").`,
+          );
+        }
+
+        await tx.insert(commandItems).values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          itemType: "service",
+          originType: "appointment",
+          status: "active",
+          appointmentId: appt.id,
+          appointmentLinkActive: true,
+          serviceId: appt.serviceId,
+          professionalProfileId: appt.professionalProfileId,
+          descriptionSnapshot: appt.serviceNameSnapshot,
+          professionalNameSnapshot:
+            profMap.get(appt.professionalProfileId) ?? "Profissional",
+          quantity: 1,
+          catalogUnitPriceCents: appt.priceCentsSnapshot,
+          unitPriceCents: appt.priceCentsSnapshot,
+          grossAmountCents: appt.priceCentsSnapshot,
+          discountCents: 0,
+          netAmountCents: appt.priceCentsSnapshot,
+          servicePerformed: appt.status === "completed",
+          createdByUserId: params.actor.userId,
+          updatedByUserId: params.actor.userId,
+        });
+      }
+
+      const totals = await recomputeAndPersistCommandTotals({
+        tx,
+        commandId: cmd.id,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        globalDiscountCents: cmd.globalDiscountCents,
+        globalDiscountReason: cmd.globalDiscountReason,
+        bumpVersion: true,
+      });
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "appointment_linked",
+        actorUserId: params.actor.userId,
+        summary: `${lockedAppts.length} agendamento(s) agrupado(s) à comanda.`,
+        beforeSnapshot: { netTotalCents: cmd.netTotalCents },
+        afterSnapshot: {
+          linkedAppointmentsCount: lockedAppts.length,
+          netTotalCents: totals.netTotalCents,
+        },
+      });
+    });
+  } catch (error) {
+    const pgErr = getPgErrorCode(error);
+    if (
+      pgErr.code === "23505" &&
+      pgErr.constraint === "command_items_active_appointment_uidx"
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Um ou mais agendamentos já estão vinculados a outra comanda ativa.",
+      );
+    }
+    throw error;
+  }
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action: "command.appointment_linked",
+    targetType: "command",
+    targetId: params.commandId,
+    outcome: "succeeded",
+    metadata: { linkedCount: uniqueApptIds.length },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function addCommandItem(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const parsed = addCommandItemSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados do item inválidos.",
+    );
+  }
+
+  const data = parsed.data;
+  const canDiscount = scope.permissions.includes("commands:discount");
+  const db = getDb();
+
+  let addedItemId = "";
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    if (data.itemType === "service") {
+      const resolved = await resolveActiveServiceAndEnabledProfessional({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        serviceId: data.serviceId,
+        professionalProfileId: data.professionalProfileId,
+      });
+
+      if (
+        resolved.effectiveCatalogPriceCents === null &&
+        data.unitPriceCents === undefined
+      ) {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          `O serviço "${resolved.serviceName}" está sem preço definido ("Sob consulta"). Cadastre um preço antes de incluir na comanda.`,
+        );
+      }
+
+      const unitPrice =
+        data.unitPriceCents !== undefined
+          ? data.unitPriceCents
+          : resolved.effectiveCatalogPriceCents!;
+
+      const isPriceOverridden =
+        resolved.effectiveCatalogPriceCents !== null &&
+        unitPrice !== resolved.effectiveCatalogPriceCents;
+
+      if (isPriceOverridden) {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para ajustar o preço padrão do serviço.",
+          );
+        }
+        if (!data.priceOverrideReason || data.priceOverrideReason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
+          );
+        }
+      } else if (resolved.effectiveCatalogPriceCents === null && !canDiscount) {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Seu perfil não possui permissão para definir preço manual em serviço sob consulta.",
+        );
+      }
+
+      const gross = unitPrice * data.quantity;
+      if (data.discountCents > 0) {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para aplicar descontos em comandas.",
+          );
+        }
+        if (!data.discountReason || data.discountReason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do desconto no item (mínimo 3 caracteres).",
+          );
+        }
+        if (data.discountCents > gross) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "O desconto do item não pode superar o valor bruto do item.",
+          );
+        }
+      }
+
+      const [inserted] = await tx
+        .insert(commandItems)
+        .values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          itemType: "service",
+          originType: "manual",
+          status: "active",
+          appointmentId: null,
+          appointmentLinkActive: false,
+          serviceId: data.serviceId,
+          productId: null,
+          professionalProfileId: data.professionalProfileId,
+          descriptionSnapshot: resolved.serviceName,
+          professionalNameSnapshot: resolved.professionalDisplayName,
+          quantity: data.quantity,
+          catalogUnitPriceCents: resolved.effectiveCatalogPriceCents,
+          unitPriceCents: unitPrice,
+          priceOverrideReason: isPriceOverridden
+            ? data.priceOverrideReason
+            : null,
+          grossAmountCents: gross,
+          discountCents: data.discountCents,
+          discountReason: data.discountCents > 0 ? data.discountReason : null,
+          netAmountCents: gross - data.discountCents,
+          servicePerformed: data.servicePerformed,
+          notes: data.notes,
+          createdByUserId: params.actor.userId,
+          updatedByUserId: params.actor.userId,
+        })
+        .returning({ id: commandItems.id });
+
+      addedItemId = inserted!.id;
+
+      const totals = await recomputeAndPersistCommandTotals({
+        tx,
+        commandId: cmd.id,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        globalDiscountCents: cmd.globalDiscountCents,
+        globalDiscountReason: cmd.globalDiscountReason,
+        bumpVersion: true,
+      });
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "item_added",
+        actorUserId: params.actor.userId,
+        reason: data.discountReason ?? data.priceOverrideReason ?? null,
+        summary: `Serviço "${resolved.serviceName}" (${data.quantity}x ${formatCurrencyCentsPtBr(unitPrice)}) incluído com ${resolved.professionalDisplayName}.`,
+        beforeSnapshot: { netTotalCents: cmd.netTotalCents },
+        afterSnapshot: {
+          itemId: addedItemId,
+          itemType: "service",
+          netAmountCents: gross - data.discountCents,
+          netTotalCents: totals.netTotalCents,
+        },
+      });
+    } else if (data.itemType === "product") {
+      const [prod] = await tx
+        .select()
+        .from(products)
+        .where(
+          and(
+            eq(products.organizationId, scope.organizationId),
+            eq(products.id, data.productId),
+          ),
+        )
+        .limit(1);
+
+      if (!prod) {
+        throw new DomainError(
+          "NOT_FOUND",
+          "Produto não encontrado neste salão.",
+        );
+      }
+      if (prod.status !== "active") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          "Este produto está inativo e não pode ser vendido na comanda.",
+        );
+      }
+
+      let profName: string | null = null;
+      if (data.professionalProfileId) {
+        const prof = await verifyProfessionalInLocation({
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          professionalProfileId: data.professionalProfileId,
+        });
+        profName = prof.displayName;
+      }
+
+      const unitPrice =
+        data.unitPriceCents !== undefined
+          ? data.unitPriceCents
+          : prod.priceCents;
+      const isPriceOverridden = unitPrice !== prod.priceCents;
+
+      if (isPriceOverridden) {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para alterar o preço de tabela do produto.",
+          );
+        }
+        if (!data.priceOverrideReason || data.priceOverrideReason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
+          );
+        }
+      }
+
+      const gross = unitPrice * data.quantity;
+      if (data.discountCents > 0) {
+        if (!canDiscount) {
+          throw new DomainError(
+            "FORBIDDEN",
+            "Seu perfil não possui permissão para aplicar descontos em comandas.",
+          );
+        }
+        if (!data.discountReason || data.discountReason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do desconto no produto (mínimo 3 caracteres).",
+          );
+        }
+        if (data.discountCents > gross) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "O desconto do item não pode superar o valor bruto do produto.",
+          );
+        }
+      }
+
+      const [inserted] = await tx
+        .insert(commandItems)
+        .values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          itemType: "product",
+          originType: "manual",
+          status: "active",
+          appointmentId: null,
+          appointmentLinkActive: false,
+          serviceId: null,
+          productId: prod.id,
+          professionalProfileId: data.professionalProfileId,
+          descriptionSnapshot: prod.name,
+          professionalNameSnapshot: profName,
+          quantity: data.quantity,
+          catalogUnitPriceCents: prod.priceCents,
+          unitPriceCents: unitPrice,
+          priceOverrideReason: isPriceOverridden
+            ? data.priceOverrideReason
+            : null,
+          grossAmountCents: gross,
+          discountCents: data.discountCents,
+          discountReason: data.discountCents > 0 ? data.discountReason : null,
+          netAmountCents: gross - data.discountCents,
+          servicePerformed: true,
+          notes: data.notes,
+          createdByUserId: params.actor.userId,
+          updatedByUserId: params.actor.userId,
+        })
+        .returning({ id: commandItems.id });
+
+      addedItemId = inserted!.id;
+
+      const totals = await recomputeAndPersistCommandTotals({
+        tx,
+        commandId: cmd.id,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        globalDiscountCents: cmd.globalDiscountCents,
+        globalDiscountReason: cmd.globalDiscountReason,
+        bumpVersion: true,
+      });
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "item_added",
+        actorUserId: params.actor.userId,
+        reason: data.discountReason ?? data.priceOverrideReason ?? null,
+        summary: `Produto "${prod.name}" (${data.quantity}x ${formatCurrencyCentsPtBr(unitPrice)}) incluído na comanda.`,
+        beforeSnapshot: { netTotalCents: cmd.netTotalCents },
+        afterSnapshot: {
+          itemId: addedItemId,
+          itemType: "product",
+          netAmountCents: gross - data.discountCents,
+          netTotalCents: totals.netTotalCents,
+        },
+      });
+    } else {
+      // Gorjeta
+      const prof = await verifyProfessionalInLocation({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        professionalProfileId: data.professionalProfileId,
+      });
+
+      const descLabel = data.description ?? `Gorjeta · ${prof.displayName}`;
+
+      const [inserted] = await tx
+        .insert(commandItems)
+        .values({
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          commandId: cmd.id,
+          itemType: "tip",
+          originType: "manual",
+          status: "active",
+          appointmentId: null,
+          appointmentLinkActive: false,
+          serviceId: null,
+          productId: null,
+          professionalProfileId: prof.id,
+          descriptionSnapshot: descLabel,
+          professionalNameSnapshot: prof.displayName,
+          quantity: 1,
+          catalogUnitPriceCents: data.unitPriceCents,
+          unitPriceCents: data.unitPriceCents,
+          grossAmountCents: data.unitPriceCents,
+          discountCents: 0,
+          netAmountCents: data.unitPriceCents,
+          servicePerformed: true,
+          notes: data.notes,
+          createdByUserId: params.actor.userId,
+          updatedByUserId: params.actor.userId,
+        })
+        .returning({ id: commandItems.id });
+
+      addedItemId = inserted!.id;
+
+      const totals = await recomputeAndPersistCommandTotals({
+        tx,
+        commandId: cmd.id,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        globalDiscountCents: cmd.globalDiscountCents,
+        globalDiscountReason: cmd.globalDiscountReason,
+        bumpVersion: true,
+      });
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "item_added",
+        actorUserId: params.actor.userId,
+        summary: `Gorjeta de ${formatCurrencyCentsPtBr(data.unitPriceCents)} registrada para ${prof.displayName}.`,
+        beforeSnapshot: { netTotalCents: cmd.netTotalCents },
+        afterSnapshot: {
+          itemId: addedItemId,
+          itemType: "tip",
+          netAmountCents: data.unitPriceCents,
+          netTotalCents: totals.netTotalCents,
+        },
+      });
+    }
+  });
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action: "command.item_added",
+    targetType: "command_item",
+    targetId: addedItemId,
+    outcome: "succeeded",
+    metadata: {
+      commandId: params.commandId,
+      itemType: data.itemType,
+    },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function updateCommandItem(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  itemId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (
+    !uuidParamSchema.safeParse(params.commandId).success ||
+    !uuidParamSchema.safeParse(params.itemId).success
+  ) {
+    throw new DomainError("NOT_FOUND", "Item da comanda não encontrado.");
+  }
+
+  const parsed = updateCommandItemSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Dados de atualização do item inválidos.",
+    );
+  }
+
+  const data = parsed.data;
+  const canDiscount = scope.permissions.includes("commands:discount");
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    const [item] = await tx
+      .select()
+      .from(commandItems)
+      .where(
+        and(
+          eq(commandItems.organizationId, scope.organizationId),
+          eq(commandItems.locationId, scope.locationId),
+          eq(commandItems.commandId, cmd.id),
+          eq(commandItems.id, params.itemId),
+          eq(commandItems.status, "active"),
+        ),
+      )
+      .limit(1);
+
+    if (!item) {
+      throw new DomainError(
+        "NOT_FOUND",
+        "Item ativo não encontrado nesta comanda.",
+      );
+    }
+
+    const nextQuantity =
+      item.itemType === "tip" ? 1 : (data.quantity ?? item.quantity);
+    const nextUnitPrice = data.unitPriceCents ?? item.unitPriceCents;
+    if (item.itemType === "tip" && nextUnitPrice <= 0) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "O valor da gorjeta deve ser maior que zero.",
+      );
+    }
+
+    let nextProfId = item.professionalProfileId;
+    let nextProfName = item.professionalNameSnapshot;
+
+    if (
+      data.professionalProfileId !== undefined &&
+      data.professionalProfileId !== item.professionalProfileId
+    ) {
+      if (item.itemType === "service") {
+        if (!data.professionalProfileId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Todo serviço precisa de um profissional habilitado atribuído.",
+          );
+        }
+        if (
+          !data.professionalChangeReason ||
+          data.professionalChangeReason.length < 3
+        ) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo da troca de profissional (mínimo 3 caracteres).",
+          );
+        }
+        const resolved = await resolveActiveServiceAndEnabledProfessional({
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          serviceId: item.serviceId!,
+          professionalProfileId: data.professionalProfileId,
+        });
+        nextProfId = data.professionalProfileId;
+        nextProfName = resolved.professionalDisplayName;
+      } else if (item.itemType === "tip") {
+        if (!data.professionalProfileId) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "A gorjeta exige um profissional beneficiário.",
+          );
+        }
+        const prof = await verifyProfessionalInLocation({
+          tx,
+          organizationId: scope.organizationId,
+          locationId: scope.locationId,
+          professionalProfileId: data.professionalProfileId,
+        });
+        nextProfId = prof.id;
+        nextProfName = prof.displayName;
+      } else {
+        if (data.professionalProfileId) {
+          const prof = await verifyProfessionalInLocation({
+            tx,
+            organizationId: scope.organizationId,
+            locationId: scope.locationId,
+            professionalProfileId: data.professionalProfileId,
+          });
+          nextProfId = prof.id;
+          nextProfName = prof.displayName;
+        } else {
+          nextProfId = null;
+          nextProfName = null;
+        }
+      }
+    }
+
+    const priceChanged = nextUnitPrice !== item.unitPriceCents;
+    let nextPriceOverrideReason = item.priceOverrideReason;
+    if (priceChanged && item.itemType !== "tip") {
+      if (!canDiscount) {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Seu perfil não possui permissão para ajustar o preço deste item.",
+        );
+      }
+      if (
+        item.catalogUnitPriceCents !== null &&
+        nextUnitPrice !== item.catalogUnitPriceCents
+      ) {
+        const reason = data.priceOverrideReason ?? item.priceOverrideReason;
+        if (!reason || reason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do ajuste de preço (mínimo 3 caracteres).",
+          );
+        }
+        nextPriceOverrideReason = reason;
+      } else {
+        nextPriceOverrideReason = null;
+      }
+    }
+
+    const nextDiscount =
+      data.discountCents !== undefined
+        ? data.discountCents
+        : item.discountCents;
+    if (item.itemType === "tip" && nextDiscount > 0) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Gorjetas não podem receber desconto.",
+      );
+    }
+
+    const nextGross = nextUnitPrice * nextQuantity;
+    if (nextDiscount > nextGross) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "O desconto do item não pode superar o valor bruto do item.",
+      );
+    }
+
+    let nextDiscountReason = item.discountReason;
+    if (nextDiscount !== item.discountCents) {
+      if (!canDiscount) {
+        throw new DomainError(
+          "FORBIDDEN",
+          "Seu perfil não possui permissão para alterar descontos em comandas.",
+        );
+      }
+      if (nextDiscount > 0) {
+        const reason = data.discountReason ?? item.discountReason;
+        if (!reason || reason.length < 3) {
+          throw new DomainError(
+            "VALIDATION_ERROR",
+            "Informe o motivo do desconto no item (mínimo 3 caracteres).",
+          );
+        }
+        nextDiscountReason = reason;
+      } else {
+        nextDiscountReason = null;
+      }
+    }
+
+    const nextPerformed =
+      item.itemType === "service" && data.servicePerformed !== undefined
+        ? data.servicePerformed
+        : item.servicePerformed;
+    const nextNotes = data.notes !== undefined ? data.notes : item.notes;
+
+    await tx
+      .update(commandItems)
+      .set({
+        quantity: nextQuantity,
+        unitPriceCents: nextUnitPrice,
+        priceOverrideReason: nextPriceOverrideReason,
+        professionalProfileId: nextProfId,
+        professionalNameSnapshot: nextProfName,
+        grossAmountCents: nextGross,
+        discountCents: nextDiscount,
+        discountReason: nextDiscountReason,
+        netAmountCents: nextGross - nextDiscount,
+        servicePerformed: nextPerformed,
+        notes: nextNotes,
+        updatedByUserId: params.actor.userId,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(commandItems.organizationId, scope.organizationId),
+          eq(commandItems.id, item.id),
+        ),
+      );
+
+    const totals = await recomputeAndPersistCommandTotals({
+      tx,
+      commandId: cmd.id,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      globalDiscountCents: cmd.globalDiscountCents,
+      globalDiscountReason: cmd.globalDiscountReason,
+      bumpVersion: true,
+    });
+
+    const reasonForLog =
+      data.professionalChangeReason ??
+      data.priceOverrideReason ??
+      data.discountReason ??
+      null;
+
+    await appendCommandHistory({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: cmd.id,
+      eventType: "item_updated",
+      actorUserId: params.actor.userId,
+      reason: reasonForLog,
+      summary: `Item "${item.descriptionSnapshot}" atualizado (${nextQuantity}x ${formatCurrencyCentsPtBr(nextUnitPrice)}, desconto ${formatCurrencyCentsPtBr(nextDiscount)}).`,
+      beforeSnapshot: {
+        itemId: item.id,
+        quantity: item.quantity,
+        unitPriceCents: item.unitPriceCents,
+        discountCents: item.discountCents,
+        professionalProfileId: item.professionalProfileId,
+        servicePerformed: item.servicePerformed,
+      },
+      afterSnapshot: {
+        itemId: item.id,
+        quantity: nextQuantity,
+        unitPriceCents: nextUnitPrice,
+        discountCents: nextDiscount,
+        professionalProfileId: nextProfId,
+        servicePerformed: nextPerformed,
+        netTotalCents: totals.netTotalCents,
+      },
+    });
+  });
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action: "command.item_updated",
+    targetType: "command_item",
+    targetId: params.itemId,
+    outcome: "succeeded",
+    metadata: { commandId: params.commandId },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function removeCommandItem(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  itemId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (
+    !uuidParamSchema.safeParse(params.commandId).success ||
+    !uuidParamSchema.safeParse(params.itemId).success
+  ) {
+    throw new DomainError("NOT_FOUND", "Item da comanda não encontrado.");
+  }
+
+  const parsed = removeCommandItemSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Informe o motivo da remoção.",
+    );
+  }
+
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: parsed.data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    const [item] = await tx
+      .select()
+      .from(commandItems)
+      .where(
+        and(
+          eq(commandItems.organizationId, scope.organizationId),
+          eq(commandItems.locationId, scope.locationId),
+          eq(commandItems.commandId, cmd.id),
+          eq(commandItems.id, params.itemId),
+          eq(commandItems.status, "active"),
+        ),
+      )
+      .limit(1);
+
+    if (!item) {
+      throw new DomainError("NOT_FOUND", "Item ativo não encontrado na comanda.");
+    }
+
+    await tx
+      .update(commandItems)
+      .set({
+        status: "removed",
+        appointmentLinkActive: false,
+        removedByUserId: params.actor.userId,
+        removalReason: parsed.data.reason,
+        removedAt: new Date(),
+        updatedByUserId: params.actor.userId,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(commandItems.organizationId, scope.organizationId),
+          eq(commandItems.id, item.id),
+        ),
+      );
+
+    const totals = await recomputeAndPersistCommandTotals({
+      tx,
+      commandId: cmd.id,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      globalDiscountCents: cmd.globalDiscountCents,
+      globalDiscountReason: cmd.globalDiscountReason,
+      bumpVersion: true,
+    });
+
+    await appendCommandHistory({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: cmd.id,
+      eventType: "item_removed",
+      actorUserId: params.actor.userId,
+      reason: parsed.data.reason,
+      summary: `Item "${item.descriptionSnapshot}" removido da comanda.`,
+      beforeSnapshot: {
+        itemId: item.id,
+        netAmountCents: item.netAmountCents,
+        netTotalCents: cmd.netTotalCents,
+      },
+      afterSnapshot: {
+        itemId: item.id,
+        netTotalCents: totals.netTotalCents,
+      },
+    });
+  });
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action: "command.item_removed",
+    targetType: "command_item",
+    targetId: params.itemId,
+    outcome: "succeeded",
+    metadata: { commandId: params.commandId },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function updateCommandGlobalDiscount(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:discount",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const parsed = updateGlobalDiscountSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Desconto global inválido.",
+    );
+  }
+
+  if (
+    parsed.data.globalDiscountCents > 0 &&
+    (!parsed.data.reason || parsed.data.reason.length < 3)
+  ) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "Informe o motivo do desconto global (mínimo 3 caracteres).",
+    );
+  }
+
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: parsed.data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    const totals = await recomputeAndPersistCommandTotals({
+      tx,
+      commandId: cmd.id,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      globalDiscountCents: parsed.data.globalDiscountCents,
+      globalDiscountReason:
+        parsed.data.globalDiscountCents > 0 ? parsed.data.reason : null,
+      bumpVersion: true,
+    });
+
+    await appendCommandHistory({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: cmd.id,
+      eventType: "global_discount_updated",
+      actorUserId: params.actor.userId,
+      reason: parsed.data.reason,
+      summary:
+        parsed.data.globalDiscountCents > 0
+          ? `Desconto global definido em ${formatCurrencyCentsPtBr(parsed.data.globalDiscountCents)}.`
+          : "Desconto global removido.",
+      beforeSnapshot: {
+        globalDiscountCents: cmd.globalDiscountCents,
+        netTotalCents: cmd.netTotalCents,
+      },
+      afterSnapshot: {
+        globalDiscountCents: totals.globalDiscountCents,
+        netTotalCents: totals.netTotalCents,
+      },
+    });
+  });
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action: "command.global_discount_updated",
+    targetType: "command",
+    targetId: params.commandId,
+    outcome: "succeeded",
+    metadata: { globalDiscountCents: parsed.data.globalDiscountCents },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function updateCommandNotes(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  input: unknown;
+}): Promise<CommandDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "commands:manage",
+  });
+
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const parsed = updateCommandNotesSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Observações inválidas.",
+    );
+  }
+
+  const db = getDb();
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: parsed.data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    await tx
+      .update(commands)
+      .set({
+        notes: parsed.data.notes,
+        version: cmd.version + 1,
+        updatedAt: new Date(),
+      })
+      .where(
+        and(
+          eq(commands.organizationId, scope.organizationId),
+          eq(commands.id, cmd.id),
+        ),
+      );
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}
+
+export async function transitionCommandStatus(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  commandId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CommandDetailDTO> {
+  if (!uuidParamSchema.safeParse(params.commandId).success) {
+    throw new DomainError("NOT_FOUND", "Comanda não encontrada.");
+  }
+
+  const parsed = transitionCommandStatusSchema.safeParse(params.input);
+  if (!parsed.success) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      parsed.error.issues[0]?.message ?? "Situação solicitada inválida.",
+    );
+  }
+
+  const requiredPerm =
+    parsed.data.status === "cancelled" ? "commands:cancel" : "commands:manage";
+
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: requiredPerm,
+  });
+
+  if (
+    parsed.data.status === "cancelled" &&
+    (!parsed.data.reason || parsed.data.reason.length < 3)
+  ) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "Informe o motivo do cancelamento da comanda (mínimo 3 caracteres).",
+    );
+  }
+
+  const db = getDb();
+
+  await db.transaction(async (tx) => {
+    const cmd = await lockCommandRow({
+      tx,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      commandId: params.commandId,
+      expectedVersion: parsed.data.expectedVersion,
+    });
+    assertMutableCommand(cmd.status);
+
+    if (cmd.status === parsed.data.status) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        `A comanda já está na situação "${COMMAND_STATUS_LABELS[cmd.status]}".`,
+      );
+    }
+
+    const activeCountRows = await tx
+      .select({ id: commandItems.id })
+      .from(commandItems)
+      .where(
+        and(
+          eq(commandItems.organizationId, scope.organizationId),
+          eq(commandItems.locationId, scope.locationId),
+          eq(commandItems.commandId, cmd.id),
+          eq(commandItems.status, "active"),
+        ),
+      );
+
+    if (
+      parsed.data.status === "ready_for_payment" &&
+      activeCountRows.length === 0
+    ) {
+      throw new DomainError(
+        "VALIDATION_ERROR",
+        "Inclua ao menos um serviço, produto ou gorjeta antes de marcar a comanda como pronta para receber.",
+      );
+    }
+
+    const now = new Date();
+    if (parsed.data.status === "cancelled") {
+      // Preserva todos os itens para auditoria e libera o vínculo ativo do agendamento
+      // SEM apagar nem cancelar agendamentos já realizados!
+      await tx
+        .update(commandItems)
+        .set({
+          appointmentLinkActive: false,
+          updatedByUserId: params.actor.userId,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commandItems.organizationId, scope.organizationId),
+            eq(commandItems.locationId, scope.locationId),
+            eq(commandItems.commandId, cmd.id),
+            eq(commandItems.appointmentLinkActive, true),
+          ),
+        );
+
+      await tx
+        .update(commands)
+        .set({
+          status: "cancelled",
+          cancelledAt: now,
+          cancelledByUserId: params.actor.userId,
+          cancellationReason: parsed.data.reason,
+          version: cmd.version + 1,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commands.organizationId, scope.organizationId),
+            eq(commands.id, cmd.id),
+          ),
+        );
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "cancelled",
+        actorUserId: params.actor.userId,
+        reason: parsed.data.reason,
+        summary: `Comanda #${cmd.commandNumber} cancelada. Agendamentos vinculados permanecem preservados na agenda.`,
+        beforeSnapshot: { status: cmd.status },
+        afterSnapshot: { status: "cancelled" },
+      });
+    } else if (parsed.data.status === "ready_for_payment") {
+      await tx
+        .update(commands)
+        .set({
+          status: "ready_for_payment",
+          readyAt: now,
+          version: cmd.version + 1,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commands.organizationId, scope.organizationId),
+            eq(commands.id, cmd.id),
+          ),
+        );
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "marked_ready",
+        actorUserId: params.actor.userId,
+        summary: `Comanda #${cmd.commandNumber} marcada como pronta para receber (pagamento ainda pendente).`,
+        beforeSnapshot: { status: cmd.status },
+        afterSnapshot: {
+          status: "ready_for_payment",
+          netTotalCents: cmd.netTotalCents,
+        },
+      });
+    } else {
+      await tx
+        .update(commands)
+        .set({
+          status: "open",
+          readyAt: null,
+          version: cmd.version + 1,
+          updatedAt: now,
+        })
+        .where(
+          and(
+            eq(commands.organizationId, scope.organizationId),
+            eq(commands.id, cmd.id),
+          ),
+        );
+
+      await appendCommandHistory({
+        tx,
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        commandId: cmd.id,
+        eventType: "reopened",
+        actorUserId: params.actor.userId,
+        reason: parsed.data.reason,
+        summary: `Comanda #${cmd.commandNumber} reaberta para ajustes.`,
+        beforeSnapshot: { status: cmd.status },
+        afterSnapshot: { status: "open" },
+      });
+    }
+  });
+
+  await recordAuditEvent({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    actorUserId: params.actor.userId,
+    action:
+      parsed.data.status === "cancelled"
+        ? "command.cancelled"
+        : "command.status_changed",
+    targetType: "command",
+    targetId: params.commandId,
+    outcome: "succeeded",
+    metadata: { status: parsed.data.status },
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  return getCommandDetail({
+    actor: params.actor,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    commandId: params.commandId,
+  });
+}

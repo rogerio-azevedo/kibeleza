@@ -6,12 +6,16 @@ import {
   CalendarDays,
   ChevronDown,
   ContactRound,
+  CreditCard,
   Home,
   KeyRound,
+  Landmark,
   MapPin,
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
+  Percent,
+  ReceiptText,
   Scissors,
   Shield,
   ShieldCheck,
@@ -50,6 +54,10 @@ export type ShellNavItem = {
   icon:
     | "home"
     | "schedule"
+    | "commands"
+    | "payments"
+    | "cash"
+    | "commissions"
     | "customers"
     | "team"
     | "services"
@@ -73,6 +81,10 @@ export type AppShellActiveContext = {
 const iconMap = {
   home: Home,
   schedule: CalendarDays,
+  commands: ReceiptText,
+  payments: CreditCard,
+  cash: Landmark,
+  commissions: Percent,
   customers: ContactRound,
   team: UserCog,
   services: Scissors,

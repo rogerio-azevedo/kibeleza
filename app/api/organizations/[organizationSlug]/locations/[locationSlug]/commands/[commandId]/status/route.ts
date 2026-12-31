@@ -1,0 +1,34 @@
+import { NextResponse } from "next/server";
+import { toErrorResponse } from "@/lib/http";
+import { extractClientIp } from "@/modules/auth/rate-limit";
+import { requireAuthenticatedActor } from "@/modules/auth/session";
+import { transitionCommandStatus } from "@/modules/commands/service";
+
+export async function POST(
+  request: Request,
+  context: {
+    params: Promise<{
+      organizationSlug: string;
+      locationSlug: string;
+      commandId: string;
+    }>;
+  },
+) {
+  try {
+    const actor = await requireAuthenticatedActor(request.headers);
+    const { organizationSlug, locationSlug, commandId } = await context.params;
+    const body = await request.json().catch(() => null);
+    const command = await transitionCommandStatus({
+      actor,
+      organizationSlug,
+      locationSlug,
+      commandId,
+      input: body,
+      ipAddress: extractClientIp(request.headers),
+      userAgent: request.headers.get("user-agent"),
+    });
+    return NextResponse.json({ command }, { status: 200 });
+  } catch (error) {
+    return toErrorResponse(error);
+  }
+}

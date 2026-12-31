@@ -652,6 +652,48 @@ async function main() {
         );
       }
 
+      // Produtos fictícios de venda ao cliente (catálogo mínimo 04A)
+      const demoProducts = [
+        {
+          sku: "DEMO-SHAMP-300",
+          name: "Shampoo Hidratante Brilho 300ml",
+          description: "Produto fictício de venda na recepção para demonstração.",
+          priceCents: 6800,
+        },
+        {
+          sku: "DEMO-MASC-250",
+          name: "Máscara Nutritiva Intensa 250g",
+          description: "Produto fictício de venda na recepção para demonstração.",
+          priceCents: 9200,
+        },
+        {
+          sku: "DEMO-OLEO-60",
+          name: "Óleo Reparador de Pontas 60ml",
+          description: "Produto fictício de venda na recepção para demonstração.",
+          priceCents: 5500,
+        },
+        {
+          sku: "DEMO-TERM-200",
+          name: "Protetor Térmico Leave-in 200ml",
+          description: "Produto fictício de venda na recepção para demonstração.",
+          priceCents: 4900,
+        },
+      ];
+      await tx.insert(schema.products).values(
+        demoProducts.map((p) => ({
+          organizationId: orgDemo!.id,
+          sku: p.sku,
+          name: p.name,
+          nameNormalized: normalizeSearchText(p.name),
+          description: p.description,
+          priceCents: p.priceCents,
+          status: "active" as const,
+          version: 1,
+          createdByUserId: ownerId,
+          updatedByUserId: ownerId,
+        })),
+      );
+
       // 20 clientes fictícios do Escovato Demo (.test + telefones fictícios exclusivos)
       const demoCustomerNames = [
         "Amanda Ribeiro",

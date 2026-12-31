@@ -12,6 +12,7 @@ import { isDomainError } from "@/lib/errors";
 import { listCustomerAppointments } from "@/modules/appointments/service";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
+import { listCustomerCommands } from "@/modules/commands/service";
 import type { CustomerDetailDTO } from "@/modules/customers/schemas";
 import { getCustomerDetail } from "@/modules/customers/service";
 
@@ -98,12 +99,20 @@ async function CustomerDetailPageContent({
     );
   }
 
-  const appointmentHistory = await listCustomerAppointments({
-    actor,
-    organizationSlug,
-    locationSlug,
-    customerProfileId: customer.id,
-  });
+  const [appointmentHistory, commandHistory] = await Promise.all([
+    listCustomerAppointments({
+      actor,
+      organizationSlug,
+      locationSlug,
+      customerProfileId: customer.id,
+    }),
+    listCustomerCommands({
+      actor,
+      organizationSlug,
+      locationSlug,
+      customerProfileId: customer.id,
+    }),
+  ]);
 
   return (
     <CustomerDetailManager
@@ -112,6 +121,7 @@ async function CustomerDetailPageContent({
       canManage={scope.permissions.includes("clients:manage")}
       customer={customer}
       appointmentHistory={appointmentHistory}
+      commandHistory={commandHistory}
     />
   );
 }

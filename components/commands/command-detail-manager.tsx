@@ -1,0 +1,1798 @@
+"use client";
+
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Ban,
+  CalendarPlus,
+  CheckCircle2,
+  ChevronDown,
+  Clock,
+  ExternalLink,
+  HeartHandshake,
+  History,
+  Package,
+  Pencil,
+  Percent,
+  Printer,
+  RotateCcw,
+  Scissors,
+  Trash2,
+} from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { useId, useMemo, useState, useTransition } from "react";
+import {
+  addCommandItemAction,
+  linkAppointmentsToCommandAction,
+  removeCommandItemAction,
+  transitionCommandStatusAction,
+  updateCommandGlobalDiscountAction,
+  updateCommandItemAction,
+} from "@/app/actions/commands";
+import { Alert } from "@/components/ui/alert";
+import { Badge } from "@/components/ui/badge";
+import { Button, buttonVariants } from "@/components/ui/button";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { ConfirmDialog } from "@/components/ui/dialog";
+import { Field } from "@/components/ui/field";
+import { Input } from "@/components/ui/input";
+import { Sheet } from "@/components/ui/sheet";
+import type { CommandStatus } from "@/db/schema/commands";
+import { cn } from "@/lib/cn";
+import { formatDateTimePtBr } from "@/lib/format";
+import { formatCurrencyCentsPtBr } from "@/lib/money";
+import { formatMinutesToHHMM } from "@/lib/time-slots";
+import {
+  COMMAND_ITEM_TYPE_LABELS,
+  COMMAND_ORIGIN_LABELS,
+  COMMAND_STATUS_LABELS,
+  type CommandDetailDTO,
+  type CommandItemDTO,
+  type ProductDTO,
+} from "@/modules/commands/schemas";
+import type { LocationServicesCatalogDTO } from "@/modules/services/schemas";
+import type { EligibleProfessionalDTO } from "@/modules/team/schemas";
+
+const selectClassName =
+  "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function statusVariant(
+  status: CommandStatus,
+): "info" | "warning" | "success" | "destructive" | "outline" {
+  switch (status) {
+    case "open":
+      return "info";
+    case "ready_for_payment":
+      return "warning";
+    case "closed":
+      return "success";
+    case "cancelled":
+      return "destructive";
+  }
+}
+
+function centsToInputReais(cents: number | null): string {
+  if (cents === null) return "";
+  return (cents / 100).toFixed(2).replace(".", ",");
+}
+
+export function CommandDetailManager({
+  organizationSlug,
+  locationSlug,
+  initialCommand,
+  servicesCatalog,
+  products,
+  professionals,
+}: {
+  organizationSlug: string;
+  locationSlug: string;
+  initialCommand: CommandDetailDTO;
+  servicesCatalog: LocationServicesCatalogDTO;
+  products: ProductDTO[];
+  professionals: EligibleProfessionalDTO[];
+}) {
+  const router = useRouter();
+  const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
+
+  const [command, setCommand] = useState<CommandDetailDTO>(initialCommand);
+  const [feedback, setFeedback] = useState<{
+    type: "success" | "error";
+    message: string;
+  } | null>(null);
+  const [mobileSummaryOpen, setMobileSummaryOpen] = useState(false);
+  const [pending, startTransition] = useTransition();
+
+  // Add item sheet
+  const [addMode, setAddMode] = useState<"service" | "product" | "tip" | null>(
+    null,
+  );
+  const [addError, setAddError] = useState<string | null>(null);
+  const [selectedServiceId, setSelectedServiceId] = useState("");
+  const [selectedProductId, setSelectedProductId] = useState("");
+  const [selectedProfId, setSelectedProfId] = useState("");
+  const [addQty, setAddQty] = useState("1");
+  const [addUnitPrice, setAddUnitPrice] = useState("");
+  const [addPriceReason, setAddPriceReason] = useState("");
+  const [addDiscount, setAddDiscount] = useState("");
+  const [addDiscountReason, setAddDiscountReason] = useState("");
+  const [addPerformed, setAddPerformed] = useState(true);
+  const [addTipDesc, setAddTipDesc] = useState("");
+  const [addNotes, setAddNotes] = useState("");
+
+  // Edit item sheet
+  const [editingItem, setEditingItem] = useState<CommandItemDTO | null>(null);
+  const [editError, setEditError] = useState<string | null>(null);
+  const [editQty, setEditQty] = useState("1");
+  const [editUnitPrice, setEditUnitPrice] = useState("");
+  const [editPriceReason, setEditPriceReason] = useState("");
+  const [editProfId, setEditProfId] = useState("");
+  const [editProfReason, setEditProfReason] = useState("");
+  const [editDiscount, setEditDiscount] = useState("");
+  const [editDiscountReason, setEditDiscountReason] = useState("");
+  const [editPerformed, setEditPerformed] = useState(true);
+  const [editNotes, setEditNotes] = useState("");
+
+  // Remove item dialog
+  const [removingItem, setRemovingItem] = useState<CommandItemDTO | null>(null);
+  const [removeReason, setRemoveReason] = useState("");
+  const [removeError, setRemoveError] = useState<string | null>(null);
+
+  // Global discount sheet
+  const [discountSheetOpen, setDiscountSheetOpen] = useState(false);
+  const [globalDiscountInput, setGlobalDiscountInput] = useState("");
+  const [globalDiscountReason, setGlobalDiscountReason] = useState("");
+  const [discountError, setDiscountError] = useState<string | null>(null);
+
+  // Group appointments sheet
+  const [groupSheetOpen, setGroupSheetOpen] = useState(false);
+  const [selectedGroupApptIds, setSelectedGroupApptIds] = useState<string[]>(
+    [],
+  );
+  const [groupError, setGroupError] = useState<string | null>(null);
+
+  // Cancel command dialog
+  const [cancelDialogOpen, setCancelDialogOpen] = useState(false);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelError, setCancelError] = useState<string | null>(null);
+
+  // Form field IDs
+  const addSvcId = useId();
+  const addProdId = useId();
+  const addProfId = useId();
+  const addQtyId = useId();
+  const addPriceId = useId();
+  const addPriceReasonId = useId();
+  const addDiscId = useId();
+  const addDiscReasonId = useId();
+  const addTipDescId = useId();
+  const addNotesId = useId();
+  const editQtyId = useId();
+  const editPriceId = useId();
+  const editPriceReasonId = useId();
+  const editProfIdField = useId();
+  const editProfReasonId = useId();
+  const editDiscId = useId();
+  const editDiscReasonId = useId();
+  const editNotesId = useId();
+  const removeReasonId = useId();
+  const globalDiscId = useId();
+  const globalDiscReasonId = useId();
+  const cancelReasonId = useId();
+
+  const isMutable =
+    command.status === "open" || command.status === "ready_for_payment";
+  const canEdit = isMutable && command.permissions.canManage;
+  const canDiscount = isMutable && command.permissions.canDiscount;
+  const canCancel = isMutable && command.permissions.canCancel;
+
+  const activeServices = useMemo(
+    () =>
+      servicesCatalog.services.filter(
+        (s) => s.status === "active" && s.enabledProfessionalsCount > 0,
+      ),
+    [servicesCatalog.services],
+  );
+
+  const activeProducts = useMemo(
+    () => products.filter((p) => p.status === "active"),
+    [products],
+  );
+
+  const enabledProfsForSelectedService = useMemo(() => {
+    if (!selectedServiceId) return [];
+    return servicesCatalog.professionalLinks.filter(
+      (l) => l.serviceId === selectedServiceId && l.status === "active",
+    );
+  }, [selectedServiceId, servicesCatalog.professionalLinks]);
+
+  const enabledProfsForEditingService = useMemo(() => {
+    if (!editingItem || editingItem.itemType !== "service" || !editingItem.serviceId) {
+      return [];
+    }
+    return servicesCatalog.professionalLinks.filter(
+      (l) => l.serviceId === editingItem.serviceId && l.status === "active",
+    );
+  }, [editingItem, servicesCatalog.professionalLinks]);
+
+  function openAddSheet(mode: "service" | "product" | "tip") {
+    setAddMode(mode);
+    setAddError(null);
+    setAddQty("1");
+    setAddPriceReason("");
+    setAddDiscount("");
+    setAddDiscountReason("");
+    setAddPerformed(true);
+    setAddTipDesc("");
+    setAddNotes("");
+
+    if (mode === "service") {
+      const firstSvc = activeServices[0];
+      const firstSvcId = firstSvc?.id ?? "";
+      setSelectedServiceId(firstSvcId);
+      const links = servicesCatalog.professionalLinks.filter(
+        (l) => l.serviceId === firstSvcId && l.status === "active",
+      );
+      const firstLink = links[0];
+      setSelectedProfId(firstLink?.professionalProfileId ?? "");
+      setAddUnitPrice(
+        centsToInputReais(
+          firstLink?.effectivePriceCents ?? firstSvc?.priceCents ?? null,
+        ),
+      );
+    } else if (mode === "product") {
+      const firstProd = activeProducts[0];
+      setSelectedProductId(firstProd?.id ?? "");
+      setSelectedProfId("");
+      setAddUnitPrice(
+        firstProd ? centsToInputReais(firstProd.priceCents) : "",
+      );
+    } else {
+      setSelectedProfId(professionals[0]?.professionalProfileId ?? "");
+      setAddUnitPrice("");
+    }
+  }
+
+  function handleSelectAddService(serviceId: string) {
+    setSelectedServiceId(serviceId);
+    const svc = activeServices.find((s) => s.id === serviceId);
+    const links = servicesCatalog.professionalLinks.filter(
+      (l) => l.serviceId === serviceId && l.status === "active",
+    );
+    const firstLink = links[0];
+    setSelectedProfId(firstLink?.professionalProfileId ?? "");
+    setAddUnitPrice(
+      centsToInputReais(
+        firstLink?.effectivePriceCents ?? svc?.priceCents ?? null,
+      ),
+    );
+  }
+
+  function handleSelectAddServiceProf(profId: string) {
+    setSelectedProfId(profId);
+    const link = enabledProfsForSelectedService.find(
+      (l) => l.professionalProfileId === profId,
+    );
+    if (link) {
+      setAddUnitPrice(centsToInputReais(link.effectivePriceCents));
+    }
+  }
+
+  function handleSelectAddProduct(productId: string) {
+    setSelectedProductId(productId);
+    const prod = activeProducts.find((p) => p.id === productId);
+    setAddUnitPrice(prod ? centsToInputReais(prod.priceCents) : "");
+  }
+
+  function handleSubmitAddItem() {
+    if (!addMode) return;
+    setAddError(null);
+
+    let input: Record<string, unknown>;
+    if (addMode === "service") {
+      const link = enabledProfsForSelectedService.find(
+        (l) => l.professionalProfileId === selectedProfId,
+      );
+      const catalogDefaultStr = centsToInputReais(
+        link?.effectivePriceCents ?? null,
+      );
+      const isCustomPrice = addUnitPrice.trim() !== catalogDefaultStr;
+      input = {
+        expectedVersion: command.version,
+        itemType: "service",
+        serviceId: selectedServiceId,
+        professionalProfileId: selectedProfId,
+        quantity: Number(addQty) || 1,
+        ...(isCustomPrice ? { unitPriceCents: addUnitPrice.trim() } : {}),
+        priceOverrideReason: addPriceReason.trim() || null,
+        discountCents: addDiscount.trim() || 0,
+        discountReason: addDiscountReason.trim() || null,
+        servicePerformed: addPerformed,
+        notes: addNotes.trim() || null,
+      };
+    } else if (addMode === "product") {
+      const prod = activeProducts.find((p) => p.id === selectedProductId);
+      const catalogDefaultStr = prod ? centsToInputReais(prod.priceCents) : "";
+      const isCustomPrice = addUnitPrice.trim() !== catalogDefaultStr;
+      input = {
+        expectedVersion: command.version,
+        itemType: "product",
+        productId: selectedProductId,
+        professionalProfileId: selectedProfId || null,
+        quantity: Number(addQty) || 1,
+        ...(isCustomPrice ? { unitPriceCents: addUnitPrice.trim() } : {}),
+        priceOverrideReason: addPriceReason.trim() || null,
+        discountCents: addDiscount.trim() || 0,
+        discountReason: addDiscountReason.trim() || null,
+        notes: addNotes.trim() || null,
+      };
+    } else {
+      input = {
+        expectedVersion: command.version,
+        itemType: "tip",
+        professionalProfileId: selectedProfId,
+        unitPriceCents: addUnitPrice.trim(),
+        description: addTipDesc.trim() || null,
+        notes: addNotes.trim() || null,
+      };
+    }
+
+    startTransition(async () => {
+      const res = await addCommandItemAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        input,
+      });
+      if (!res.ok || !res.command) {
+        setAddError(res.error ?? "Não foi possível incluir o item.");
+        return;
+      }
+      setCommand(res.command);
+      setAddMode(null);
+      setFeedback({
+        type: "success",
+        message: "Item incluído na comanda com totais atualizados.",
+      });
+      router.refresh();
+    });
+  }
+
+  function openEditItemSheet(item: CommandItemDTO) {
+    setEditingItem(item);
+    setEditError(null);
+    setEditQty(String(item.quantity));
+    setEditUnitPrice(centsToInputReais(item.unitPriceCents));
+    setEditPriceReason(item.priceOverrideReason ?? "");
+    setEditProfId(item.professionalProfileId ?? "");
+    setEditProfReason("");
+    setEditDiscount(
+      item.discountCents > 0 ? centsToInputReais(item.discountCents) : "0,00",
+    );
+    setEditDiscountReason(item.discountReason ?? "");
+    setEditPerformed(item.servicePerformed);
+    setEditNotes(item.notes ?? "");
+  }
+
+  function handleSubmitEditItem() {
+    if (!editingItem) return;
+    setEditError(null);
+    startTransition(async () => {
+      const input: Record<string, unknown> = {
+        expectedVersion: command.version,
+        quantity: editingItem.itemType === "tip" ? 1 : Number(editQty) || 1,
+        unitPriceCents: editUnitPrice.trim(),
+        priceOverrideReason: editPriceReason.trim() || null,
+        professionalProfileId: editProfId || null,
+        professionalChangeReason: editProfReason.trim() || null,
+        ...(editingItem.itemType !== "tip"
+          ? {
+              discountCents: editDiscount.trim() || "0",
+              discountReason: editDiscountReason.trim() || null,
+            }
+          : {}),
+        ...(editingItem.itemType === "service"
+          ? { servicePerformed: editPerformed }
+          : {}),
+        notes: editNotes.trim() || null,
+      };
+      const res = await updateCommandItemAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        itemId: editingItem.id,
+        input,
+      });
+      if (!res.ok || !res.command) {
+        setEditError(res.error ?? "Não foi possível atualizar o item.");
+        return;
+      }
+      setCommand(res.command);
+      setEditingItem(null);
+      setFeedback({
+        type: "success",
+        message: "Item atualizado e histórico registrado.",
+      });
+      router.refresh();
+    });
+  }
+
+  function handleQuickTogglePerformed(item: CommandItemDTO) {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await updateCommandItemAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        itemId: item.id,
+        input: {
+          expectedVersion: command.version,
+          servicePerformed: !item.servicePerformed,
+        },
+      });
+      if (!res.ok || !res.command) {
+        setFeedback({
+          type: "error",
+          message: res.error ?? "Não foi possível atualizar o item.",
+        });
+        return;
+      }
+      setCommand(res.command);
+      setFeedback({
+        type: "success",
+        message: !item.servicePerformed
+          ? `Serviço "${item.descriptionSnapshot}" marcado como realizado.`
+          : `Serviço "${item.descriptionSnapshot}" marcado como pendente de realização.`,
+      });
+      router.refresh();
+    });
+  }
+
+  function handleConfirmRemoveItem() {
+    if (!removingItem) return;
+    setRemoveError(null);
+    if (removeReason.trim().length < 3) {
+      setRemoveError("Informe o motivo da remoção (mínimo 3 caracteres).");
+      return;
+    }
+    startTransition(async () => {
+      const res = await removeCommandItemAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        itemId: removingItem.id,
+        expectedVersion: command.version,
+        reason: removeReason.trim(),
+      });
+      if (!res.ok || !res.command) {
+        setRemoveError(res.error ?? "Não foi possível remover o item.");
+        return;
+      }
+      setCommand(res.command);
+      setRemovingItem(null);
+      setRemoveReason("");
+      setFeedback({
+        type: "success",
+        message: "Item removido com histórico preservado.",
+      });
+      router.refresh();
+    });
+  }
+
+  function openGlobalDiscountSheet() {
+    setGlobalDiscountInput(
+      command.globalDiscountCents > 0
+        ? centsToInputReais(command.globalDiscountCents)
+        : "0,00",
+    );
+    setGlobalDiscountReason(command.globalDiscountReason ?? "");
+    setDiscountError(null);
+    setDiscountSheetOpen(true);
+  }
+
+  function handleSaveGlobalDiscount() {
+    setDiscountError(null);
+    startTransition(async () => {
+      const res = await updateCommandGlobalDiscountAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedVersion: command.version,
+        globalDiscountCents: globalDiscountInput.trim() || "0",
+        reason: globalDiscountReason.trim() || null,
+      });
+      if (!res.ok || !res.command) {
+        setDiscountError(res.error ?? "Não foi possível atualizar o desconto.");
+        return;
+      }
+      setCommand(res.command);
+      setDiscountSheetOpen(false);
+      setFeedback({
+        type: "success",
+        message: "Desconto global atualizado e registrado no histórico.",
+      });
+      router.refresh();
+    });
+  }
+
+  function handleGroupAppointments() {
+    if (selectedGroupApptIds.length === 0) {
+      setGroupError("Selecione ao menos um agendamento.");
+      return;
+    }
+    setGroupError(null);
+    startTransition(async () => {
+      const res = await linkAppointmentsToCommandAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedVersion: command.version,
+        appointmentIds: selectedGroupApptIds,
+      });
+      if (!res.ok || !res.command) {
+        setGroupError(res.error ?? "Não foi possível agrupar os agendamentos.");
+        return;
+      }
+      setCommand(res.command);
+      setGroupSheetOpen(false);
+      setSelectedGroupApptIds([]);
+      setFeedback({
+        type: "success",
+        message: "Agendamento(s) agrupado(s) à comanda.",
+      });
+      router.refresh();
+    });
+  }
+
+  function handleStatusTransition(nextStatus: "open" | "ready_for_payment") {
+    setFeedback(null);
+    startTransition(async () => {
+      const res = await transitionCommandStatusAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedVersion: command.version,
+        status: nextStatus,
+      });
+      if (!res.ok || !res.command) {
+        setFeedback({
+          type: "error",
+          message: res.error ?? "Não foi possível atualizar a situação.",
+        });
+        return;
+      }
+      setCommand(res.command);
+      setFeedback({
+        type: "success",
+        message:
+          nextStatus === "ready_for_payment"
+            ? "Comanda marcada como pronta para receber. Nenhum pagamento foi quitado ainda."
+            : "Comanda reaberta para ajustes.",
+      });
+      router.refresh();
+    });
+  }
+
+  function handleConfirmCancelCommand() {
+    setCancelError(null);
+    if (cancelReason.trim().length < 3) {
+      setCancelError("Informe o motivo do cancelamento (mínimo 3 caracteres).");
+      return;
+    }
+    startTransition(async () => {
+      const res = await transitionCommandStatusAction({
+        organizationSlug,
+        locationSlug,
+        commandId: command.id,
+        expectedVersion: command.version,
+        status: "cancelled",
+        reason: cancelReason.trim(),
+      });
+      if (!res.ok || !res.command) {
+        setCancelError(res.error ?? "Não foi possível cancelar a comanda.");
+        return;
+      }
+      setCommand(res.command);
+      setCancelDialogOpen(false);
+      setCancelReason("");
+      setFeedback({
+        type: "success",
+        message:
+          "Comanda cancelada. Agendamentos já realizados na agenda foram preservados.",
+      });
+      router.refresh();
+    });
+  }
+
+  function renderSummaryBody() {
+    return (
+      <div className="space-y-4">
+        <div className="space-y-2 text-sm">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Serviços</span>
+            <span className="font-medium text-foreground">
+              {formatCurrencyCentsPtBr(command.subtotalServicesCents)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Produtos vendidos</span>
+            <span className="font-medium text-foreground">
+              {formatCurrencyCentsPtBr(command.subtotalProductsCents)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Gorjetas (separadas)</span>
+            <span className="font-medium text-foreground">
+              {formatCurrencyCentsPtBr(command.subtotalTipsCents)}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 border-t border-border/70 pt-2">
+            <span className="text-muted-foreground">Subtotal bruto</span>
+            <span className="font-medium text-foreground">
+              {formatCurrencyCentsPtBr(command.grossSubtotalCents)}
+            </span>
+          </div>
+          {command.itemDiscountsCents > 0 ? (
+            <div className="flex items-center justify-between gap-2 text-success">
+              <span>Descontos nos itens</span>
+              <span>
+                − {formatCurrencyCentsPtBr(command.itemDiscountsCents)}
+              </span>
+            </div>
+          ) : null}
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-muted-foreground">Desconto global</span>
+            <div className="flex items-center gap-2">
+              <span
+                className={cn(
+                  "font-medium",
+                  command.globalDiscountCents > 0
+                    ? "text-success"
+                    : "text-foreground",
+                )}
+              >
+                {command.globalDiscountCents > 0
+                  ? `− ${formatCurrencyCentsPtBr(command.globalDiscountCents)}`
+                  : formatCurrencyCentsPtBr(0)}
+              </span>
+              {canDiscount ? (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  className="h-7 px-2 text-xs"
+                  onClick={openGlobalDiscountSheet}
+                >
+                  <Percent className="h-3 w-3" aria-hidden="true" />
+                  Ajustar
+                </Button>
+              ) : null}
+            </div>
+          </div>
+          {command.globalDiscountReason ? (
+            <p className="text-[11px] text-muted-foreground bg-muted/60 rounded-[8px] px-2.5 py-1.5">
+              Motivo desconto global: {command.globalDiscountReason}
+            </p>
+          ) : null}
+        </div>
+
+        <div className="rounded-[10px] border border-border bg-muted/50 px-3.5 py-3 flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Total líquido
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {command.status === "closed"
+                ? "Comanda encerrada"
+                : command.status === "cancelled"
+                  ? "Comanda cancelada"
+                  : "Recebimento pendente"}
+            </p>
+          </div>
+          <p className="text-2xl font-bold text-foreground">
+            {formatCurrencyCentsPtBr(command.netTotalCents)}
+          </p>
+        </div>
+
+        {command.unperformedServicesCount > 0 && isMutable ? (
+          <Alert variant="warning">
+            Há {command.unperformedServicesCount} serviço(s) ainda marcado(s)
+            como não realizado(s). Conclusão do agendamento é separada da
+            quitação.
+          </Alert>
+        ) : null}
+
+        {command.status === "ready_for_payment" ? (
+          <Alert variant="info" title="Pronta para receber (não paga)">
+            Esta comanda está conferida e pronta para o recebimento nas etapas
+            de pagamento/caixa. Ainda não há pagamento quitado.
+          </Alert>
+        ) : null}
+
+        <div className="space-y-2 pt-1">
+          {canEdit && command.status === "open" ? (
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              className="w-full"
+              disabled={pending || command.items.length === 0}
+              onClick={() => handleStatusTransition("ready_for_payment")}
+            >
+              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+              Marcar pronta para receber
+            </Button>
+          ) : null}
+
+          {canEdit && command.status === "ready_for_payment" ? (
+            <Button
+              type="button"
+              variant="secondary"
+              size="md"
+              className="w-full"
+              disabled={pending}
+              onClick={() => handleStatusTransition("open")}
+            >
+              <RotateCcw className="h-4 w-4" aria-hidden="true" />
+              Reabrir para ajustes
+            </Button>
+          ) : null}
+
+          <Link
+            href={`${unitBase}/comandas/${command.id}/imprimir`}
+            className={buttonVariants({
+              variant: "outline",
+              size: "md",
+              className: "w-full",
+            })}
+          >
+            <Printer className="h-4 w-4" aria-hidden="true" />
+            Imprimir conferência interna
+          </Link>
+
+          {canCancel ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="w-full text-destructive"
+              disabled={pending}
+              onClick={() => {
+                setCancelReason("");
+                setCancelError(null);
+                setCancelDialogOpen(true);
+              }}
+            >
+              <Ban className="h-4 w-4" aria-hidden="true" />
+              Cancelar comanda
+            </Button>
+          ) : null}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Navegação e cabeçalho */}
+      <div className="space-y-3">
+        <Link
+          href={`${unitBase}/comandas`}
+          className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
+        >
+          <ArrowLeft className="h-4 w-4" aria-hidden="true" />
+          Voltar para comandas
+        </Link>
+
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+                Comanda #{command.commandNumber}
+              </h1>
+              <Badge variant={statusVariant(command.status)}>
+                {COMMAND_STATUS_LABELS[command.status]}
+              </Badge>
+              <Badge variant="outline">
+                {COMMAND_ORIGIN_LABELS[command.originType]}
+              </Badge>
+            </div>
+            <p className="text-sm text-foreground font-medium flex flex-wrap items-center gap-2">
+              <span>{command.customerName}</span>
+              {command.customerPhoneDisplay ? (
+                <span className="text-xs font-normal text-muted-foreground">
+                  · {command.customerPhoneDisplay}
+                </span>
+              ) : null}
+              <Link
+                href={`${unitBase}/clientes/${command.customerProfileId}`}
+                className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline"
+              >
+                Ficha do cliente
+                <ExternalLink className="h-3 w-3" aria-hidden="true" />
+              </Link>
+            </p>
+            <p className="text-xs text-muted-foreground">
+              Aberta em{" "}
+              {formatDateTimePtBr(command.openedAt, command.locationTimezone)}
+              {command.attendantName
+                ? ` · Atendente: ${command.attendantName}`
+                : ""}{" "}
+              · Versão {command.version}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {feedback ? (
+        <Alert
+          variant={feedback.type === "success" ? "success" : "destructive"}
+        >
+          {feedback.message}
+        </Alert>
+      ) : null}
+
+      {command.status === "cancelled" && command.cancellationReason ? (
+        <Alert variant="destructive" title="Comanda cancelada">
+          Motivo registrado: {command.cancellationReason}. Agendamentos já
+          realizados na agenda foram preservados sem exclusão.
+        </Alert>
+      ) : null}
+
+      {/* Resumo dobrável no celular */}
+      <div className="lg:hidden">
+        <Card>
+          <button
+            type="button"
+            aria-expanded={mobileSummaryOpen}
+            onClick={() => setMobileSummaryOpen((v) => !v)}
+            className="flex w-full items-center justify-between gap-3 px-4 py-3.5 text-left cursor-pointer"
+          >
+            <div>
+              <p className="text-xs font-medium text-muted-foreground">
+                Resumo da comanda ({command.items.length} item(ns))
+              </p>
+              <p className="text-lg font-bold text-foreground">
+                {formatCurrencyCentsPtBr(command.netTotalCents)}
+              </p>
+            </div>
+            <span className="inline-flex items-center gap-1 text-xs font-medium text-primary">
+              {mobileSummaryOpen ? "Recolher" : "Ver resumo"}
+              <ChevronDown
+                className={cn(
+                  "h-4 w-4 transition-transform",
+                  mobileSummaryOpen && "rotate-180",
+                )}
+                aria-hidden="true"
+              />
+            </span>
+          </button>
+          {mobileSummaryOpen ? (
+            <CardContent className="border-t border-border pt-4">
+              {renderSummaryBody()}
+            </CardContent>
+          ) : null}
+        </Card>
+      </div>
+
+      {/* Layout responsivo amplo: itens à esquerda + resumo persistente à direita no desktop */}
+      <div className="grid gap-6 lg:grid-cols-3 lg:items-start">
+        <div className="space-y-6 lg:col-span-2">
+          {/* Atalhos rápidos de inclusão */}
+          {canEdit ? (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="primary"
+                size="sm"
+                disabled={pending || activeServices.length === 0}
+                onClick={() => openAddSheet("service")}
+              >
+                <Scissors className="h-4 w-4" aria-hidden="true" />+ Serviço
+              </Button>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                disabled={pending || activeProducts.length === 0}
+                onClick={() => openAddSheet("product")}
+              >
+                <Package className="h-4 w-4" aria-hidden="true" />+ Produto
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={pending || professionals.length === 0}
+                onClick={() => openAddSheet("tip")}
+              >
+                <HeartHandshake className="h-4 w-4" aria-hidden="true" />+
+                Gorjeta
+              </Button>
+              {command.groupableAppointments.length > 0 ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={pending}
+                  onClick={() => {
+                    setSelectedGroupApptIds(
+                      command.groupableAppointments.map((a) => a.id),
+                    );
+                    setGroupError(null);
+                    setGroupSheetOpen(true);
+                  }}
+                >
+                  <CalendarPlus className="h-4 w-4" aria-hidden="true" />
+                  Agrupar agendamentos ({command.groupableAppointments.length})
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+
+          {/* Lista de itens ativos */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">
+                Itens da comanda ({command.items.length})
+              </CardTitle>
+              <CardDescription>
+                Preços e descrições preservam o snapshot do atendimento. Itens
+                não realizados ficam destacados para conferência da recepção.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="divide-y divide-border p-0">
+              {command.items.length === 0 ? (
+                <div className="px-5 py-8 text-center text-sm text-muted-foreground">
+                  Nenhum item lançado nesta comanda ainda. Use os botões acima
+                  para incluir serviços, produtos vendidos ou gorjetas.
+                </div>
+              ) : (
+                command.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className={cn(
+                      "px-5 py-4 space-y-2",
+                      item.itemType === "service" &&
+                        !item.servicePerformed &&
+                        "bg-warning-surface/50",
+                    )}
+                  >
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                      <div className="min-w-0 flex-1 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Badge
+                            variant={
+                              item.itemType === "service"
+                                ? "accent"
+                                : item.itemType === "product"
+                                  ? "secondary"
+                                  : "info"
+                            }
+                          >
+                            {COMMAND_ITEM_TYPE_LABELS[item.itemType]}
+                          </Badge>
+                          {item.originType === "appointment" ? (
+                            <Badge variant="outline">
+                              <Clock className="h-3 w-3" aria-hidden="true" />
+                              Agenda
+                              {item.appointmentStartMinute !== null
+                                ? ` · ${formatMinutesToHHMM(item.appointmentStartMinute)}`
+                                : ""}
+                            </Badge>
+                          ) : null}
+                          {item.itemType === "service" &&
+                          !item.servicePerformed ? (
+                            <Badge variant="warning">
+                              <AlertTriangle
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Ainda não realizado
+                            </Badge>
+                          ) : item.itemType === "service" ? (
+                            <Badge variant="success">
+                              <CheckCircle2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Realizado
+                            </Badge>
+                          ) : null}
+                        </div>
+
+                        <p className="text-sm font-semibold text-foreground">
+                          {item.descriptionSnapshot}
+                        </p>
+
+                        <p className="text-xs text-muted-foreground">
+                          {item.professionalNameSnapshot
+                            ? item.itemType === "tip"
+                              ? `Beneficiário: ${item.professionalNameSnapshot}`
+                              : `Profissional: ${item.professionalNameSnapshot}`
+                            : "Sem profissional vinculado"}{" "}
+                          · {item.quantity}x{" "}
+                          {formatCurrencyCentsPtBr(item.unitPriceCents)}
+                          {item.catalogUnitPriceCents !== null &&
+                          item.catalogUnitPriceCents !== item.unitPriceCents
+                            ? ` (tabela: ${formatCurrencyCentsPtBr(item.catalogUnitPriceCents)})`
+                            : ""}
+                        </p>
+
+                        {item.priceOverrideReason ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            Ajuste de preço: {item.priceOverrideReason}
+                          </p>
+                        ) : null}
+                        {item.discountCents > 0 ? (
+                          <p className="text-[11px] text-success">
+                            Desconto:{" "}
+                            {formatCurrencyCentsPtBr(item.discountCents)}
+                            {item.discountReason
+                              ? ` (${item.discountReason})`
+                              : ""}
+                          </p>
+                        ) : null}
+                        {item.notes ? (
+                          <p className="text-[11px] text-foreground/85">
+                            Obs.: {item.notes}
+                          </p>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 flex-col items-end gap-2">
+                        <div className="text-right">
+                          {item.discountCents > 0 ? (
+                            <p className="text-xs text-muted-foreground line-through">
+                              {formatCurrencyCentsPtBr(item.grossAmountCents)}
+                            </p>
+                          ) : null}
+                          <p className="text-base font-semibold text-foreground">
+                            {formatCurrencyCentsPtBr(item.netAmountCents)}
+                          </p>
+                        </div>
+
+                        {canEdit ? (
+                          <div className="flex flex-wrap justify-end gap-1.5">
+                            {item.itemType === "service" ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 px-2 text-xs"
+                                disabled={pending}
+                                onClick={() => handleQuickTogglePerformed(item)}
+                              >
+                                {item.servicePerformed
+                                  ? "Marcar pendente"
+                                  : "Marcar realizado"}
+                              </Button>
+                            ) : null}
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-8 px-2.5 text-xs"
+                              disabled={pending}
+                              onClick={() => openEditItemSheet(item)}
+                            >
+                              <Pencil
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Editar
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="sm"
+                              className="h-8 px-2 text-xs text-destructive"
+                              disabled={pending}
+                              onClick={() => {
+                                setRemovingItem(item);
+                                setRemoveReason("");
+                                setRemoveError(null);
+                              }}
+                            >
+                              <Trash2
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              Remover
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </div>
+                  </div>
+                ))
+              )}
+            </CardContent>
+          </Card>
+
+          {/* Itens removidos preservados */}
+          {command.removedItems.length > 0 ? (
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-sm text-muted-foreground">
+                  Itens removidos preservados ({command.removedItems.length})
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="divide-y divide-border p-0">
+                {command.removedItems.map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-xs text-muted-foreground"
+                  >
+                    <div>
+                      <p className="line-through font-medium">
+                        {item.descriptionSnapshot} ({item.quantity}x{" "}
+                        {formatCurrencyCentsPtBr(item.unitPriceCents)})
+                      </p>
+                      {item.removalReason ? (
+                        <p>Motivo: {item.removalReason}</p>
+                      ) : null}
+                    </div>
+                    <Badge variant="outline">Removido</Badge>
+                  </div>
+                ))}
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {/* Histórico auditável da comanda */}
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <History className="h-4 w-4 text-primary" aria-hidden="true" />
+                Histórico de alterações ({command.history.length})
+              </CardTitle>
+              <CardDescription>
+                Registro sequencial de abertura, inclusões, ajustes de preço,
+                descontos, remoções e mudanças de situação.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {command.history.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-[10px] border border-border bg-muted/35 px-3.5 py-2.5 text-xs space-y-0.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-medium text-foreground">
+                      {ev.summary}
+                    </span>
+                    <span className="text-[11px] text-muted-foreground">
+                      {formatDateTimePtBr(
+                        ev.createdAt,
+                        command.locationTimezone,
+                      )}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    {ev.actorName ? `Por ${ev.actorName}` : "Sistema"}
+                    {ev.reason ? ` · Motivo: ${ev.reason}` : ""}
+                  </p>
+                </div>
+              ))}
+            </CardContent>
+          </Card>
+        </div>
+
+        {/* Coluna direita persistente no desktop */}
+        <aside className="hidden lg:block lg:sticky lg:top-20">
+          <Card>
+            <CardHeader>
+              <CardTitle className="text-base">Resumo da comanda</CardTitle>
+              <CardDescription>
+                Totais calculados em centavos inteiros no servidor.
+              </CardDescription>
+            </CardHeader>
+            <CardContent>{renderSummaryBody()}</CardContent>
+          </Card>
+        </aside>
+      </div>
+
+      {/* Sheet: Incluir serviço / produto / gorjeta */}
+      <Sheet
+        open={addMode !== null}
+        onOpenChange={(open) => {
+          if (!open) setAddMode(null);
+        }}
+        size="md"
+        title={
+          addMode === "service"
+            ? "Incluir serviço na comanda"
+            : addMode === "product"
+              ? "Incluir produto vendido"
+              : "Registrar gorjeta"
+        }
+        description={
+          addMode === "service"
+            ? "Somente serviços ativos e profissionais habilitados nesta unidade podem ser incluídos."
+            : addMode === "product"
+              ? "Produto vendido ao cliente (não altera estoque físico nesta etapa)."
+              : "Gorjeta vinculada integralmente ao profissional beneficiário, sem incidência de desconto."
+        }
+      >
+        <div className="space-y-4">
+          {addError ? <Alert variant="destructive">{addError}</Alert> : null}
+
+          {addMode === "service" ? (
+            <>
+              <Field label="Serviço" htmlFor={addSvcId} required>
+                <select
+                  id={addSvcId}
+                  value={selectedServiceId}
+                  onChange={(e) => handleSelectAddService(e.target.value)}
+                  className={selectClassName}
+                >
+                  {activeServices.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      {s.name} —{" "}
+                      {s.priceCents !== null
+                        ? formatCurrencyCentsPtBr(s.priceCents)
+                        : "Sob consulta"}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <Field label="Profissional habilitado" htmlFor={addProfId} required>
+                <select
+                  id={addProfId}
+                  value={selectedProfId}
+                  onChange={(e) => handleSelectAddServiceProf(e.target.value)}
+                  className={selectClassName}
+                >
+                  {enabledProfsForSelectedService.map((l) => (
+                    <option
+                      key={l.professionalProfileId}
+                      value={l.professionalProfileId}
+                    >
+                      {l.professionalDisplayName}
+                      {l.effectivePriceCents !== null
+                        ? ` (${formatCurrencyCentsPtBr(l.effectivePriceCents)})`
+                        : " (Sob consulta)"}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          ) : null}
+
+          {addMode === "product" ? (
+            <>
+              <Field label="Produto vendido" htmlFor={addProdId} required>
+                <select
+                  id={addProdId}
+                  value={selectedProductId}
+                  onChange={(e) => handleSelectAddProduct(e.target.value)}
+                  className={selectClassName}
+                >
+                  {activeProducts.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name} — {formatCurrencyCentsPtBr(p.priceCents)}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <Field
+                label="Profissional que indicou/vendeu (opcional)"
+                htmlFor={addProfId}
+              >
+                <select
+                  id={addProfId}
+                  value={selectedProfId}
+                  onChange={(e) => setSelectedProfId(e.target.value)}
+                  className={selectClassName}
+                >
+                  <option value="">Sem vínculo de profissional</option>
+                  {professionals.map((p) => (
+                    <option
+                      key={p.professionalProfileId}
+                      value={p.professionalProfileId}
+                    >
+                      {p.displayName}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+            </>
+          ) : null}
+
+          {addMode === "tip" ? (
+            <>
+              <Field
+                label="Profissional beneficiário"
+                htmlFor={addProfId}
+                required
+              >
+                <select
+                  id={addProfId}
+                  value={selectedProfId}
+                  onChange={(e) => setSelectedProfId(e.target.value)}
+                  className={selectClassName}
+                >
+                  {professionals.map((p) => (
+                    <option
+                      key={p.professionalProfileId}
+                      value={p.professionalProfileId}
+                    >
+                      {p.displayName}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <Field label="Descrição (opcional)" htmlFor={addTipDescId}>
+                <Input
+                  id={addTipDescId}
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Ex.: Gorjeta pelo atendimento"
+                  value={addTipDesc}
+                  onChange={(e) => setAddTipDesc(e.target.value)}
+                />
+              </Field>
+            </>
+          ) : null}
+
+          <div className="grid gap-3 sm:grid-cols-2">
+            {addMode !== "tip" ? (
+              <Field label="Quantidade" htmlFor={addQtyId} required>
+                <Input
+                  id={addQtyId}
+                  type="number"
+                  min={1}
+                  max={100}
+                  value={addQty}
+                  onChange={(e) => setAddQty(e.target.value)}
+                />
+              </Field>
+            ) : null}
+
+            <Field
+              label={
+                addMode === "tip"
+                  ? "Valor da gorjeta (R$)"
+                  : "Preço unitário (R$)"
+              }
+              htmlFor={addPriceId}
+              required
+            >
+              <Input
+                id={addPriceId}
+                type="text"
+                inputMode="decimal"
+                autoComplete="off"
+                placeholder="0,00"
+                value={addUnitPrice}
+                disabled={addMode !== "tip" && !canDiscount}
+                onChange={(e) => setAddUnitPrice(e.target.value)}
+              />
+            </Field>
+          </div>
+
+          {addMode !== "tip" && canDiscount ? (
+            <>
+              <Field
+                label="Motivo de ajuste de preço (se alterar o valor de tabela)"
+                htmlFor={addPriceReasonId}
+              >
+                <Input
+                  id={addPriceReasonId}
+                  type="text"
+                  autoComplete="off"
+                  placeholder="Obrigatório apenas se mudar o preço padrão"
+                  value={addPriceReason}
+                  onChange={(e) => setAddPriceReason(e.target.value)}
+                />
+              </Field>
+
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Desconto no item (R$)" htmlFor={addDiscId}>
+                  <Input
+                    id={addDiscId}
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    placeholder="0,00"
+                    value={addDiscount}
+                    onChange={(e) => setAddDiscount(e.target.value)}
+                  />
+                </Field>
+                <Field label="Motivo do desconto" htmlFor={addDiscReasonId}>
+                  <Input
+                    id={addDiscReasonId}
+                    type="text"
+                    autoComplete="off"
+                    placeholder="Ex.: Cortesia fidelidade"
+                    value={addDiscountReason}
+                    onChange={(e) => setAddDiscountReason(e.target.value)}
+                  />
+                </Field>
+              </div>
+            </>
+          ) : null}
+
+          {addMode === "service" ? (
+            <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+              <input
+                type="checkbox"
+                checked={addPerformed}
+                onChange={(e) => setAddPerformed(e.target.checked)}
+                className="h-4 w-4 accent-primary"
+              />
+              <span>Serviço já realizado no atendimento</span>
+            </label>
+          ) : null}
+
+          <Field label="Observações (opcional)" htmlFor={addNotesId}>
+            <Input
+              id={addNotesId}
+              type="text"
+              autoComplete="off"
+              value={addNotes}
+              onChange={(e) => setAddNotes(e.target.value)}
+            />
+          </Field>
+
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            className="w-full"
+            disabled={pending}
+            onClick={handleSubmitAddItem}
+          >
+            {pending ? "Incluindo..." : "Incluir na comanda"}
+          </Button>
+        </div>
+      </Sheet>
+
+      {/* Sheet: Editar item */}
+      <Sheet
+        open={editingItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setEditingItem(null);
+        }}
+        size="md"
+        title={
+          editingItem
+            ? `Editar item: ${editingItem.descriptionSnapshot}`
+            : "Editar item"
+        }
+        description="Alterações de preço, desconto ou profissional ficam registradas no histórico auditável da comanda."
+      >
+        {editingItem ? (
+          <div className="space-y-4">
+            {editError ? <Alert variant="destructive">{editError}</Alert> : null}
+
+            <div className="grid gap-3 sm:grid-cols-2">
+              {editingItem.itemType !== "tip" ? (
+                <Field label="Quantidade" htmlFor={editQtyId}>
+                  <Input
+                    id={editQtyId}
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={editQty}
+                    onChange={(e) => setEditQty(e.target.value)}
+                  />
+                </Field>
+              ) : null}
+              <Field label="Valor unitário (R$)" htmlFor={editPriceId}>
+                <Input
+                  id={editPriceId}
+                  type="text"
+                  inputMode="decimal"
+                  value={editUnitPrice}
+                  disabled={editingItem.itemType !== "tip" && !canDiscount}
+                  onChange={(e) => setEditUnitPrice(e.target.value)}
+                />
+              </Field>
+            </div>
+
+            {editingItem.itemType !== "tip" && canDiscount ? (
+              <Field
+                label="Motivo do ajuste de preço (se diferente da tabela)"
+                htmlFor={editPriceReasonId}
+              >
+                <Input
+                  id={editPriceReasonId}
+                  type="text"
+                  autoComplete="off"
+                  value={editPriceReason}
+                  onChange={(e) => setEditPriceReason(e.target.value)}
+                />
+              </Field>
+            ) : null}
+
+            {editingItem.itemType === "service" ? (
+              <>
+                <Field
+                  label="Profissional executor"
+                  htmlFor={editProfIdField}
+                >
+                  <select
+                    id={editProfIdField}
+                    value={editProfId}
+                    onChange={(e) => setEditProfId(e.target.value)}
+                    className={selectClassName}
+                  >
+                    {enabledProfsForEditingService.map((l) => (
+                      <option
+                        key={l.professionalProfileId}
+                        value={l.professionalProfileId}
+                      >
+                        {l.professionalDisplayName}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                {editProfId !== (editingItem.professionalProfileId ?? "") ? (
+                  <Field
+                    label="Motivo da troca de profissional"
+                    htmlFor={editProfReasonId}
+                    required
+                  >
+                    <Input
+                      id={editProfReasonId}
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Ex.: Reatribuição por agenda da unidade"
+                      value={editProfReason}
+                      onChange={(e) => setEditProfReason(e.target.value)}
+                    />
+                  </Field>
+                ) : null}
+              </>
+            ) : null}
+
+            {editingItem.itemType !== "tip" && canDiscount ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Field label="Desconto no item (R$)" htmlFor={editDiscId}>
+                  <Input
+                    id={editDiscId}
+                    type="text"
+                    inputMode="decimal"
+                    value={editDiscount}
+                    onChange={(e) => setEditDiscount(e.target.value)}
+                  />
+                </Field>
+                <Field label="Motivo do desconto" htmlFor={editDiscReasonId}>
+                  <Input
+                    id={editDiscReasonId}
+                    type="text"
+                    autoComplete="off"
+                    value={editDiscountReason}
+                    onChange={(e) => setEditDiscountReason(e.target.value)}
+                  />
+                </Field>
+              </div>
+            ) : null}
+
+            {editingItem.itemType === "service" ? (
+              <label className="flex items-center gap-2 text-xs text-foreground cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={editPerformed}
+                  onChange={(e) => setEditPerformed(e.target.checked)}
+                  className="h-4 w-4 accent-primary"
+                />
+                <span>Serviço realizado</span>
+              </label>
+            ) : null}
+
+            <Field label="Observações" htmlFor={editNotesId}>
+              <Input
+                id={editNotesId}
+                type="text"
+                autoComplete="off"
+                value={editNotes}
+                onChange={(e) => setEditNotes(e.target.value)}
+              />
+            </Field>
+
+            <Button
+              type="button"
+              variant="primary"
+              size="md"
+              className="w-full"
+              disabled={pending}
+              onClick={handleSubmitEditItem}
+            >
+              {pending ? "Salvando..." : "Salvar alterações do item"}
+            </Button>
+          </div>
+        ) : null}
+      </Sheet>
+
+      {/* Sheet: Desconto global */}
+      <Sheet
+        open={discountSheetOpen}
+        onOpenChange={setDiscountSheetOpen}
+        size="sm"
+        title="Desconto global da comanda"
+        description={`Aplicado proporcionalmente sobre serviços e produtos líquidos (limite atual: ${formatCurrencyCentsPtBr(command.discountableSubtotalCents)}). Gorjetas não sofrem desconto.`}
+      >
+        <div className="space-y-4">
+          {discountError ? (
+            <Alert variant="destructive">{discountError}</Alert>
+          ) : null}
+
+          <Field label="Valor do desconto global (R$)" htmlFor={globalDiscId}>
+            <Input
+              id={globalDiscId}
+              type="text"
+              inputMode="decimal"
+              autoComplete="off"
+              value={globalDiscountInput}
+              onChange={(e) => setGlobalDiscountInput(e.target.value)}
+            />
+          </Field>
+
+          <Field
+            label="Motivo autorizado (obrigatório quando > 0)"
+            htmlFor={globalDiscReasonId}
+          >
+            <Input
+              id={globalDiscReasonId}
+              type="text"
+              autoComplete="off"
+              placeholder="Ex.: Desconto pacote combinado na recepção"
+              value={globalDiscountReason}
+              onChange={(e) => setGlobalDiscountReason(e.target.value)}
+            />
+          </Field>
+
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            className="w-full"
+            disabled={pending}
+            onClick={handleSaveGlobalDiscount}
+          >
+            {pending ? "Aplicando..." : "Salvar desconto global"}
+          </Button>
+        </div>
+      </Sheet>
+
+      {/* Sheet: Agrupar agendamentos do dia */}
+      <Sheet
+        open={groupSheetOpen}
+        onOpenChange={setGroupSheetOpen}
+        size="md"
+        title="Agrupar agendamentos do mesmo dia"
+        description={`Agendamentos de ${command.customerName} nesta unidade ainda não vinculados a nenhuma comanda.`}
+      >
+        <div className="space-y-4">
+          {groupError ? <Alert variant="destructive">{groupError}</Alert> : null}
+
+          <div className="space-y-2">
+            {command.groupableAppointments.map((appt) => {
+              const checked = selectedGroupApptIds.includes(appt.id);
+              return (
+                <label
+                  key={appt.id}
+                  className="flex items-start gap-2.5 rounded-[10px] border border-border bg-muted/35 p-3 text-xs cursor-pointer"
+                >
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={(e) =>
+                      setSelectedGroupApptIds((prev) =>
+                        e.target.checked
+                          ? [...prev, appt.id]
+                          : prev.filter((id) => id !== appt.id),
+                      )
+                    }
+                    className="mt-0.5 h-4 w-4 accent-primary"
+                  />
+                  <span className="min-w-0 flex-1">
+                    <span className="block font-semibold text-foreground">
+                      {formatMinutesToHHMM(appt.startMinute)} ·{" "}
+                      {appt.serviceNameSnapshot}
+                    </span>
+                    <span className="block text-muted-foreground">
+                      Profissional: {appt.professionalDisplayName} ·{" "}
+                      {appt.priceCentsSnapshot !== null
+                        ? formatCurrencyCentsPtBr(appt.priceCentsSnapshot)
+                        : "Sob consulta"}
+                    </span>
+                  </span>
+                </label>
+              );
+            })}
+          </div>
+
+          <Button
+            type="button"
+            variant="primary"
+            size="md"
+            className="w-full"
+            disabled={pending || selectedGroupApptIds.length === 0}
+            onClick={handleGroupAppointments}
+          >
+            {pending ? "Agrupando..." : "Agrupar selecionados na comanda"}
+          </Button>
+        </div>
+      </Sheet>
+
+      {/* Dialog: Remover item */}
+      <ConfirmDialog
+        open={removingItem !== null}
+        onOpenChange={(open) => {
+          if (!open) setRemovingItem(null);
+        }}
+        title="Remover item da comanda?"
+        description={
+          removingItem
+            ? `O item "${removingItem.descriptionSnapshot}" será removido dos totais ativos, mantendo o registro no histórico auditável.`
+            : ""
+        }
+        confirmLabel="Remover item"
+        destructive
+        pending={pending}
+        onConfirm={handleConfirmRemoveItem}
+      >
+        <div className="space-y-3">
+          {removeError ? (
+            <Alert variant="destructive">{removeError}</Alert>
+          ) : null}
+          <Field label="Motivo da remoção" htmlFor={removeReasonId} required>
+            <Input
+              id={removeReasonId}
+              type="text"
+              autoComplete="off"
+              placeholder="Ex.: Cliente desistiu do serviço adicional"
+              value={removeReason}
+              onChange={(e) => setRemoveReason(e.target.value)}
+            />
+          </Field>
+        </div>
+      </ConfirmDialog>
+
+      {/* Dialog: Cancelar comanda */}
+      <ConfirmDialog
+        open={cancelDialogOpen}
+        onOpenChange={setCancelDialogOpen}
+        title={`Cancelar Comanda #${command.commandNumber}?`}
+        description="O cancelamento preserva todo o histórico e não apaga nem cancela automaticamente agendamentos já realizados na agenda."
+        confirmLabel="Confirmar cancelamento"
+        destructive
+        pending={pending}
+        onConfirm={handleConfirmCancelCommand}
+      >
+        <div className="space-y-3">
+          {cancelError ? (
+            <Alert variant="destructive">{cancelError}</Alert>
+          ) : null}
+          <Field
+            label="Motivo do cancelamento"
+            htmlFor={cancelReasonId}
+            required
+          >
+            <Input
+              id={cancelReasonId}
+              type="text"
+              autoComplete="off"
+              placeholder="Ex.: Comanda aberta em duplicidade na recepção"
+              value={cancelReason}
+              onChange={(e) => setCancelReason(e.target.value)}
+            />
+          </Field>
+        </div>
+      </ConfirmDialog>
+    </div>
+  );
+}

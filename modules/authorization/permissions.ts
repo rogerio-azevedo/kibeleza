@@ -28,6 +28,13 @@ export const PERMISSION_CODES = [
   "schedule:view",
   "schedule:manage",
   "schedule:view_own",
+  "commands:view",
+  "commands:view_own",
+  "commands:manage",
+  "commands:discount",
+  "commands:cancel",
+  "products:view",
+  "products:manage",
   "profile:view_own",
 ] as const;
 
@@ -79,6 +86,12 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "compensation:view",
     "schedule:view",
     "schedule:manage",
+    "commands:view",
+    "commands:manage",
+    "commands:discount",
+    "commands:cancel",
+    "products:view",
+    "products:manage",
     "profile:view_own",
   ],
   gestor: [
@@ -97,6 +110,12 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "services:manage",
     "schedule:view",
     "schedule:manage",
+    "commands:view",
+    "commands:manage",
+    "commands:discount",
+    "commands:cancel",
+    "products:view",
+    "products:manage",
     "profile:view_own",
   ],
   recepcionista: [
@@ -106,6 +125,11 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "services:view",
     "schedule:view",
     "schedule:manage",
+    "commands:view",
+    "commands:manage",
+    "commands:discount",
+    "commands:cancel",
+    "products:view",
     "profile:view_own",
   ],
   profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
@@ -144,6 +168,13 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "schedule:view",
     "schedule:manage",
     "schedule:view_own",
+    "commands:view",
+    "commands:view_own",
+    "commands:manage",
+    "commands:discount",
+    "commands:cancel",
+    "products:view",
+    "products:manage",
     "profile:view_own",
   ]);
 
@@ -232,6 +263,7 @@ export function canDelegateLocationRole(params: {
     (perm) =>
       LOCATION_SCOPE_PERMISSIONS.has(perm) &&
       perm !== "schedule:view_own" &&
+      perm !== "commands:view_own" &&
       perm !== "profile:view_own",
   );
 
@@ -347,6 +379,56 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Visualizar somente a própria agenda",
           description:
             "Restringe a visualização aos agendamentos vinculados ao próprio perfil profissional.",
+        },
+      ],
+    },
+    {
+      id: "comandas",
+      label: "Comandas e produtos de venda",
+      description:
+        "Abertura e edição de comandas, catálogo mínimo de produtos vendidos e ajustes autorizados (sem remuneração).",
+      permissions: [
+        {
+          code: "commands:view",
+          label: "Visualizar comandas da unidade",
+          description:
+            "Permite consultar comandas abertas, prontas, encerradas e histórico de atendimento.",
+        },
+        {
+          code: "commands:view_own",
+          label: "Visualizar somente itens próprios realizados",
+          description:
+            "Permite ao profissional autorizado ver apenas seus próprios itens de serviço/gorjeta.",
+        },
+        {
+          code: "commands:manage",
+          label: "Abrir e editar comandas",
+          description:
+            "Permite abrir comandas pela agenda ou avulsas, agrupar agendamentos e lançar serviços, produtos e gorjetas.",
+        },
+        {
+          code: "commands:discount",
+          label: "Aplicar descontos e ajustes de preço",
+          description:
+            "Permite conceder descontos por item ou globais e ajustar preços com motivo auditado.",
+        },
+        {
+          code: "commands:cancel",
+          label: "Cancelar comandas abertas",
+          description:
+            "Permite cancelar comandas ainda não encerradas mediante motivo obrigatório.",
+        },
+        {
+          code: "products:view",
+          label: "Visualizar produtos de venda",
+          description:
+            "Permite consultar o catálogo mínimo de produtos vendidos ao cliente.",
+        },
+        {
+          code: "products:manage",
+          label: "Gerenciar produtos de venda",
+          description:
+            "Permite cadastrar, editar e inativar produtos vendidos na recepção.",
         },
       ],
     },

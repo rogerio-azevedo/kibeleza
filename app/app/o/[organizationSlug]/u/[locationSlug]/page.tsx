@@ -7,6 +7,7 @@ import {
   ContactRound,
   KeyRound,
   MapPin,
+  ReceiptText,
   Scissors,
   ShieldCheck,
   UserCog,
@@ -63,6 +64,13 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "schedule:view": "Consultar agenda operacional da unidade",
   "schedule:manage": "Agendar, remarcar e cancelar atendimentos",
   "schedule:view_own": "Consultar a própria agenda profissional",
+  "commands:view": "Consultar comandas e histórico de atendimento",
+  "commands:view_own": "Consultar apenas itens próprios em comandas",
+  "commands:manage": "Abrir, editar e preparar comandas",
+  "commands:discount": "Aplicar descontos e ajustes de preço autorizados",
+  "commands:cancel": "Cancelar comandas abertas com motivo",
+  "products:view": "Consultar catálogo de produtos vendidos",
+  "products:manage": "Gerenciar produtos vendidos na recepção",
   "profile:view_own": "Próprio perfil operacional",
 };
 
@@ -96,6 +104,9 @@ async function UnitHomeContent({
   const canSeeSchedule =
     scope.permissions.includes("schedule:view") ||
     scope.permissions.includes("schedule:view_own");
+  const canSeeCommands =
+    scope.permissions.includes("commands:view") ||
+    scope.permissions.includes("commands:view_own");
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -171,6 +182,35 @@ async function UnitHomeContent({
                   })}
                 >
                   <span>Abrir agenda</span>
+                  <ArrowRight className="h-4 w-4" aria-hidden="true" />
+                </Link>
+              </CardContent>
+            </Card>
+          ) : null}
+
+          {canSeeCommands ? (
+            <Card className="flex flex-col justify-between">
+              <CardHeader>
+                <div className="mb-1 flex h-9 w-9 items-center justify-center rounded-[10px] bg-secondary text-primary">
+                  <ReceiptText className="h-4 w-4" aria-hidden="true" />
+                </div>
+                <CardTitle className="text-base">Comandas</CardTitle>
+                <CardDescription>
+                  {scope.permissions.includes("commands:view")
+                    ? "Abra comandas pela agenda ou avulsas, agrupe atendimentos, lance produtos, gorjetas e descontos."
+                    : "Consulte exclusivamente os itens de atendimento vinculados ao seu perfil profissional."}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <Link
+                  href={`${unitBase}/comandas`}
+                  className={buttonVariants({
+                    variant: "outline",
+                    size: "sm",
+                    className: "w-full justify-between",
+                  })}
+                >
+                  <span>Abrir comandas</span>
                   <ArrowRight className="h-4 w-4" aria-hidden="true" />
                 </Link>
               </CardContent>
@@ -399,10 +439,10 @@ async function UnitHomeContent({
         </CardContent>
       </Card>
 
-      <Alert variant="info" title="Checkpoint operacional ativo (Agenda, Serviços, Equipe e Clientes)">
-        O fluxo completo de recepção já está operacional nesta unidade. Caixa,
-        comandas financeiras, comissões e envio externo de mensagens pertencem
-        às próximas fases e não são disparados nesta etapa.
+      <Alert variant="info" title="Operação ativa (Agenda, Comandas, Serviços, Equipe e Clientes)">
+        Recepção, agendamentos e comandas de atendimento estão ativos nesta
+        unidade com isolamento de dados e histórico auditado. Nenhum envio
+        externo ou transação financeira externa é disparado automaticamente.
       </Alert>
     </div>
   );

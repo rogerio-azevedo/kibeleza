@@ -8,6 +8,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
@@ -96,6 +97,7 @@ export const appointments = pgTable(
       .defaultNow(),
   },
   (table) => [
+    unique("appointments_org_id_uq").on(table.organizationId, table.id),
     foreignKey({
       name: "appointments_org_loc_fk",
       columns: [table.organizationId, table.locationId],

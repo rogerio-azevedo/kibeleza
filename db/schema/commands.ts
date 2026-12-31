@@ -1,0 +1,455 @@
+import { sql } from "drizzle-orm";
+import {
+  boolean,
+  check,
+  foreignKey,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  primaryKey,
+  text,
+  timestamp,
+  unique,
+  uniqueIndex,
+  uuid,
+} from "drizzle-orm/pg-core";
+import { appointments } from "./appointments";
+import { user } from "./auth";
+import { customerProfiles, type PersonStatus } from "./people";
+import { services } from "./services";
+import { professionalProfiles } from "./team";
+import { locations, organizations } from "./tenants";
+
+export const COMMAND_ORIGINS = ["appointment", "walk_in"] as const;
+export type CommandOrigin = (typeof COMMAND_ORIGINS)[number];
+
+export const COMMAND_STATUSES = [
+  "open",
+  "ready_for_payment",
+  "closed",
+  "cancelled",
+] as const;
+export type CommandStatus = (typeof COMMAND_STATUSES)[number];
+
+export const COMMAND_ITEM_TYPES = ["service", "product", "tip"] as const;
+export type CommandItemType = (typeof COMMAND_ITEM_TYPES)[number];
+
+export const COMMAND_ITEM_ORIGINS = ["appointment", "manual"] as const;
+export type CommandItemOrigin = (typeof COMMAND_ITEM_ORIGINS)[number];
+
+export const COMMAND_ITEM_STATUSES = ["active", "removed"] as const;
+export type CommandItemStatus = (typeof COMMAND_ITEM_STATUSES)[number];
+
+export const COMMAND_HISTORY_EVENT_TYPES = [
+  "opened",
+  "appointment_linked",
+  "item_added",
+  "item_updated",
+  "item_removed",
+  "global_discount_updated",
+  "marked_ready",
+  "reopened",
+  "cancelled",
+  "closed",
+  "refunded",
+] as const;
+export type CommandHistoryEventType =
+  (typeof COMMAND_HISTORY_EVENT_TYPES)[number];
+
+/**
+ * Cadastro mínimo de produtos de VENDA ao cliente (Plano 04A).
+ * Distinto de consumo interno/estoque físico do salão (plano futuro).
+ */
+export const products = pgTable(
+  "products",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    sku: text("sku"),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").notNull(),
+    description: text("description"),
+    priceCents: integer("price_cents").notNull(),
+    status: text("status").$type<PersonStatus>().notNull().default("active"),
+    version: integer("version").notNull().default(1),
+    createdByUserId: text("created_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    updatedByUserId: text("updated_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    inactivatedAt: timestamp("inactivated_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("products_org_id_uq").on(table.organizationId, table.id),
+    uniqueIndex("products_org_sku_uidx")
+      .on(table.organizationId, sql`lower(btrim(${table.sku}))`)
+      .where(sql`${table.sku} IS NOT NULL`),
+    index("products_org_status_name_idx").on(
+      table.organizationId,
+      table.status,
+      table.nameNormalized,
+    ),
+    check("products_price_cents_chk", sql`${table.priceCents} >= 0`),
+    check(
+      "products_status_chk",
+      sql`${table.status} IN ('active', 'inactive')`,
+    ),
+    check("products_version_chk", sql`${table.version} >= 1`),
+  ],
+);
+
+/**
+ * Contador transacional de numeração sequencial interna de comandas por unidade.
+ * Garante unicidade sob concorrência mantendo o ID técnico UUID separado.
+ */
+export const locationCommandCounters = pgTable(
+  "location_command_counters",
+  {
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    locationId: uuid("location_id").notNull(),
+    lastNumber: integer("last_number").notNull().default(0),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    primaryKey({
+      name: "location_command_counters_pk",
+      columns: [table.organizationId, table.locationId],
+    }),
+    foreignKey({
+      name: "loc_command_counters_org_loc_fk",
+      columns: [table.organizationId, table.locationId],
+      foreignColumns: [locations.organizationId, locations.id],
+    }).onDelete("restrict"),
+    check(
+      "loc_command_counters_last_number_chk",
+      sql`${table.lastNumber} >= 0`,
+    ),
+  ],
+);
+
+/**
+ * Comanda de atendimento da unidade (Plano 04A).
+ * - Número interno sequencial por unidade (`command_number`), separado do UUID técnico.
+ * - Totais mantidos em centavos inteiros no servidor; imutável após `closed` ou `cancelled`.
+ * - Status operacional (`open` -> `ready_for_payment` -> `closed` | `cancelled`) distinto da quitação financeira.
+ */
+export const commands = pgTable(
+  "commands",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    locationId: uuid("location_id").notNull(),
+    commandNumber: integer("command_number").notNull(),
+    customerProfileId: uuid("customer_profile_id").notNull(),
+    originType: text("origin_type").$type<CommandOrigin>().notNull(),
+    status: text("status")
+      .$type<CommandStatus>()
+      .notNull()
+      .default("open"),
+    openedAt: timestamp("opened_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    readyAt: timestamp("ready_at", { withTimezone: true }),
+    closedAt: timestamp("closed_at", { withTimezone: true }),
+    cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
+    openedByUserId: text("opened_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    attendantUserId: text("attendant_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    closedByUserId: text("closed_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    cancelledByUserId: text("cancelled_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    cancellationReason: text("cancellation_reason"),
+    globalDiscountCents: integer("global_discount_cents").notNull().default(0),
+    globalDiscountReason: text("global_discount_reason"),
+    subtotalServicesCents: integer("subtotal_services_cents")
+      .notNull()
+      .default(0),
+    subtotalProductsCents: integer("subtotal_products_cents")
+      .notNull()
+      .default(0),
+    subtotalTipsCents: integer("subtotal_tips_cents").notNull().default(0),
+    itemDiscountsCents: integer("item_discounts_cents").notNull().default(0),
+    grossSubtotalCents: integer("gross_subtotal_cents").notNull().default(0),
+    totalDiscountCents: integer("total_discount_cents").notNull().default(0),
+    netTotalCents: integer("net_total_cents").notNull().default(0),
+    notes: text("notes"),
+    idempotencyKey: text("idempotency_key"),
+    version: integer("version").notNull().default(1),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("commands_org_id_uq").on(table.organizationId, table.id),
+    unique("commands_org_loc_id_uq").on(
+      table.organizationId,
+      table.locationId,
+      table.id,
+    ),
+    unique("commands_org_loc_number_uq").on(
+      table.organizationId,
+      table.locationId,
+      table.commandNumber,
+    ),
+    uniqueIndex("commands_org_loc_idempotency_uidx")
+      .on(table.organizationId, table.locationId, table.idempotencyKey)
+      .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    foreignKey({
+      name: "commands_org_loc_fk",
+      columns: [table.organizationId, table.locationId],
+      foreignColumns: [locations.organizationId, locations.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "commands_org_customer_fk",
+      columns: [table.organizationId, table.customerProfileId],
+      foreignColumns: [customerProfiles.organizationId, customerProfiles.id],
+    }).onDelete("restrict"),
+    index("commands_org_loc_status_opened_idx").on(
+      table.organizationId,
+      table.locationId,
+      table.status,
+      table.openedAt,
+    ),
+    index("commands_org_customer_opened_idx").on(
+      table.organizationId,
+      table.customerProfileId,
+      table.openedAt,
+    ),
+    check("commands_number_chk", sql`${table.commandNumber} >= 1`),
+    check(
+      "commands_origin_chk",
+      sql`${table.originType} IN ('appointment', 'walk_in')`,
+    ),
+    check(
+      "commands_status_chk",
+      sql`${table.status} IN ('open', 'ready_for_payment', 'closed', 'cancelled')`,
+    ),
+    check(
+      "commands_amounts_non_negative_chk",
+      sql`${table.globalDiscountCents} >= 0 AND ${table.subtotalServicesCents} >= 0 AND ${table.subtotalProductsCents} >= 0 AND ${table.subtotalTipsCents} >= 0 AND ${table.itemDiscountsCents} >= 0 AND ${table.grossSubtotalCents} >= 0 AND ${table.totalDiscountCents} >= 0 AND ${table.netTotalCents} >= 0`,
+    ),
+    check(
+      "commands_totals_equation_chk",
+      sql`${table.grossSubtotalCents} = ${table.subtotalServicesCents} + ${table.subtotalProductsCents} + ${table.subtotalTipsCents} AND ${table.totalDiscountCents} = ${table.itemDiscountsCents} + ${table.globalDiscountCents} AND ${table.netTotalCents} = ${table.grossSubtotalCents} - ${table.totalDiscountCents}`,
+    ),
+    check(
+      "commands_global_discount_reason_chk",
+      sql`${table.globalDiscountCents} = 0 OR (${table.globalDiscountReason} IS NOT NULL AND length(btrim(${table.globalDiscountReason})) >= 3)`,
+    ),
+    check(
+      "commands_cancellation_reason_chk",
+      sql`${table.status} <> 'cancelled' OR (${table.cancellationReason} IS NOT NULL AND length(btrim(${table.cancellationReason})) >= 3)`,
+    ),
+    check("commands_version_chk", sql`${table.version} >= 1`),
+  ],
+);
+
+/**
+ * Itens de comanda: serviços (agendados ou avulsos), produtos de venda e gorjetas.
+ * - Snapshots históricos de descrição, profissional e preço preservados mesmo após alterações de catálogo.
+ * - Índice único parcial `command_items_active_appointment_uidx` impede no PostgreSQL que um agendamento
+ *   gere dois itens vinculados ativos simultaneamente.
+ */
+export const commandItems = pgTable(
+  "command_items",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    locationId: uuid("location_id").notNull(),
+    commandId: uuid("command_id").notNull(),
+    itemType: text("item_type").$type<CommandItemType>().notNull(),
+    originType: text("origin_type").$type<CommandItemOrigin>().notNull(),
+    status: text("status")
+      .$type<CommandItemStatus>()
+      .notNull()
+      .default("active"),
+    appointmentId: uuid("appointment_id"),
+    appointmentLinkActive: boolean("appointment_link_active")
+      .notNull()
+      .default(false),
+    serviceId: uuid("service_id"),
+    productId: uuid("product_id"),
+    professionalProfileId: uuid("professional_profile_id"),
+    descriptionSnapshot: text("description_snapshot").notNull(),
+    professionalNameSnapshot: text("professional_name_snapshot"),
+    quantity: integer("quantity").notNull().default(1),
+    catalogUnitPriceCents: integer("catalog_unit_price_cents"),
+    unitPriceCents: integer("unit_price_cents").notNull(),
+    priceOverrideReason: text("price_override_reason"),
+    grossAmountCents: integer("gross_amount_cents").notNull(),
+    discountCents: integer("discount_cents").notNull().default(0),
+    discountReason: text("discount_reason"),
+    netAmountCents: integer("net_amount_cents").notNull(),
+    servicePerformed: boolean("service_performed").notNull().default(true),
+    notes: text("notes"),
+    createdByUserId: text("created_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    updatedByUserId: text("updated_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    removedByUserId: text("removed_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    removalReason: text("removal_reason"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    removedAt: timestamp("removed_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("command_items_org_id_uq").on(table.organizationId, table.id),
+    uniqueIndex("command_items_active_appointment_uidx")
+      .on(table.organizationId, table.appointmentId)
+      .where(sql`${table.appointmentLinkActive} = true`),
+    foreignKey({
+      name: "command_items_org_loc_cmd_fk",
+      columns: [table.organizationId, table.locationId, table.commandId],
+      foreignColumns: [
+        commands.organizationId,
+        commands.locationId,
+        commands.id,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_appointment_fk",
+      columns: [table.organizationId, table.appointmentId],
+      foreignColumns: [appointments.organizationId, appointments.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_service_fk",
+      columns: [table.organizationId, table.serviceId],
+      foreignColumns: [services.organizationId, services.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_product_fk",
+      columns: [table.organizationId, table.productId],
+      foreignColumns: [products.organizationId, products.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "command_items_org_prof_fk",
+      columns: [table.organizationId, table.professionalProfileId],
+      foreignColumns: [
+        professionalProfiles.organizationId,
+        professionalProfiles.id,
+      ],
+    }).onDelete("restrict"),
+    index("command_items_cmd_status_idx").on(table.commandId, table.status),
+    index("command_items_org_prof_status_idx").on(
+      table.organizationId,
+      table.professionalProfileId,
+      table.status,
+    ),
+    index("command_items_org_appt_idx").on(
+      table.organizationId,
+      table.appointmentId,
+    ),
+    check(
+      "command_items_type_chk",
+      sql`${table.itemType} IN ('service', 'product', 'tip')`,
+    ),
+    check(
+      "command_items_origin_chk",
+      sql`${table.originType} IN ('appointment', 'manual')`,
+    ),
+    check(
+      "command_items_status_chk",
+      sql`${table.status} IN ('active', 'removed')`,
+    ),
+    check(
+      "command_items_link_active_chk",
+      sql`${table.appointmentLinkActive} = false OR (${table.appointmentId} IS NOT NULL AND ${table.status} = 'active')`,
+    ),
+    check(
+      "command_items_type_refs_chk",
+      sql`(${table.itemType} = 'service' AND ${table.serviceId} IS NOT NULL AND ${table.productId} IS NULL AND ${table.professionalProfileId} IS NOT NULL) OR (${table.itemType} = 'product' AND ${table.productId} IS NOT NULL AND ${table.serviceId} IS NULL AND ${table.appointmentId} IS NULL) OR (${table.itemType} = 'tip' AND ${table.serviceId} IS NULL AND ${table.productId} IS NULL AND ${table.appointmentId} IS NULL AND ${table.professionalProfileId} IS NOT NULL AND ${table.discountCents} = 0)`,
+    ),
+    check(
+      "command_items_qty_price_chk",
+      sql`${table.quantity} >= 1 AND ${table.quantity} <= 100 AND ${table.unitPriceCents} >= 0 AND (${table.catalogUnitPriceCents} IS NULL OR ${table.catalogUnitPriceCents} >= 0)`,
+    ),
+    check(
+      "command_items_totals_chk",
+      sql`${table.grossAmountCents} = ${table.unitPriceCents} * ${table.quantity} AND ${table.discountCents} >= 0 AND ${table.discountCents} <= ${table.grossAmountCents} AND ${table.netAmountCents} = ${table.grossAmountCents} - ${table.discountCents}`,
+    ),
+    check(
+      "command_items_discount_reason_chk",
+      sql`${table.discountCents} = 0 OR (${table.discountReason} IS NOT NULL AND length(btrim(${table.discountReason})) >= 3)`,
+    ),
+  ],
+);
+
+/**
+ * Linha do tempo append-only de alterações da comanda (antes/depois, autor e motivo).
+ */
+export const commandHistoryEvents = pgTable(
+  "command_history_events",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    locationId: uuid("location_id").notNull(),
+    commandId: uuid("command_id").notNull(),
+    eventType: text("event_type").$type<CommandHistoryEventType>().notNull(),
+    actorUserId: text("actor_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    reason: text("reason"),
+    summary: text("summary").notNull(),
+    beforeSnapshot: jsonb("before_snapshot").$type<Record<string, unknown> | null>(),
+    afterSnapshot: jsonb("after_snapshot").$type<Record<string, unknown> | null>(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      name: "command_history_org_loc_cmd_fk",
+      columns: [table.organizationId, table.locationId, table.commandId],
+      foreignColumns: [
+        commands.organizationId,
+        commands.locationId,
+        commands.id,
+      ],
+    }).onDelete("restrict"),
+    index("command_history_cmd_created_idx").on(
+      table.commandId,
+      table.createdAt,
+    ),
+    check(
+      "command_history_event_type_chk",
+      sql`${table.eventType} IN ('opened', 'appointment_linked', 'item_added', 'item_updated', 'item_removed', 'global_discount_updated', 'marked_ready', 'reopened', 'cancelled', 'closed', 'refunded')`,
+    ),
+  ],
+);

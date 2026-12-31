@@ -15,6 +15,7 @@ import {
   GripVertical,
   Monitor,
   Plus,
+  ReceiptText,
   Search,
   SlidersHorizontal,
   Smartphone,
@@ -40,6 +41,7 @@ import {
   rescheduleAppointmentAction,
   transitionAppointmentStatusAction,
 } from "@/app/actions/appointments";
+import { openCommandAction } from "@/app/actions/commands";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -73,6 +75,9 @@ import {
   type DayAgendaBoardDTO,
   type SuggestedSlotsDTO,
 } from "@/modules/appointments/schemas";
+import {
+  COMMAND_STATUS_LABELS,
+} from "@/modules/commands/schemas";
 import type {
   CustomerSummaryDTO,
   DuplicateCustomerMatchDTO,
@@ -1205,6 +1210,42 @@ export function AgendaBoard({
     setReschedDurVal(String(appt.durationMinutesSnapshot));
     setReschedIsSqueezeIn(appt.isSqueezeIn);
     setReschedNotesVal(appt.notes ?? "");
+    const siblingUnlinked = board.appointments
+      .filter(
+        (other) =>
+          other.customerProfileId === appt.customerProfileId &&
+          other.dateIso === appt.dateIso &&
+          other.status !== "cancelled" &&
+          other.status !== "no_show" &&
+          !other.linkedCommand,
+      )
+      .map((other) => other.id);
+    setGroupCommandApptIds(
+      siblingUnlinked.includes(appt.id) ? siblingUnlinked : [appt.id],
+    );
+    setOpenCommandGroupMode(false);
+  }
+
+  const [openCommandGroupMode, setOpenCommandGroupMode] = useState(false);
+  const [groupCommandApptIds, setGroupCommandApptIds] = useState<string[]>([]);
+
+  function handleOpenCommandFromAppointment(apptIds: string[]) {
+    if (!activeAppointment || apptIds.length === 0) return;
+    setDetailError(null);
+    startTransition(async () => {
+      const res = await openCommandAction({
+        organizationSlug,
+        locationSlug,
+        customerProfileId: activeAppointment.customerProfileId,
+        appointmentIds: apptIds,
+      });
+      if (!res.ok || !res.command) {
+        setDetailError(res.error ?? "Não foi possível abrir a comanda.");
+        return;
+      }
+      setActiveAppointment(null);
+      router.push(`${unitBase}/comandas/${res.command.id}`);
+    });
   }
 
   function handleTransitionStatus(nextStatus: AppointmentStatus) {
@@ -3194,9 +3235,181 @@ export function AgendaBoard({
               </div>
 
               <p className="text-[11px] text-muted-foreground border-t border-border/70 pt-2">
-                Status operacional de atendimento (sem caixa/pagamento nesta
-                etapa).
+                Conclusão do agendamento e quitação financeira são etapas
+                independentes.
               </p>
+
+              {/* Ação contextual de Comanda (04A) */}
+              {board.canViewCommands ? (
+                <div className="space-y-2 border-t border-border/70 pt-2.5">
+                  {activeAppointment.linkedCommand ? (
+                    <Link
+                      href={`${unitBase}/comandas/${activeAppointment.linkedCommand.id}`}
+                      className={buttonVariants({
+                        variant: "primary",
+                        size: "sm",
+                        className: "w-full justify-between",
+                      })}
+                    >
+                      <span className="inline-flex items-center gap-1.5">
+                        <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" />
+                        Ver Comanda #{activeAppointment.linkedCommand.commandNumber} (
+                        {COMMAND_STATUS_LABELS[activeAppointment.linkedCommand.status]})
+                      </span>
+                      <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                    </Link>
+                  ) : board.canManageCommands &&
+                    activeAppointment.status !== "cancelled" &&
+                    activeAppointment.status !== "no_show" ? (
+                    (() => {
+                      const sameDaySameCustomer = board.appointments.filter(
+                        (other) =>
+                          other.customerProfileId ===
+                            activeAppointment.customerProfileId &&
+                          other.dateIso === activeAppointment.dateIso &&
+                          other.status !== "cancelled" &&
+                          other.status !== "no_show" &&
+                          !other.linkedCommand,
+                      );
+                      if (sameDaySameCustomer.length > 1) {
+                        return (
+                          <div className="space-y-2">
+                            {!openCommandGroupMode ? (
+                              <Button
+                                type="button"
+                                variant="primary"
+                                size="sm"
+                                className="w-full justify-between"
+                                disabled={pending}
+                                onClick={() => setOpenCommandGroupMode(true)}
+                              >
+                                <span className="inline-flex items-center gap-1.5">
+                                  <ReceiptText
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Abrir comanda ({sameDaySameCustomer.length} no
+                                  dia)
+                                </span>
+                                <ArrowRight
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                              </Button>
+                            ) : (
+                              <div className="rounded-[10px] border border-border bg-card p-3 space-y-2.5">
+                                <p className="text-xs font-semibold text-foreground">
+                                  Agrupar atendimentos de{" "}
+                                  {activeAppointment.customerName} hoje?
+                                </p>
+                                <p className="text-[11px] text-muted-foreground">
+                                  Selecione explicitamente os agendamentos deste
+                                  mesmo cliente para abrir na mesma comanda.
+                                </p>
+                                <div className="space-y-1.5">
+                                  {sameDaySameCustomer.map((item) => {
+                                    const checked = groupCommandApptIds.includes(
+                                      item.id,
+                                    );
+                                    return (
+                                      <label
+                                        key={item.id}
+                                        className="flex items-start gap-2 text-xs cursor-pointer"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={(e) =>
+                                            setGroupCommandApptIds((prev) =>
+                                              e.target.checked
+                                                ? [...prev, item.id]
+                                                : prev.filter(
+                                                    (id) => id !== item.id,
+                                                  ),
+                                            )
+                                          }
+                                          className="mt-0.5 h-4 w-4 accent-primary"
+                                        />
+                                        <span>
+                                          <strong>
+                                            {formatMinutesToHHMM(
+                                              item.startMinute,
+                                            )}
+                                          </strong>{" "}
+                                          · {item.serviceNameSnapshot} (
+                                          {item.professionalDisplayName})
+                                        </span>
+                                      </label>
+                                    );
+                                  })}
+                                </div>
+                                <div className="flex gap-2">
+                                  <Button
+                                    type="button"
+                                    variant="primary"
+                                    size="sm"
+                                    className="flex-1"
+                                    disabled={
+                                      pending ||
+                                      groupCommandApptIds.length === 0
+                                    }
+                                    onClick={() =>
+                                      handleOpenCommandFromAppointment(
+                                        groupCommandApptIds,
+                                      )
+                                    }
+                                  >
+                                    {pending
+                                      ? "Abrindo..."
+                                      : `Abrir com ${groupCommandApptIds.length} item(ns)`}
+                                  </Button>
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() =>
+                                      setOpenCommandGroupMode(false)
+                                    }
+                                  >
+                                    Voltar
+                                  </Button>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      }
+
+                      return (
+                        <Button
+                          type="button"
+                          variant="primary"
+                          size="sm"
+                          className="w-full justify-between"
+                          disabled={pending}
+                          onClick={() =>
+                            handleOpenCommandFromAppointment([
+                              activeAppointment.id,
+                            ])
+                          }
+                        >
+                          <span className="inline-flex items-center gap-1.5">
+                            <ReceiptText
+                              className="h-3.5 w-3.5"
+                              aria-hidden="true"
+                            />
+                            {pending ? "Abrindo comanda..." : "Abrir comanda"}
+                          </span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                        </Button>
+                      );
+                    })()
+                  ) : null}
+                </div>
+              ) : null}
 
               {!board.isOwnScheduleOnly ? (
                 <Link
@@ -3526,6 +3739,13 @@ export function AgendaBoard({
                 <span className="inline-flex items-center gap-1 rounded-full border border-[#F59E0B] bg-[#FEF3C7] px-2 py-0.5 text-[11px] font-semibold text-[#92400E]">
                   <Star className="h-3 w-3 fill-current" aria-hidden="true" />
                   1ª vez no salão
+                </span>
+              ) : null}
+              {appt.linkedCommand ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] font-semibold text-foreground">
+                  <ReceiptText className="h-3 w-3" aria-hidden="true" />
+                  Comanda #{appt.linkedCommand.commandNumber} (
+                  {COMMAND_STATUS_LABELS[appt.linkedCommand.status]})
                 </span>
               ) : null}
             </div>

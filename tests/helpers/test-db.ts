@@ -50,6 +50,11 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "command_history_events",
+        "command_items",
+        "commands",
+        "location_command_counters",
+        "products",
         "appointments",
         "professional_schedule_exceptions",
         "professional_weekly_schedules",

@@ -5,6 +5,7 @@ import {
   type AppointmentStatus,
   type BookingSource,
 } from "@/db/schema/appointments";
+import type { CommandStatus } from "@/db/schema/commands";
 import type { ProfessionalColorToken } from "@/db/schema/team";
 import {
   isValidIsoDateString,
@@ -162,6 +163,11 @@ export type AppointmentDTO = {
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;
+  linkedCommand: {
+    id: string;
+    commandNumber: number;
+    status: CommandStatus;
+  } | null;
   version: number;
   createdAt: string;
 };
@@ -199,6 +205,8 @@ export type DayAgendaBoardDTO = {
   gridStartMinute: number;
   gridEndMinute: number;
   canManage: boolean;
+  canViewCommands: boolean;
+  canManageCommands: boolean;
   isOwnScheduleOnly: boolean;
   ownProfessionalMissing: boolean;
   professionals: AgendaProfessionalColumnDTO[];

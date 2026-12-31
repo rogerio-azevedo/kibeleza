@@ -48,6 +48,9 @@ async function UnitShellGuard({
   const canSeeSchedule =
     scope.permissions.includes("schedule:view") ||
     scope.permissions.includes("schedule:view_own");
+  const canSeeCommands =
+    scope.permissions.includes("commands:view") ||
+    scope.permissions.includes("commands:view_own");
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
@@ -71,6 +74,17 @@ async function UnitShellGuard({
             label: "Agenda",
             group: "operacao" as const,
             icon: "schedule" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
+    ...(canSeeCommands
+      ? [
+          {
+            href: `${unitBase}/comandas`,
+            label: "Comandas",
+            group: "operacao" as const,
+            icon: "commands" as const,
             matchPrefix: true,
           },
         ]
