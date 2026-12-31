@@ -39,6 +39,7 @@ import { Sheet } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { isValidIsoDateString } from "@/lib/time-slots";
 import type { CommissionReportPeriod } from "@/modules/commissions/period";
+import { commissionSummaryVisibility } from "@/modules/commissions/summary-visibility";
 import type { CommissionEntryStatus } from "@/db/schema/commissions";
 import { cn } from "@/lib/cn";
 import {
@@ -116,6 +117,7 @@ export function CommissionsReportManager({
   locationTimezone,
   report,
   initialTab = "summary",
+  initialShowInactive = false,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -123,6 +125,7 @@ export function CommissionsReportManager({
   locationTimezone: string;
   report: CommissionsReportDTO;
   initialTab?: "summary" | "entries" | "tips" | "payouts";
+  initialShowInactive?: boolean;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -143,7 +146,10 @@ export function CommissionsReportManager({
     "summary" | "entries" | "tips" | "payouts"
   >(initialTab);
   const [sortDirection, setSortDirection] = useState<"asc" | "desc">("desc");
-  const sortedProfessionals = [...report.byProfessional].sort((a,b)=>
+  const [showInactive, setShowInactive] = useState(initialShowInactive);
+  const visibility = commissionSummaryVisibility(report, showInactive);
+  const summaryTotals = visibility.totals;
+  const sortedProfessionals = [...visibility.visible].sort((a,b)=>
     (sortDirection==="desc" ? b.commissionNetCents-a.commissionNetCents : a.commissionNetCents-b.commissionNetCents) ||
     a.professionalName.localeCompare(b.professionalName,"pt-BR") || a.professionalProfileId.localeCompare(b.professionalProfileId));
   function sortCommissionButton() {
@@ -151,6 +157,7 @@ export function CommissionsReportManager({
       Apurada {sortDirection==="desc"?<ArrowDown className="h-3 w-3" aria-hidden="true"/>:<ArrowUp className="h-3 w-3" aria-hidden="true"/>}
     </button>;
   }
+  const [filtersOpen, setFiltersOpen] = useState(false);
   const [period, setPeriod] = useState<CommissionReportPeriod>(report.filters.period);
   const [periodError, setPeriodError] = useState<string | null>(null);
   const [startDate, setStartDate] = useState(report.filters.startDate);
@@ -201,6 +208,61 @@ export function CommissionsReportManager({
     }
   }
 
+  const appliedFilterLabels = [
+    report.mode === "all" && report.filters.professionalProfileId
+      ? report.professionals.find(p => p.id === report.filters.professionalProfileId)?.displayName ?? "Profissional selecionado" : null,
+    report.filters.serviceId
+      ? report.services.find(s => s.id === report.filters.serviceId)?.name ?? "Serviço selecionado" : null,
+    report.filters.status !== "all" ? COMMISSION_ENTRY_STATUS_LABELS[report.filters.status] : null,
+  ].filter((label): label is string => Boolean(label));
+  const appliedPeriodLabel = (() => {
+    const [startY, startM, startD] = report.filters.startDate.split("-");
+    const [endY, endM, endD] = report.filters.endDate.split("-");
+    if (startY === endY && startM === endM) return `${startD}–${endD}/${endM}/${endY}`;
+    if (startY === endY) return `${startD}/${startM}–${endD}/${endM}/${endY}`;
+    return `${startD}/${startM}/${startY}–${endD}/${endM}/${endY}`;
+  })();
+  function openFilters() {
+    // Rascunho sempre parte dos filtros efetivamente aplicados no relatório.
+    setPeriod(report.filters.period);
+    setStartDate(report.filters.startDate);
+    setEndDate(report.filters.endDate);
+    setProfId(report.filters.professionalProfileId ?? "");
+    setSvcId(report.filters.serviceId ?? "");
+    setStatusFilter(report.filters.status);
+    setPeriodError(null);
+    setFiltersOpen(true);
+  }
+  function clearFilters() {
+    changePeriod("current");
+    setProfId("");
+    setSvcId("");
+    setStatusFilter("all");
+    setShowInactive(false);
+    navigateFilters(new URLSearchParams({ period: "current" }), false);
+  }
+  function toggleInactive(next: boolean) {
+    setShowInactive(next);
+    const params = new URLSearchParams({
+      period: report.filters.period,
+    });
+    if (report.filters.period === "custom") {
+      params.set("startDate", report.filters.startDate);
+      params.set("endDate", report.filters.endDate);
+    }
+    if (report.mode === "all" && report.filters.professionalProfileId) params.set("professionalProfileId", report.filters.professionalProfileId);
+    if (report.filters.serviceId) params.set("serviceId", report.filters.serviceId);
+    if (report.filters.status !== "all") params.set("status", report.filters.status);
+    navigateFilters(params, next);
+  }
+  function navigateFilters(params: URLSearchParams, includeInactive = showInactive) {
+    params.set("tab", activeTab);
+    params.set("pageSize", String(report.pagination.entries.pageSize));
+    if (includeInactive) params.set("showInactive", "1");
+    // Sem entryPage/tipPage: qualquer alteração de filtro retorna à página 1.
+    setFiltersOpen(false);
+    router.push(`${unitBase}/comissoes?${params.toString()}`);
+  }
   function handleApplyFilters() {
     setPeriodError(null);
     if (period === "custom" && (!isValidIsoDateString(startDate) || !isValidIsoDateString(endDate) || startDate > endDate)) {
@@ -220,9 +282,7 @@ export function CommissionsReportManager({
     if (statusFilter && statusFilter !== "all") {
       params.set("status", statusFilter);
     }
-    params.set("tab", activeTab);
-    params.set("pageSize", String(report.pagination.entries.pageSize));
-    router.push(`${unitBase}/comissoes?${params.toString()}`);
+    navigateFilters(params);
   }
 
   function openAdjustSheet(entry: CommissionEntryDTO) {
@@ -307,6 +367,7 @@ export function CommissionsReportManager({
       tab,
       pageSize: String(size ?? report.pagination.entries.pageSize),
     });
+    if (showInactive) query.set("showInactive", "1");
     if (report.filters.period === "custom") {
       query.set("startDate", report.filters.startDate);
       query.set("endDate", report.filters.endDate);
@@ -449,6 +510,7 @@ export function CommissionsReportManager({
         {report.canManageRules ? (
           <Link
             href={`${unitBase}/servicos`}
+            title={`${locationName}: ${COMMISSION_CALCULATION_BASE_LABELS[report.settings.calculationBase]} · ${COMMISSION_RECOGNITION_POLICY_LABELS[report.settings.recognitionPolicy]}`}
             className="inline-flex min-h-11 md:min-h-9 items-center justify-center gap-2 rounded-[10px] border border-border bg-card px-3 text-xs font-semibold text-foreground hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring"
           >
             <SlidersHorizontal className="h-4 w-4" aria-hidden="true" />
@@ -458,11 +520,6 @@ export function CommissionsReportManager({
         </div>
       </div>
 
-      <p className="text-xs text-muted-foreground">
-        {locationName} · <strong className="text-foreground">Política:</strong>{" "}
-        {COMMISSION_CALCULATION_BASE_LABELS[report.settings.calculationBase]} · {COMMISSION_RECOGNITION_POLICY_LABELS[report.settings.recognitionPolicy]}. Gorjetas separadas; repasses são baixas internas manuais.
-      </p>
-
       {feedback ? (
         <Alert
           variant={feedback.type === "success" ? "success" : "destructive"}
@@ -471,38 +528,109 @@ export function CommissionsReportManager({
         </Alert>
       ) : null}
 
-      {/* Totais de todo o recorte, nunca apenas dos detalhes exibidos. */}
-      <div className="grid grid-cols-2 gap-2 xl:grid-cols-6">
-        {[
-          { label:"Comissão apurada", cents:report.totals.totalCommissionNetCents, tone:"text-foreground", note:"Inclui legado, ajustes e estornos" },
-          { label:"Devida (a repassar)", cents:report.totals.totalDuePendingCents, tone:"text-warning", note:"Saldo operacional" },
-          { label:"Prevista", cents:report.totals.totalForecastCents, tone:"text-info", note:"Aguardando quitação" },
-          { label:"Liquidada (repassada)", cents:report.totals.totalSettledCents, tone:"text-success", note:`Base: ${formatCurrencyCentsPtBr(report.totals.totalBaseCents)}` },
-          { label:"Legado a conciliar", cents:report.totals.totalLegacyPendingCents, tone:"text-foreground", note:`${report.totals.legacyPendingCount.toLocaleString("pt-BR")} lançamento(s) · não é dívida` },
-          { label:"Gorjetas a repassar", cents:report.totals.totalTipsDueCents, tone:"text-foreground", note:`Repassadas: ${formatCurrencyCentsPtBr(report.totals.totalTipsSettledCents)}` },
-        ].map(kpi=>(
-          <Card key={kpi.label} className={kpi.label==="Legado a conciliar"?"border-warning-border bg-warning-surface/35":undefined}>
-            <CardContent className="p-2.5">
-              <p className="text-xs font-medium text-muted-foreground">{kpi.label}</p>
-              <p className={cn("mt-0.5 text-base font-semibold tabular-nums md:text-lg break-words",kpi.tone)}>{formatCurrencyCentsPtBr(kpi.cents)}</p>
-              <p className="text-[11px] text-muted-foreground">{kpi.note}</p>
-            </CardContent>
-          </Card>
-        ))}
-      </div>
-      {report.totals.legacyPendingCount > 0 || report.totals.unconfiguredCount > 0 ? (
-        <p role="status" className="text-xs text-muted-foreground">
-          {report.totals.legacyPendingCount > 0 ? <span><strong className="text-warning">Legado a conciliar:</strong> aguarda confirmação da última folha paga; não entra em dívida, previsão, ajuste ou baixa operacional. </span> : null}
-          {report.totals.unconfiguredCount > 0 ? <span><strong className="text-warning">{report.totals.unconfiguredCount} serviço(s) sem regra.</strong></span> : null}
-        </p>
-      ) : null}
+      {report.periodWarning ? <Alert variant="warning">{report.periodWarning}</Alert> : null}
 
-      {/* Filtros */}
-      <Card>
-        <CardContent className="p-3">
-          {periodError || report.periodWarning ? <Alert variant="warning" className="mb-2">{periodError ?? report.periodWarning}</Alert> : null}
-          <div className="grid grid-cols-2 items-end gap-2 lg:grid-cols-4 xl:grid-cols-7">
-            <Field label="Período" htmlFor={periodId}>
+      {/* Abas e filtros na mesma faixa. No celular as abas rolam horizontalmente. */}
+      <div className="border-b border-border pb-1.5">
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2 gap-y-1">
+      <div
+        role="tablist"
+        aria-label="Seções de comissões"
+        className="flex min-w-0 gap-1.5 overflow-x-auto whitespace-nowrap"
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "summary"}
+          onClick={() => setActiveTab("summary")}
+          className={cn(
+            "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+            activeTab === "summary"
+              ? "bg-primary text-primary-foreground"
+              : "bg-muted text-foreground hover:bg-secondary",
+          )}
+        >
+          <Users className="h-4 w-4" aria-hidden="true" />
+          Resumo ({visibility.visible.length})
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "entries"}
+          onClick={() => setActiveTab("entries")}
+          className={cn(
+            "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+            activeTab === "entries"
+              ? "bg-primary text-primary-foreground"
+              : "bg-muted text-foreground hover:bg-secondary",
+          )}
+        >
+          <Percent className="h-4 w-4" aria-hidden="true" />
+          Apurações ({report.pagination.entries.total.toLocaleString("pt-BR")})
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "tips"}
+          onClick={() => setActiveTab("tips")}
+          className={cn(
+            "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+            activeTab === "tips"
+              ? "bg-primary text-primary-foreground"
+              : "bg-muted text-foreground hover:bg-secondary",
+          )}
+        >
+          <Sparkles className="h-4 w-4" aria-hidden="true" />
+          Gorjetas ({report.pagination.tips.total.toLocaleString("pt-BR")})
+        </button>
+
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "payouts"}
+          onClick={() => setActiveTab("payouts")}
+          className={cn(
+            "inline-flex min-h-10 shrink-0 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
+            activeTab === "payouts"
+              ? "bg-primary text-primary-foreground"
+              : "bg-muted text-foreground hover:bg-secondary",
+          )}
+        >
+          <HandCoins className="h-4 w-4" aria-hidden="true" />
+          Repasses recentes ({report.payouts.length})
+        </button>
+      </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="hidden text-xs font-medium tabular-nums text-muted-foreground xl:inline" aria-label="Período aplicado">{appliedPeriodLabel}</span>
+            {report.mode === "all" ? <label className="hidden min-h-10 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-foreground xl:flex">
+              <input type="checkbox" checked={showInactive} onChange={event => toggleInactive(event.target.checked)} />
+              Mostrar inativos
+            </label> : null}
+            <Button type="button" variant="outline" size="sm" aria-haspopup="dialog" aria-expanded={filtersOpen}
+              onClick={openFilters}
+              className={cn("min-h-10 gap-1.5 whitespace-nowrap", appliedFilterLabels.length > 0 && "border-primary/50 text-primary")}>
+              <Filter className="h-4 w-4" aria-hidden="true" />
+              Filtros{appliedFilterLabels.length > 0 ? <span aria-label={`${appliedFilterLabels.length} filtros aplicados`} className="rounded-full bg-primary px-1.5 text-xs text-primary-foreground">{appliedFilterLabels.length}</span> : null}
+            </Button>
+          </div>
+          <div className={cn("col-span-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-muted-foreground", appliedFilterLabels.length === 0 && "xl:hidden")}>
+            <span className="font-medium tabular-nums xl:hidden" aria-label="Período aplicado">{appliedPeriodLabel}</span>
+            {appliedFilterLabels.length > 0 ? <span className="min-w-0 break-words"><strong className="font-medium text-foreground">Filtros:</strong> {appliedFilterLabels.join(" · ")}</span> : null}
+            {report.mode === "all" ? <label className="ml-auto flex min-h-7 shrink-0 items-center gap-1.5 font-medium text-foreground xl:hidden">
+              <input type="checkbox" checked={showInactive} onChange={event => toggleInactive(event.target.checked)} />
+              Mostrar inativos
+            </label> : null}
+          </div>
+        </div>
+      </div>
+
+      <Sheet open={filtersOpen} onOpenChange={setFiltersOpen} title="Filtros de comissões" size="md">
+        <form className="space-y-4" onSubmit={event => { event.preventDefault(); handleApplyFilters(); }}>
+          {periodError || report.periodWarning ? <Alert variant="warning">{periodError ?? report.periodWarning}</Alert> : null}
+          <div className="grid grid-cols-2 gap-3">
+            <Field label="Período" htmlFor={periodId} className="col-span-2">
               <select id={periodId} className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")} value={period} onChange={e=>changePeriod(e.target.value as CommissionReportPeriod)}>
                 <option value="current">Quinzena atual</option>
                 <option value="previous">Quinzena anterior</option>
@@ -531,7 +659,7 @@ export function CommissionsReportManager({
             </Field>
 
             {report.mode === "all" ? (
-              <Field label="Profissional" htmlFor={profFilterId}>
+              <Field label="Profissional" htmlFor={profFilterId} className="col-span-2">
                 <select
                   id={profFilterId}
                   className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
@@ -541,7 +669,7 @@ export function CommissionsReportManager({
                   <option value="">Todos</option>
                   {report.professionals.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.displayName}
+                      {p.displayName}{p.isActiveInUnit ? "" : " (inativo)"}
                     </option>
                   ))}
                 </select>
@@ -549,7 +677,7 @@ export function CommissionsReportManager({
             ) : null}
 
             {report.mode === "all" ? (
-              <Field label="Serviço" htmlFor={svcFilterId}>
+              <Field label="Serviço" htmlFor={svcFilterId} className="col-span-2">
                 <select
                   id={svcFilterId}
                   className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
@@ -566,7 +694,7 @@ export function CommissionsReportManager({
               </Field>
             ) : null}
 
-            <Field label="Status da comissão" htmlFor={statusFilterId}>
+            <Field label="Status da comissão" htmlFor={statusFilterId} className="col-span-2">
               <select
                 id={statusFilterId}
                 className={cn(selectClassName,"md:min-h-9 md:h-9 md:py-1.5")}
@@ -582,99 +710,33 @@ export function CommissionsReportManager({
               </select>
             </Field>
 
-            <div className="flex items-end">
-              <Button
-                variant="primary"
-                size="md"
-                className="w-full min-h-11 md:min-h-9"
-                onClick={handleApplyFilters}
-              >
-                <Filter className="h-4 w-4" aria-hidden="true" />
-                Filtrar
-              </Button>
-            </div>
           </div>
-          <p className="mt-2 text-[11px] text-muted-foreground">Totais de {report.filters.startDate.split("-").reverse().join("/")} a {report.filters.endDate.split("-").reverse().join("/")}, sobre todos os registros. Serviço/status filtram apurações; gorjetas seguem período/profissional.</p>
-        </CardContent>
-      </Card>
+          <div className="space-y-1 text-xs text-muted-foreground">
+            <p>O resumo pode ocultar inativos; as apurações, gorjetas e repasses mantêm o histórico. Serviço e status filtram apurações; gorjetas seguem período e profissional.</p>
+            <p>{locationName}: {COMMISSION_CALCULATION_BASE_LABELS[report.settings.calculationBase]} · {COMMISSION_RECOGNITION_POLICY_LABELS[report.settings.recognitionPolicy]}.</p>
+          </div>
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button type="button" variant="outline" onClick={clearFilters}>Limpar filtros</Button>
+            <Button type="submit" variant="primary">Aplicar filtros</Button>
+          </div>
+        </form>
+      </Sheet>
 
-      {/* Abas */}
-      <div
-        role="tablist"
-        aria-label="Seções de comissões"
-        className="flex flex-wrap gap-2 border-b border-border pb-2"
-      >
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "summary"}
-          onClick={() => setActiveTab("summary")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
-            activeTab === "summary"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <Users className="h-4 w-4" aria-hidden="true" />
-          Resumo ({report.byProfessional.length})
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "entries"}
-          onClick={() => setActiveTab("entries")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
-            activeTab === "entries"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <Percent className="h-4 w-4" aria-hidden="true" />
-          Apurações ({report.pagination.entries.total.toLocaleString("pt-BR")})
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "tips"}
-          onClick={() => setActiveTab("tips")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
-            activeTab === "tips"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <Sparkles className="h-4 w-4" aria-hidden="true" />
-          Gorjetas ({report.pagination.tips.total.toLocaleString("pt-BR")})
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === "payouts"}
-          onClick={() => setActiveTab("payouts")}
-          className={cn(
-            "inline-flex min-h-10 items-center gap-2 rounded-[10px] px-3.5 py-2 text-sm font-medium cursor-pointer",
-            activeTab === "payouts"
-              ? "bg-primary text-primary-foreground"
-              : "bg-muted text-foreground hover:bg-secondary",
-          )}
-        >
-          <HandCoins className="h-4 w-4" aria-hidden="true" />
-          Repasses recentes ({report.payouts.length})
-        </button>
-      </div>
+      {/* Ocultar inativos é uma preferência de apresentação do resumo, nunca uma perda de dados. */}
+      {activeTab === "summary" && visibility.hidden.length > 0 ? (
+        <p className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+          <span>{visibility.hidden.length} {visibility.hidden.length === 1 ? "inativo oculto" : "inativos ocultos"} · apurada {formatCurrencyCentsPtBr(visibility.hiddenTotals.totalCommissionNetCents)}</span>
+          {visibility.hiddenTotals.totalLegacyPendingCents !== 0 ? <span>· legado {formatCurrencyCentsPtBr(visibility.hiddenTotals.totalLegacyPendingCents)} (não é dívida)</span> : null}
+          {visibility.hiddenWithPayableBalance > 0 ? <strong className="text-warning">· {visibility.hiddenWithPayableBalance} com pendência de repasse: {formatCurrencyCentsPtBr(visibility.hiddenTotals.totalDuePendingCents)} em comissão e {formatCurrencyCentsPtBr(visibility.hiddenTotals.totalTipsDueCents)} em gorjetas</strong> : null}
+        </p>
+      ) : null}
 
       {/* ABA 1: RESUMO POR PROFISSIONAL */}
       {activeTab === "summary" ? (
-        report.byProfessional.length === 0 ? (
+        visibility.visible.length === 0 ? (
           <EmptyState
             icon={<Percent className="h-5 w-5" aria-hidden="true" />}
-            title="Nenhuma apuração de comissão neste período"
+            title={visibility.hidden.length > 0 ? "Nenhum profissional ativo neste recorte" : "Nenhuma apuração de comissão neste período"}
             description="As comissões são geradas atomicamente no fechamento de comandas com serviços realizados."
           />
         ) : (
@@ -690,16 +752,63 @@ export function CommissionsReportManager({
                   <TableHead className="hidden lg:table-cell text-right">Devida</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Prevista</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Liquidada</TableHead>
-                  <TableHead className="hidden lg:table-cell text-right">Legado a conciliar</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right" title="Aguarda confirmação da última folha paga; não é dívida operacional.">Legado a conciliar</TableHead>
                   <TableHead className="hidden lg:table-cell text-right">Gorjetas devidas</TableHead>
                   {report.canManagePayouts ? <TableHead className="hidden lg:table-cell">Ações</TableHead> : null}
                 </TableRow>
               </TableHeader>
               <TableBody>
+                {/* Total do recorte integral, não soma da página de apurações. */}
+                <TableRow aria-label={visibility.hidden.length ? "Total exibido" : "Total do período"} className="bg-muted/75 font-semibold">
+                  <TableCell colSpan={2} className="lg:hidden">
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <strong>{visibility.hidden.length ? "Total exibido" : "Total do período"}</strong>
+                      <span className="text-xs text-muted-foreground">{visibility.visible.reduce((n, p) => n + p.servicesCount, 0).toLocaleString("pt-BR")} serviços</span>
+                    </div>
+                    <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs sm:grid-cols-3">
+                      {[
+                        { label: "Base apurada", cents: summaryTotals.totalBaseCents },
+                        { label: "Apurada", cents: summaryTotals.totalCommissionNetCents },
+                        { label: "Devida", cents: summaryTotals.totalDuePendingCents, color: "text-warning" },
+                        { label: "Prevista", cents: summaryTotals.totalForecastCents, color: "text-info" },
+                        { label: "Liquidada", cents: summaryTotals.totalSettledCents, color: "text-success" },
+                        { label: "Legado a conciliar", cents: summaryTotals.totalLegacyPendingCents, color: "text-warning" },
+                        { label: "Gorjetas devidas", cents: summaryTotals.totalTipsDueCents },
+                        { label: "Gorjetas repassadas", cents: summaryTotals.totalTipsSettledCents },
+                      ].map(t => <div key={t.label} className="min-w-0">
+                        <dt className="font-normal text-muted-foreground">{t.label}</dt>
+                        <dd className={cn("tabular-nums break-words", t.color)}>{formatCurrencyCentsPtBr(t.cents)}</dd>
+                        {t.label === "Legado a conciliar" && summaryTotals.legacyPendingCount > 0
+                          ? <span className="text-[11px] font-normal text-warning">{summaryTotals.legacyPendingCount.toLocaleString("pt-BR")} lançamentos · não é dívida</span> : null}
+                      </div>)}
+                    </dl>
+                    {summaryTotals.unconfiguredCount > 0 ? <p className="mt-1 text-xs font-normal text-warning">{summaryTotals.unconfiguredCount} sem regra</p> : null}
+                  </TableCell>
+                  <TableCell className="hidden lg:table-cell whitespace-nowrap">
+                    {visibility.hidden.length ? "Total exibido" : "Total do período"}
+                    {summaryTotals.unconfiguredCount > 0 ? <p className="text-[11px] font-normal text-warning">{summaryTotals.unconfiguredCount} sem regra</p> : null}
+                  </TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums">{visibility.visible.reduce((n,p) => n+p.servicesCount,0).toLocaleString("pt-BR")}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalBaseCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalCommissionNetCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{formatCurrencyCentsPtBr(summaryTotals.totalDuePendingCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-info">{formatCurrencyCentsPtBr(summaryTotals.totalForecastCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-success">{formatCurrencyCentsPtBr(summaryTotals.totalSettledCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap" title="Aguarda confirmação da última folha paga; não entra em dívida, ajuste ou baixa.">
+                    <span className={cn(summaryTotals.legacyPendingCount > 0 && "text-warning")}>{formatCurrencyCentsPtBr(summaryTotals.totalLegacyPendingCents)}</span>
+                    {summaryTotals.legacyPendingCount > 0 ? <p className="text-[11px] font-normal text-warning">{summaryTotals.legacyPendingCount.toLocaleString("pt-BR")} · não é dívida</p> : null}
+                  </TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">
+                    {formatCurrencyCentsPtBr(summaryTotals.totalTipsDueCents)}
+                    <p className="text-[11px] font-normal text-muted-foreground">Repassadas: {formatCurrencyCentsPtBr(summaryTotals.totalTipsSettledCents)}</p>
+                  </TableCell>
+                  {report.canManagePayouts ? <TableCell className="hidden lg:table-cell" /> : null}
+                </TableRow>
                 {sortedProfessionals.map(p=>(
                   <TableRow key={p.professionalProfileId}>
                     <TableCell className="min-w-0 align-top lg:align-middle font-medium">
                       <p className="break-words">{p.professionalName}</p>
+                      {!p.isActiveInUnit ? <Badge variant="secondary" className="mt-1">Inativo na unidade</Badge> : null}
                       {p.unconfiguredCount>0?<Badge variant="warning" className="mt-1">{p.unconfiguredCount} sem regra</Badge>:null}
                       <div className="mt-1 space-y-0.5 text-xs text-muted-foreground lg:hidden">
                         <p>{p.servicesCount} serviços</p>
@@ -729,7 +838,7 @@ export function CommissionsReportManager({
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-info">{formatCurrencyCentsPtBr(p.forecastCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-success">{formatCurrencyCentsPtBr(p.settledCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">
-                      {formatCurrencyCentsPtBr(p.legacyPendingCents)}
+                      <span className={cn(p.legacyPendingCount > 0 && "text-warning")}>{formatCurrencyCentsPtBr(p.legacyPendingCents)}</span>
                       {p.legacyPendingCount>0?<p className="text-[11px] text-muted-foreground">{p.legacyPendingCount} a conciliar</p>:null}
                     </TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.tipsDueCents)}</TableCell>

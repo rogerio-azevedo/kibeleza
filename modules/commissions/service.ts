@@ -12,6 +12,7 @@ import {
   professionalProfiles,
   services,
   staffLocationLinks,
+  staffMembers,
   tipPayoutEntries,
   user,
 } from "@/db/schema";
@@ -929,8 +930,21 @@ export async function getCommissionsReport(params: {
             .select({
               id: professionalProfiles.id,
               displayName: professionalProfiles.displayName,
+              isActiveInUnit: sql<boolean>`(
+                ${professionalProfiles.status} = 'active'
+                AND ${staffMembers.status} = 'active'
+                AND ${persons.status} = 'active'
+                AND ${exists(db.select({ id: staffLocationLinks.id }).from(staffLocationLinks).where(and(
+                  eq(staffLocationLinks.organizationId, professionalProfiles.organizationId),
+                  eq(staffLocationLinks.staffMemberId, professionalProfiles.staffMemberId),
+                  eq(staffLocationLinks.locationId, scope.locationId),
+                  eq(staffLocationLinks.status, "active"),
+                )))}
+              )`,
             })
             .from(professionalProfiles)
+            .innerJoin(staffMembers, and(eq(staffMembers.organizationId, professionalProfiles.organizationId), eq(staffMembers.id, professionalProfiles.staffMemberId)))
+            .innerJoin(persons, and(eq(persons.organizationId, professionalProfiles.organizationId), eq(persons.id, professionalProfiles.personId)))
             .where(and(
               eq(professionalProfiles.organizationId, scope.organizationId),
               or(
@@ -1047,12 +1061,15 @@ export async function getCommissionsReport(params: {
 
   // Agrega resumo por profissional
   const profMap = new Map<string, CommissionProfessionalSummaryDTO>();
+  const unitProfessionalsById = new Map(unitProfs.map(p => [p.id, p]));
   const ensureProf = (id: string, name: string) => {
     let item = profMap.get(id);
     if (!item) {
       item = {
         professionalProfileId: id,
         professionalName: name,
+        // A visão própria continua mostrando o histórico mesmo com perfil inativo.
+        isActiveInUnit: !canViewAll || (unitProfessionalsById.get(id)?.isActiveInUnit ?? false),
         servicesCount: 0,
         unconfiguredCount: 0,
         grossBaseCents: 0,

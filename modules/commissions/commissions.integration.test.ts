@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
+import { commissionSummaryVisibility } from "./summary-visibility";
 import type { CommissionEntryStatus, TipEntryStatus } from "@/db/schema/commissions";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { POST as createAccessProfileRoute } from "@/app/api/organizations/[organizationSlug]/access-profiles/route";
@@ -1342,6 +1343,27 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(own.totals).toMatchObject({totalLegacyPendingCents:285000,totalSettledCents:0,totalTipsDueCents:35000});
     expect(own.byProfessional).toHaveLength(1);
     expect(own.entries.every((e:{professionalProfileId:string})=>e.professionalProfileId===f.profAId)).toBe(true);
+    // Inativar o profissional com dívida e legado apenas muda a apresentação:
+    // histórico, totais gerais, repasse e acesso por ID permanecem preservados.
+    expect(full.professionals.find((p: { id: string }) => p.id === f.profBId)).toMatchObject({ isActiveInUnit: false });
+    await db.update(staffLocationLinks).set({status:"active"}).where(and(eq(staffLocationLinks.staffMemberId,profB.staffId),eq(staffLocationLinks.locationId,f.loc1.id)));
+    await db.update(professionalProfiles).set({ status: "inactive" }).where(eq(professionalProfiles.id, f.profAId));
+    const withInactive = await query("pageSize=25");
+    expect(withInactive.totals).toEqual(full.totals);
+    expect(withInactive.pagination.entries.total).toBe(full.pagination.entries.total);
+    expect(withInactive.professionals.find((p: { id: string }) => p.id === f.profAId)).toMatchObject({ isActiveInUnit: false });
+    const hidden = commissionSummaryVisibility(withInactive, false);
+    expect(hidden.visible.map(p => p.professionalProfileId)).toEqual([f.profBId]);
+    expect(hidden.hidden).toHaveLength(1);
+    expect(hidden.hiddenWithPayableBalance).toBe(1);
+    expect(hidden.hiddenTotals).toMatchObject({ totalLegacyPendingCents: 285000, totalDuePendingCents: 9000, totalTipsDueCents: 35000, totalCommissionNetCents: 299000 });
+    expect(hidden.totals).toMatchObject({ totalSettledCents: 308000, totalCommissionNetCents: 308000, totalDuePendingCents: 0 });
+    const showAll = commissionSummaryVisibility(withInactive, true);
+    expect(showAll.visible).toHaveLength(2);
+    expect(showAll.totals).toEqual(full.totals);
+    const selectedInactive = await query(`professionalProfileId=${f.profAId}&pageSize=25`);
+    expect(commissionSummaryVisibility(selectedInactive, false).visible).toHaveLength(1);
+    expect(selectedInactive.totals.totalDuePendingCents).toBe(9000);
     for(const cookie of [f.recepCookie,other.ownerCookie]){
       const res=await getReportRoute(new Request(`${f.baseUrl}/commissions/report?${period}`,{headers:{cookie}}),{params:Promise.resolve(f.unitParams)});
       expect(res.status).toBe(403);

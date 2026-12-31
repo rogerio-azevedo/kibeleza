@@ -323,6 +323,7 @@ export type CommissionPayoutDTO = {
 
 export type CommissionProfessionalSummaryDTO = {
   professionalProfileId: string;
+  isActiveInUnit: boolean;
   professionalName: string;
   servicesCount: number;
   unconfiguredCount: number;
@@ -381,7 +382,7 @@ export type CommissionsReportDTO = {
   tips: TipPayoutEntryDTO[];
   payouts: CommissionPayoutDTO[];
   rules: CommissionRuleDTO[];
-  professionals: Array<{ id: string; displayName: string }>;
+  professionals: Array<{ id: string; displayName: string; isActiveInUnit: boolean }>;
   services: Array<{ id: string; name: string; priceCents: number | null }>;
 };
 
