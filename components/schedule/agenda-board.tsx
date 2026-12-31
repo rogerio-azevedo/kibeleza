@@ -52,6 +52,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useProfessionalFilter } from "./use-professional-filter";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
 import type {
   AppointmentStatus,
@@ -294,11 +296,13 @@ export function AgendaBoard({
   locationSlug,
   todayIso,
   board,
+  professionalFilterScope,
 }: {
   organizationSlug: string;
   locationSlug: string;
   todayIso: string;
   board: DayAgendaBoardDTO;
+  professionalFilterScope: string;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -325,9 +329,9 @@ export function AgendaBoard({
   const hoverTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
 
-  // "Todos" é a seleção padrão. Excluir/incluir cada ID não converte
-  // seleção vazia em "todos"; novos profissionais de outro dia entram por padrão.
-  const [excludedProfIds, setExcludedProfIds] = useState<string[]>([]);
+  // A preferência de visibilidade continua entre datas, rotas e reload,
+  // separada por usuário/salão/unidade. Novos IDs entram visíveis.
+  const {excludedProfIds,setExcludedProfIds,isFilterReady}=useProfessionalFilter(professionalFilterScope);
   const [showCancelled, setShowCancelled] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileProfId, setMobileProfId] = useState<string>(
@@ -1406,7 +1410,7 @@ export function AgendaBoard({
             </Button>
           ) : null}
 
-          {!allProfessionalsSelected ? (
+          {isFilterReady && !allProfessionalsSelected ? (
             <button type="button" onClick={()=>setExcludedProfIds([])}
               title="Mostrar todos os profissionais"
               className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-2.5 py-1 text-xs font-medium text-secondary-foreground hover:bg-secondary-hover cursor-pointer">
@@ -1541,7 +1545,7 @@ export function AgendaBoard({
                 </div>
 
                 {/* Profissionais */}
-                {!board.isOwnScheduleOnly && board.professionals.length > 1 ? (
+                {isFilterReady && !board.isOwnScheduleOnly && board.professionals.length > 1 ? (
                   <div className="space-y-2 border-t border-border/70 pt-3">
                     <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                       Profissionais · {visibleProfessionals.length}/{board.professionals.length} selecionados
@@ -1710,7 +1714,12 @@ export function AgendaBoard({
       </div>
 
       {/* Estados vazios */}
-      {board.ownProfessionalMissing ? (
+      {!isFilterReady ? (
+        <section aria-busy="true" aria-label="Carregando preferências da agenda" className="space-y-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-[min(65vh,32rem)] w-full" />
+        </section>
+      ) : board.ownProfessionalMissing ? (
         <EmptyState
           icon={<CalendarDays className="h-5 w-5" aria-hidden="true" />}
           title="Nenhum perfil profissional vinculado à sua conta"
