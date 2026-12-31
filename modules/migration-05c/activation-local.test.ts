@@ -1,0 +1,78 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import path from "node:path";
+import os from "node:os";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { and,eq } from "drizzle-orm";
+import * as schema from "@/db/schema";
+import { TEST_DATABASE_URL, resetAndMigrateTestDatabase } from "@/tests/helpers/test-db";
+import { seedSynthetic05ABaseFor05C, writeSynthetic05CFixturesToDir } from "./synthetic-fixtures";
+import { analyzeCutover05CFromDisk } from "./parser";
+import { executeApply05C } from "./engine-db";
+import { runActivationLocalCli } from "./activation-local";
+import { evaluateProfessionalDayAvailability } from "@/modules/availability/service";
+
+describe("05C — ativação operacional local, seleção explícita e agenda normal",()=>{
+  let pool:Pool, dir:string;
+  beforeAll(async()=>{
+    await resetAndMigrateTestDatabase(TEST_DATABASE_URL);
+    pool=new Pool({connectionString:TEST_DATABASE_URL});
+    dir=await mkdtemp(path.join(os.tmpdir(),"05c-activation-"));
+  });
+  afterAll(async()=>{await pool?.end();if(dir)await rm(dir,{recursive:true,force:true});});
+
+  it("recusa remoto, não ativa em prévia, bloqueia administrador/interno/inativo/sem duração e valida slot real após aprovação",async()=>{
+    const db=drizzle(pool,{schema});
+    const files=await writeSynthetic05CFixturesToDir(dir);
+    const seeded=await seedSynthetic05ABaseFor05C({db,orgSlug:"escovato-ativacao",locationSlug:"matriz",bundle:files.bundle});
+    const plan=await analyzeCutover05CFromDisk({paymentTypesJsonPath:files.paymentTypesPath,schedulesJsonPath:files.schedulesPath,habilitacoesJsonPath:files.habilitacoesPath,
+      agendaJsonPath:files.agendaPath,servicesCommissionsJsonPath:files.servicesCommissionsPath,preflightReferenceJsonPath:files.preflightRefPath});
+    await executeApply05C({db,organizationId:seeded.organizationId,locationId:seeded.locationId,plan,options:{deriveLocationOperatingHoursIfEmpty:true}});
+    const base=["--org","escovato-ativacao","--location","matriz","--org-id",seeded.organizationId,"--location-id",seeded.locationId,"--activation-date","2027-01-04"];
+    const env={DATABASE_URL:TEST_DATABASE_URL};
+    await expect(runActivationLocalCli([...base,"--mode","catalog","--output-file",path.join(dir,"remote.json")],{DATABASE_URL:"postgresql://u:p@ep-foo.neon.tech/db"})).rejects.toThrow();
+    const catalogPath=path.join(dir,"catalog.json");
+    const cat=await runActivationLocalCli([...base,"--mode","catalog","--output-file",catalogPath],env);
+    expect(cat.output).toHaveProperty("eligibleProfessionals",17);
+    expect(JSON.stringify(cat.output)).not.toContain(files.bundle.catalogMeta.professionals[0]!.fullName);
+    const catalog=JSON.parse(await readFile(catalogPath,"utf8"));
+    expect(catalog.services.every((s:{classification:string})=>s.classification==="hold")).toBe(true);
+    const p1=seeded.professionalIdByLegacyId.get("9001")!,p2=seeded.professionalIdByLegacyId.get("9002")!,admin=seeded.professionalIdByLegacyId.get("9018")!;
+    const s1=seeded.serviceIdByLegacyId.get("8001")!,s2=seeded.serviceIdByLegacyId.get("8002")!,internal=seeded.serviceIdByLegacyId.get("8115")!;
+    const selection=path.join(dir,"selection.json");
+    const writeSelection=async(profs:string[],svcs:string[])=>writeFile(selection,JSON.stringify({professionalIds:profs,reviewedServices:svcs.map(id=>({id,classification:"customer_service"}))}));
+    const preview=async(n:number)=>runActivationLocalCli([...base,"--mode","preview","--selection",selection,"--output-file",path.join(dir,`preview${n}.json`)],env);
+    await writeSelection([admin],[s1]);expect((await preview(0)).exitCode).toBe(2);
+    await writeSelection([p1],[internal]);expect((await preview(1)).exitCode).toBe(2);
+    await db.update(schema.services).set({status:"inactive"}).where(eq(schema.services.id,s2));
+    await writeSelection([p1],[s2]);expect((await preview(2)).exitCode).toBe(2);
+    await db.update(schema.services).set({status:"active"}).where(eq(schema.services.id,s2));
+    await db.update(schema.professionalServices).set({customDurationMinutes:600}).where(and(eq(schema.professionalServices.professionalProfileId,p2),eq(schema.professionalServices.serviceId,s2)));
+    await writeSelection([p2],[s2]);expect((await preview(3)).exitCode).toBe(2);
+    await db.update(schema.professionalServices).set({customDurationMinutes:null}).where(and(eq(schema.professionalServices.professionalProfileId,p2),eq(schema.professionalServices.serviceId,s2)));
+    await writeFile(selection,JSON.stringify({professionalIds:[p1,p2],reviewedServices:[{id:s1,classification:"customer_service"},{id:s2,classification:"customer_service"},{id:internal,classification:"internal"}]}));
+    const dry=await preview(4);expect(dry.exitCode).toBe(0);expect(dry.output).toHaveProperty("professionalUpdates",2);expect(dry.output).toHaveProperty("serviceUpdates",2);
+    expect((await db.select().from(schema.professionalProfiles)).every(p=>!p.acceptsBookings)).toBe(true);
+    expect((await db.select().from(schema.services)).every(s=>!s.bookable)).toBe(true);
+    const checksum=(dry.output as {checksum:string}).checksum;
+    const apply=async(sum:string)=>runActivationLocalCli([...base,"--mode","apply","--selection",selection,"--confirm-local-write","--approve-checksum",sum],env);
+    await expect(apply("a".repeat(64))).rejects.toThrow(/divergente/i);
+    await db.update(schema.services).set({durationMinutes:75}).where(eq(schema.services.id,s1));
+    await expect(apply(checksum)).rejects.toThrow(/divergente/i);
+    expect((await db.select().from(schema.professionalProfiles)).every(p=>!p.acceptsBookings)).toBe(true);
+    const revised=await preview(5);
+    const revisedChecksum=(revised.output as {checksum:string}).checksum;
+    const out=await apply(revisedChecksum);expect(out.exitCode).toBe(0);
+    const profRows=await db.select().from(schema.professionalProfiles);
+    expect(profRows.filter(p=>p.acceptsBookings).map(p=>p.id).sort()).toEqual([p1,p2].sort());
+    const svcRows=await db.select().from(schema.services);
+    expect(svcRows.filter(s=>s.bookable).map(s=>s.id).sort()).toEqual([s1,s2].sort());
+    expect((await db.select().from(schema.auditEvents)).filter(e=>e.metadata?.approvalChecksum===revisedChecksum)).toHaveLength(4);
+    const available=await evaluateProfessionalDayAvailability({db,organizationId:seeded.organizationId,locationId:seeded.locationId,timeZone:"America/Cuiaba",dateIso:"2027-01-04",professionalProfileId:p1,serviceId:s1});
+    expect(available.available).toBe(true);
+    const unselected=await evaluateProfessionalDayAvailability({db,organizationId:seeded.organizationId,locationId:seeded.locationId,timeZone:"America/Cuiaba",dateIso:"2027-01-04",professionalProfileId:admin,serviceId:s1});
+    expect(unselected.available).toBe(false);
+    await expect(apply(revisedChecksum)).rejects.toThrow(/divergente/i);
+  });
+});
