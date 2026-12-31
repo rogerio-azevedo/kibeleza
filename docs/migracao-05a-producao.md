@@ -10,8 +10,9 @@ Este runbook descreve o **executor operacional separado** (`npm run migrate:05a:
 4. **Zero bloqueios, zero updates/links não aprovados e zero mesclas silenciosas**: falha se houver qualquer linha `invalid_data`, `unimportable`, `conflict_requires_review`, `duplicate_in_batch`, `proposed_update`, `linkable_existing`, `staged_preview_only`, ID provisório, entrada não casada no manifesto de pendências ou fusão silenciosa de identidade.
 5. **Revalidação TOCTOU dentro do lock**: no `--execute-production-apply`, o `manifestChecksum`, o `targetFingerprint`, o `previewChecksum` e todos os gates são revalidados **dentro da mesma transação com advisory lock do tenant**.
 6. **Backup verificado obrigatório**: exige `--backup-ref` + `--backup-verified-at` (<= 24h) e suporta conferência criptográfica direta do dump local via `--backup-file` + `--backup-sha256`.
-7. **Reexecução idempotente e rollback auditáveis**: reexecução do mesmo `manifestChecksum` retorna `alreadyApplied: true` (zero novas escritas) com auditoria; `--execute-production-rollback` remove apenas registros não utilizados criados pelo lote, preservando registros já em uso.
-8. **Zero PII**: terminal, artefato de aprovação JSON e `audit_events` emitem exclusivamente contagens e hashes.
+7. **Fast path bulk transacional automático para lote novo limpo (`bulk_clean_new`)**: quando 100% do lote é novo com IDs oficiais (zero updates, zero links, zero conflitos/inválidos, zero mesclas), executa inserts em chunks por tabela dentro da mesma transação com UUIDs pré-gerados e respeito rigoroso às FKs e ao limite de parâmetros do PostgreSQL (~43 round-trips para 1.365 registros vs ~5.500 no caminho linha-a-linha, reduzindo execução sobre WAN Neon para ~10s). Qualquer outro caso recai fail-closed no caminho `row_by_row`.
+8. **Reexecução idempotente e rollback auditáveis**: reexecução do mesmo `manifestChecksum` retorna `alreadyApplied: true` (zero novas escritas) com auditoria; `--execute-production-rollback` remove apenas registros não utilizados criados pelo lote, preservando registros já em uso.
+9. **Zero PII**: terminal, artefato de aprovação JSON e `audit_events` emitem exclusivamente contagens e hashes.
 
 ---
 

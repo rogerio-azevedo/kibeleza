@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import type { NodePgDatabase } from "drizzle-orm/node-postgres";
 import * as schema from "@/db/schema";
@@ -74,6 +75,8 @@ export type MigrationScope = {
   actorUserId: string | null;
 };
 
+export type MigrationExecutionPath = "bulk_clean_new" | "row_by_row";
+
 export type ApplyMigrationOptions = {
   approveUpdates?: boolean;
   allowDemoOrganization?: boolean;
@@ -100,13 +103,22 @@ export type ApplyMigrationOptions = {
   extraOptionsSnapshot?: Record<string, unknown>;
   /** Metadados extras sem PII gravados em audit_events. */
   extraAuditMetadata?: Record<string, unknown>;
-  /** Hook exclusivo de testes de falha parcial e retry idempotente. */
+  /** Desabilita explicitamente o fast path bulk (uso em testes de paridade / diagnóstico). */
+  disableBulkFastPath?: boolean;
+  /** Hook exclusivo de testes de falha parcial e retry idempotente (caminho linha-a-linha). */
   _testInjectFailureAfterDataset?: LegacyDataset;
+  /** Hook exclusivo de testes de falha parcial no meio do fast path bulk. */
+  _testInjectFailureInBulkAfterTable?:
+    | "persons"
+    | "customer_profiles"
+    | "services"
+    | "legacy_entity_mappings";
 };
 
 export type ApplyMigrationResultDTO = {
   batchId: string;
   alreadyApplied: boolean;
+  executionPath?: MigrationExecutionPath;
   manifestChecksum: string;
   report: AggregatedPreviewReport;
   executionCounts: {
@@ -1738,6 +1750,687 @@ async function applyPlansInTransaction(params: {
   return counts;
 }
 
+// ============================================================
+// Fast Path Bulk Transacional (lote novo limpo, 0 updates/links/conflitos)
+// Limite PostgreSQL: 65.535 parâmetros por statement; todos os chunks abaixo
+// ficam estritamente abaixo de 5.000 parâmetros (<8% do limite).
+// ============================================================
+
+const BULK_CHUNK_PERSONS = 250; // 18 cols -> <= 4.500 params
+const BULK_CHUNK_CUSTOMERS = 250; // 12 cols -> <= 3.000 params
+const BULK_CHUNK_STAFF = 250; // 9 cols -> <= 2.250 params
+const BULK_CHUNK_STAFF_LINKS = 250; // 4 cols -> <= 1.000 params
+const BULK_CHUNK_PROFESSIONALS = 250; // 13 cols -> <= 3.250 params
+const BULK_CHUNK_SERVICES = 250; // 13 cols -> <= 3.250 params
+const BULK_CHUNK_MAPPINGS = 300; // 15 cols -> <= 4.500 params
+const BULK_CHUNK_PENDINGS = 250; // 10 cols -> <= 2.500 params
+const BULK_CHUNK_STAGING = 200; // 15 cols + JSONB -> <= 3.000 params
+
+function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
+  if (items.length === 0) return [];
+  const chunks: T[][] = [];
+  for (let i = 0; i < items.length; i += chunkSize) {
+    chunks.push(items.slice(i, i + chunkSize));
+  }
+  return chunks;
+}
+
+/**
+ * Gate fail-closed: libera o fast path bulk SOMENTE para lotes 100% novos e limpos
+ * (zero updates, zero links, zero conflitos, zero inválidos, zero IDs provisórios,
+ * zero fusões de pessoa, zero regras de comissão, zero datasets de prévia).
+ * Qualquer outro caso recai integralmente no caminho linha-a-linha existente.
+ */
+export function isEligibleForCleanNewBulkFastPath(params: {
+  plans: readonly StagedRowPlan[];
+  snapshot: ExistingTenantSnapshot;
+  options?: ApplyMigrationOptions;
+  hasManualResolutions?: boolean;
+}): boolean {
+  const { plans, snapshot, options, hasManualResolutions } = params;
+
+  if (options?.disableBulkFastPath) return false;
+  if (options?._testInjectFailureAfterDataset) return false;
+  if (options?.confirmedCommissionPolicy?.createServiceDefaultRules) {
+    return false;
+  }
+  if (hasManualResolutions) return false;
+  if (plans.length === 0) return false;
+
+  const seenDatasetRows = new Set<string>();
+  const seenPersonLegacyIds = new Set<string>();
+  const seenCustomerLegacyIds = new Set<string>();
+  const seenStaffLegacyIds = new Set<string>();
+  const seenProfessionalLegacyIds = new Set<string>();
+  const seenServiceLegacyIds = new Set<string>();
+  const seenCpfs = new Set<string>();
+
+  for (const plan of plans) {
+    if (plan.existingTargetEntityId !== null) return false;
+    if (plan.idKind !== "official_id" || !plan.legacyId) return false;
+
+    const dsRowKey = `${plan.dataset}:${plan.rowNumber}`;
+    if (seenDatasetRows.has(dsRowKey)) return false;
+    seenDatasetRows.add(dsRowKey);
+
+    const legacyId = plan.legacyId;
+
+    if (
+      plan.dataset === "customers_active" ||
+      plan.dataset === "customers_removed"
+    ) {
+      if (
+        plan.classification !== "valid_new" &&
+        plan.classification !== "duplicate_tuple_distinct_id"
+      ) {
+        return false;
+      }
+      if (plan.normalizedPayload.kind !== "customer") return false;
+      const payload = plan.normalizedPayload;
+
+      const phoneConsistent =
+        (payload.contactStatus === "valid" &&
+          payload.phoneRaw !== null &&
+          payload.phoneE164 !== null) ||
+        (payload.contactStatus === "pending_phone" &&
+          payload.phoneRaw === null &&
+          payload.phoneE164 === null);
+      if (!phoneConsistent) return false;
+
+      if (
+        seenPersonLegacyIds.has(legacyId) ||
+        seenCustomerLegacyIds.has(legacyId) ||
+        snapshot.mappingsByEntityAndLegacyId.has(`person:${legacyId}`) ||
+        snapshot.mappingsByEntityAndLegacyId.has(`customer_profile:${legacyId}`)
+      ) {
+        return false;
+      }
+      seenPersonLegacyIds.add(legacyId);
+      seenCustomerLegacyIds.add(legacyId);
+
+      if (payload.cpf) {
+        if (seenCpfs.has(payload.cpf) || snapshot.personsByCpf.has(payload.cpf)) {
+          return false;
+        }
+        seenCpfs.add(payload.cpf);
+      }
+    } else if (
+      plan.dataset === "professionals_active" ||
+      plan.dataset === "professionals_removed"
+    ) {
+      if (plan.classification !== "valid_new") return false;
+      if (plan.normalizedPayload.kind !== "professional") return false;
+      const payload = plan.normalizedPayload;
+
+      if (!payload.phoneRaw || !payload.phoneE164) return false;
+      if (
+        payload.matchedPersonId !== null ||
+        payload.matchedBatchCustomerLegacyId !== null
+      ) {
+        return false;
+      }
+
+      if (
+        seenPersonLegacyIds.has(legacyId) ||
+        seenStaffLegacyIds.has(legacyId) ||
+        seenProfessionalLegacyIds.has(legacyId) ||
+        snapshot.mappingsByEntityAndLegacyId.has(`person:${legacyId}`) ||
+        snapshot.mappingsByEntityAndLegacyId.has(`staff_member:${legacyId}`) ||
+        snapshot.mappingsByEntityAndLegacyId.has(
+          `professional_profile:${legacyId}`,
+        )
+      ) {
+        return false;
+      }
+      seenPersonLegacyIds.add(legacyId);
+      seenStaffLegacyIds.add(legacyId);
+      seenProfessionalLegacyIds.add(legacyId);
+
+      if (payload.cpf) {
+        if (seenCpfs.has(payload.cpf) || snapshot.personsByCpf.has(payload.cpf)) {
+          return false;
+        }
+        seenCpfs.add(payload.cpf);
+      }
+    } else if (plan.dataset === "services") {
+      if (plan.classification !== "valid_new") return false;
+      if (plan.normalizedPayload.kind !== "service") return false;
+      const payload = plan.normalizedPayload;
+
+      if (payload.durationMinutes === null) return false;
+      if (
+        seenServiceLegacyIds.has(legacyId) ||
+        snapshot.mappingsByEntityAndLegacyId.has(`service:${legacyId}`)
+      ) {
+        return false;
+      }
+      seenServiceLegacyIds.add(legacyId);
+    } else {
+      // Datasets somente de prévia (pacotes/combos/vendas) ficam no caminho padrão
+      return false;
+    }
+  }
+
+  return true;
+}
+
+async function applyCleanNewBulkInTransaction(params: {
+  tx: DbOrTx;
+  scope: MigrationScope;
+  batchId: string;
+  plans: readonly StagedRowPlan[];
+  options?: ApplyMigrationOptions;
+}): Promise<ApplyMigrationResultDTO["executionCounts"]> {
+  const { tx, scope, batchId, plans, options } = params;
+  const now = new Date();
+
+  const counts: ApplyMigrationResultDTO["executionCounts"] = {
+    customersCreated: 0,
+    customersUpdated: 0,
+    customersLinked: 0,
+    professionalsCreated: 0,
+    professionalsUpdated: 0,
+    professionalsLinked: 0,
+    servicesCreated: 0,
+    servicesUpdated: 0,
+    commissionRulesCreated: 0,
+    pendingsOpened: 0,
+    stagedPreviewOnly: 0,
+    skippedUnchanged: 0,
+    skippedReview: 0,
+    skippedInvalid: 0,
+  };
+
+  const datasetOrder: LegacyDataset[] = [
+    "customers_active",
+    "customers_removed",
+    "professionals_active",
+    "professionals_removed",
+    "services",
+  ];
+  const plansByDataset = new Map<LegacyDataset, StagedRowPlan[]>();
+  for (const ds of datasetOrder) {
+    plansByDataset.set(ds, []);
+  }
+  for (const p of plans) {
+    plansByDataset.get(p.dataset)?.push(p);
+  }
+
+  const personsToInsert: Array<typeof persons.$inferInsert> = [];
+  const customersToInsert: Array<typeof customerProfiles.$inferInsert> = [];
+  const staffToInsert: Array<typeof staffMembers.$inferInsert> = [];
+  const staffLinksToInsert: Array<typeof staffLocationLinks.$inferInsert> = [];
+  const professionalsToInsert: Array<typeof professionalProfiles.$inferInsert> =
+    [];
+  const servicesToInsert: Array<typeof services.$inferInsert> = [];
+  const mappingsToInsert: Array<typeof legacyEntityMappings.$inferInsert> = [];
+  const pendingsToInsert: Array<typeof personRegistrationPendings.$inferInsert> =
+    [];
+  const stagingToInsert: Array<typeof legacyStagingRecords.$inferInsert> = [];
+
+  const seenPendingKeys = new Set<string>();
+  let professionalColorCounter = 0;
+
+  function queuePendings(args: {
+    personId: string;
+    entityScope: "customer" | "professional";
+    dataset: LegacyDataset;
+    legacyId: string;
+    pendings: readonly PlannedRegistrationPending[];
+  }) {
+    for (const item of args.pendings) {
+      const dedupKey = `${args.personId}:${args.entityScope}:${item.reasonCode}`;
+      if (seenPendingKeys.has(dedupKey)) continue;
+      seenPendingKeys.add(dedupKey);
+      pendingsToInsert.push({
+        organizationId: scope.organizationId,
+        personId: args.personId,
+        entityScope: args.entityScope,
+        reasonCode: item.reasonCode,
+        sourceDataset: args.dataset,
+        legacyId: args.legacyId,
+        batchId,
+        description: item.description.slice(0, 240),
+        status: "open",
+        createdByUserId: scope.actorUserId,
+      });
+    }
+  }
+
+  for (const dataset of datasetOrder) {
+    const dsPlans = plansByDataset.get(dataset) ?? [];
+    for (const plan of dsPlans) {
+      const legacyId = plan.legacyId!;
+
+      if (dataset === "customers_active" || dataset === "customers_removed") {
+        const payload = plan.normalizedPayload as NormalizedCustomerPayload;
+        const isInactive = payload.targetStatus === "inactive";
+        const personId = crypto.randomUUID();
+        const customerId = crypto.randomUUID();
+
+        const legacyMeta = {
+          legacyRegisteredAtUtc: payload.legacyRegisteredAtUtc,
+          legacyLastVisitDateIso: payload.legacyLastVisitDateIso,
+          legacyPoints: payload.legacyPoints,
+          hadLegacyLogin: payload.hadLegacyLogin,
+          legacyStatus: payload.targetStatus,
+          unmappedFields: plan.unmappedFields,
+        };
+
+        personsToInsert.push({
+          id: personId,
+          organizationId: scope.organizationId,
+          userId: null,
+          fullName: payload.fullName,
+          fullNameNormalized: payload.fullNameNormalized,
+          phoneRaw: payload.phoneRaw,
+          phoneE164: payload.phoneE164,
+          contactStatus: payload.contactStatus,
+          secondaryPhoneRaw: payload.secondaryPhoneRaw,
+          secondaryPhoneE164: payload.secondaryPhoneE164,
+          email: payload.email,
+          cpf: payload.cpf,
+          birthDate: payload.birthDate,
+          photoUrl: null,
+          address: payload.address,
+          status: payload.targetStatus,
+          version: 1,
+          inactivatedAt: isInactive ? now : null,
+        });
+
+        customersToInsert.push({
+          id: customerId,
+          organizationId: scope.organizationId,
+          personId,
+          originLocationId: scope.locationId,
+          acquisitionOrigin: payload.acquisitionOrigin,
+          referralNote: payload.referralNote,
+          notes: payload.notes,
+          status: payload.targetStatus,
+          legacyExternalId: legacyId,
+          version: 1,
+          createdByUserId: scope.actorUserId,
+          updatedByUserId: scope.actorUserId,
+          inactivatedAt: isInactive ? now : null,
+        });
+
+        mappingsToInsert.push(
+          {
+            organizationId: scope.organizationId,
+            sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+            entityType: "person",
+            legacyId,
+            idKind: "official_id",
+            sourceDataset: dataset,
+            sourceIdField: plan.sourceIdField,
+            targetEntityId: personId,
+            targetTable: "persons",
+            createdByBatchId: batchId,
+            createdTargetInBatch: true,
+            lastSeenBatchId: batchId,
+            rowFingerprint: plan.rowFingerprint,
+            resolutionStatus: "active",
+            legacyMetadata: legacyMeta,
+          },
+          {
+            organizationId: scope.organizationId,
+            sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+            entityType: "customer_profile",
+            legacyId,
+            idKind: "official_id",
+            sourceDataset: dataset,
+            sourceIdField: plan.sourceIdField,
+            targetEntityId: customerId,
+            targetTable: "customer_profiles",
+            createdByBatchId: batchId,
+            createdTargetInBatch: true,
+            lastSeenBatchId: batchId,
+            rowFingerprint: plan.rowFingerprint,
+            resolutionStatus: "active",
+            legacyMetadata: legacyMeta,
+          },
+        );
+
+        queuePendings({
+          personId,
+          entityScope: "customer",
+          dataset,
+          legacyId,
+          pendings: payload.autoPendings,
+        });
+
+        stagingToInsert.push({
+          organizationId: scope.organizationId,
+          batchId,
+          dataset: plan.dataset,
+          entityType: plan.entityType,
+          rowNumber: plan.rowNumber,
+          sourceSheet: plan.sourceSheet,
+          legacyId,
+          sourceIdField: plan.sourceIdField,
+          rowFingerprint: plan.rowFingerprint,
+          classification: plan.classification,
+          actionTaken: "created",
+          reasonCodes: plan.reasonCodes,
+          unmappedFields: plan.unmappedFields,
+          normalizedPayload: plan.normalizedPayload as unknown as Record<
+            string,
+            unknown
+          >,
+          conflictCandidates: plan.conflictCandidates,
+          targetEntityId: customerId,
+        });
+
+        counts.customersCreated += 1;
+      } else if (
+        dataset === "professionals_active" ||
+        dataset === "professionals_removed"
+      ) {
+        const payload = plan.normalizedPayload as NormalizedProfessionalPayload;
+        const isInactive = payload.targetStatus === "inactive";
+        const personId = crypto.randomUUID();
+        const staffId = crypto.randomUUID();
+        const professionalId = crypto.randomUUID();
+
+        const legacyMeta = {
+          legacyIsManagerFlag: payload.legacyIsManagerFlag,
+          legacyDispRaw: payload.legacyDispRaw,
+          legacyStatus: payload.targetStatus,
+          rolesGrantedAutomatically: false,
+          acceptsBookings: false,
+          unmappedFields: plan.unmappedFields,
+        };
+
+        personsToInsert.push({
+          id: personId,
+          organizationId: scope.organizationId,
+          userId: null,
+          fullName: payload.fullName,
+          fullNameNormalized: payload.fullNameNormalized,
+          phoneRaw: payload.phoneRaw,
+          phoneE164: payload.phoneE164,
+          contactStatus: "valid",
+          secondaryPhoneRaw: null,
+          secondaryPhoneE164: null,
+          email: payload.email,
+          cpf: payload.cpf,
+          birthDate: null,
+          photoUrl: null,
+          address: null,
+          status: payload.targetStatus,
+          version: 1,
+          inactivatedAt: isInactive ? now : null,
+        });
+
+        staffToInsert.push({
+          id: staffId,
+          organizationId: scope.organizationId,
+          personId,
+          jobTitle: null,
+          notes: null,
+          status: payload.targetStatus,
+          version: 1,
+          createdByUserId: scope.actorUserId,
+          updatedByUserId: scope.actorUserId,
+          inactivatedAt: isInactive ? now : null,
+        });
+
+        staffLinksToInsert.push({
+          organizationId: scope.organizationId,
+          staffMemberId: staffId,
+          locationId: scope.locationId,
+          status: payload.targetStatus,
+        });
+
+        professionalsToInsert.push({
+          id: professionalId,
+          organizationId: scope.organizationId,
+          personId,
+          staffMemberId: staffId,
+          displayName: payload.displayName,
+          specialty: null,
+          colorToken: pickColorToken(professionalColorCounter++),
+          acceptsBookings: false,
+          status: payload.targetStatus,
+          version: 1,
+          createdByUserId: scope.actorUserId,
+          updatedByUserId: scope.actorUserId,
+          inactivatedAt: isInactive ? now : null,
+        });
+
+        mappingsToInsert.push(
+          {
+            organizationId: scope.organizationId,
+            sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+            entityType: "staff_member",
+            legacyId,
+            idKind: "official_id",
+            sourceDataset: dataset,
+            sourceIdField: plan.sourceIdField,
+            targetEntityId: staffId,
+            targetTable: "staff_members",
+            createdByBatchId: batchId,
+            createdTargetInBatch: true,
+            lastSeenBatchId: batchId,
+            rowFingerprint: plan.rowFingerprint,
+            resolutionStatus: "active",
+            legacyMetadata: legacyMeta,
+          },
+          {
+            organizationId: scope.organizationId,
+            sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+            entityType: "professional_profile",
+            legacyId,
+            idKind: "official_id",
+            sourceDataset: dataset,
+            sourceIdField: plan.sourceIdField,
+            targetEntityId: professionalId,
+            targetTable: "professional_profiles",
+            createdByBatchId: batchId,
+            createdTargetInBatch: true,
+            lastSeenBatchId: batchId,
+            rowFingerprint: plan.rowFingerprint,
+            resolutionStatus: "active",
+            legacyMetadata: legacyMeta,
+          },
+          {
+            organizationId: scope.organizationId,
+            sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+            entityType: "person",
+            legacyId,
+            idKind: "official_id",
+            sourceDataset: dataset,
+            sourceIdField: plan.sourceIdField,
+            targetEntityId: personId,
+            targetTable: "persons",
+            createdByBatchId: batchId,
+            createdTargetInBatch: true,
+            lastSeenBatchId: batchId,
+            rowFingerprint: plan.rowFingerprint,
+            resolutionStatus: "active",
+            legacyMetadata: legacyMeta,
+          },
+        );
+
+        queuePendings({
+          personId,
+          entityScope: "professional",
+          dataset,
+          legacyId,
+          pendings: payload.autoPendings,
+        });
+
+        stagingToInsert.push({
+          organizationId: scope.organizationId,
+          batchId,
+          dataset: plan.dataset,
+          entityType: plan.entityType,
+          rowNumber: plan.rowNumber,
+          sourceSheet: plan.sourceSheet,
+          legacyId,
+          sourceIdField: plan.sourceIdField,
+          rowFingerprint: plan.rowFingerprint,
+          classification: plan.classification,
+          actionTaken: "created",
+          reasonCodes: plan.reasonCodes,
+          unmappedFields: plan.unmappedFields,
+          normalizedPayload: plan.normalizedPayload as unknown as Record<
+            string,
+            unknown
+          >,
+          conflictCandidates: plan.conflictCandidates,
+          targetEntityId: professionalId,
+        });
+
+        counts.professionalsCreated += 1;
+      } else if (dataset === "services") {
+        const payload = plan.normalizedPayload as NormalizedServicePayload;
+        const serviceId = crypto.randomUUID();
+        const legacyMeta = {
+          legacyCommissionBps: payload.commissionBps,
+          commissionWasEmpty: payload.commissionWasEmpty,
+          legacyCategoryCode: payload.legacyCategoryCode,
+          legacyCategoryName: payload.legacyCategoryName,
+          legacyAvailabilityRaw: payload.legacyAvailabilityRaw,
+          legacyPresentationFlag: payload.legacyPresentationFlag,
+          bookable: false,
+          unmappedFields: plan.unmappedFields,
+        };
+
+        servicesToInsert.push({
+          id: serviceId,
+          organizationId: scope.organizationId,
+          categoryId: null,
+          name: payload.name,
+          nameNormalized: payload.nameNormalized,
+          description: null,
+          durationMinutes: payload.durationMinutes!,
+          priceCents: payload.priceCents,
+          suggestedReturnDays: null,
+          bookable: false,
+          status: "active",
+          version: 1,
+          createdByUserId: scope.actorUserId,
+          updatedByUserId: scope.actorUserId,
+        });
+
+        mappingsToInsert.push({
+          organizationId: scope.organizationId,
+          sourceSystem: MIGRATION_05A_SOURCE_SYSTEM,
+          entityType: "service",
+          legacyId,
+          idKind: "official_id",
+          sourceDataset: dataset,
+          sourceIdField: plan.sourceIdField,
+          targetEntityId: serviceId,
+          targetTable: "services",
+          createdByBatchId: batchId,
+          createdTargetInBatch: true,
+          lastSeenBatchId: batchId,
+          rowFingerprint: plan.rowFingerprint,
+          resolutionStatus: "active",
+          legacyMetadata: legacyMeta,
+        });
+
+        stagingToInsert.push({
+          organizationId: scope.organizationId,
+          batchId,
+          dataset: plan.dataset,
+          entityType: plan.entityType,
+          rowNumber: plan.rowNumber,
+          sourceSheet: plan.sourceSheet,
+          legacyId,
+          sourceIdField: plan.sourceIdField,
+          rowFingerprint: plan.rowFingerprint,
+          classification: plan.classification,
+          actionTaken: "created",
+          reasonCodes: plan.reasonCodes,
+          unmappedFields: plan.unmappedFields,
+          normalizedPayload: plan.normalizedPayload as unknown as Record<
+            string,
+            unknown
+          >,
+          conflictCandidates: plan.conflictCandidates,
+          targetEntityId: serviceId,
+        });
+
+        counts.servicesCreated += 1;
+      }
+    }
+  }
+
+  // Inserções sequenciais em chunks respeitando rigorosamente a ordem de FKs
+  for (const chunk of chunkArray(personsToInsert, BULK_CHUNK_PERSONS)) {
+    await tx.insert(persons).values(chunk);
+  }
+  if (options?._testInjectFailureInBulkAfterTable === "persons") {
+    throw new DomainError(
+      "CONFLICT",
+      "Falha simulada no fast path bulk após persons para validação de atomicidade.",
+    );
+  }
+
+  for (const chunk of chunkArray(customersToInsert, BULK_CHUNK_CUSTOMERS)) {
+    await tx.insert(customerProfiles).values(chunk);
+  }
+  if (options?._testInjectFailureInBulkAfterTable === "customer_profiles") {
+    throw new DomainError(
+      "CONFLICT",
+      "Falha simulada no fast path bulk após customer_profiles para validação de atomicidade.",
+    );
+  }
+
+  for (const chunk of chunkArray(staffToInsert, BULK_CHUNK_STAFF)) {
+    await tx.insert(staffMembers).values(chunk);
+  }
+  for (const chunk of chunkArray(staffLinksToInsert, BULK_CHUNK_STAFF_LINKS)) {
+    await tx.insert(staffLocationLinks).values(chunk);
+  }
+  for (const chunk of chunkArray(
+    professionalsToInsert,
+    BULK_CHUNK_PROFESSIONALS,
+  )) {
+    await tx.insert(professionalProfiles).values(chunk);
+  }
+
+  for (const chunk of chunkArray(servicesToInsert, BULK_CHUNK_SERVICES)) {
+    await tx.insert(services).values(chunk);
+  }
+  if (options?._testInjectFailureInBulkAfterTable === "services") {
+    throw new DomainError(
+      "CONFLICT",
+      "Falha simulada no fast path bulk após services para validação de atomicidade.",
+    );
+  }
+
+  for (const chunk of chunkArray(mappingsToInsert, BULK_CHUNK_MAPPINGS)) {
+    await tx.insert(legacyEntityMappings).values(chunk);
+  }
+  if (
+    options?._testInjectFailureInBulkAfterTable === "legacy_entity_mappings"
+  ) {
+    throw new DomainError(
+      "CONFLICT",
+      "Falha simulada no fast path bulk após legacy_entity_mappings para validação de atomicidade.",
+    );
+  }
+
+  for (const chunk of chunkArray(pendingsToInsert, BULK_CHUNK_PENDINGS)) {
+    const inserted = await tx
+      .insert(personRegistrationPendings)
+      .values(chunk)
+      .onConflictDoNothing()
+      .returning({ id: personRegistrationPendings.id });
+    counts.pendingsOpened += inserted.length;
+  }
+
+  for (const chunk of chunkArray(stagingToInsert, BULK_CHUNK_STAGING)) {
+    await tx.insert(legacyStagingRecords).values(chunk);
+  }
+
+  return counts;
+}
+
 export async function executeApplyForScope(
   db: MigrationDb,
   params: {
@@ -1841,6 +2534,16 @@ export async function executeApplyForScope(
       };
     }
 
+    const useBulkFastPath = isEligibleForCleanNewBulkFastPath({
+      plans: plan.rows,
+      snapshot,
+      options: params.options,
+      hasManualResolutions: false,
+    });
+    const executionPath: MigrationExecutionPath = useBulkFastPath
+      ? "bulk_clean_new"
+      : "row_by_row";
+
     const [batch] = await tx
       .insert(legacyMigrationBatches)
       .values({
@@ -1855,6 +2558,7 @@ export async function executeApplyForScope(
         sourceFilesMetadata: plan.sourceFiles,
         summary: plan.report as unknown as Record<string, unknown>,
         optionsSnapshot: {
+          executionPath,
           approveUpdates: Boolean(params.options?.approveUpdates),
           holdRemoved: Boolean(params.options?.holdRemoved),
           allowIncompleteLegacyPhone: Boolean(
@@ -1875,13 +2579,21 @@ export async function executeApplyForScope(
       })
       .returning();
 
-    const executionCounts = await applyPlansInTransaction({
-      tx,
-      scope: params.scope,
-      batchId: batch!.id,
-      plans: plan.rows,
-      options: params.options,
-    });
+    const executionCounts = useBulkFastPath
+      ? await applyCleanNewBulkInTransaction({
+          tx,
+          scope: params.scope,
+          batchId: batch!.id,
+          plans: plan.rows,
+          options: params.options,
+        })
+      : await applyPlansInTransaction({
+          tx,
+          scope: params.scope,
+          batchId: batch!.id,
+          plans: plan.rows,
+          options: params.options,
+        });
 
     const appliedAt = new Date();
     await tx
@@ -1909,6 +2621,7 @@ export async function executeApplyForScope(
       targetId: batch!.id,
       outcome: "succeeded",
       metadata: {
+        executionPath,
         batchKind: plan.batchKind,
         totalRows: plan.report.totalRowsAllDatasets,
         customersCreated: executionCounts.customersCreated,
@@ -1926,6 +2639,7 @@ export async function executeApplyForScope(
     return {
       batchId: batch!.id,
       alreadyApplied: false,
+      executionPath,
       manifestChecksum: plan.manifestChecksum,
       report: plan.report,
       executionCounts,

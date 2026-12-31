@@ -32,6 +32,7 @@ import {
   executeRollbackForScope,
   loadExistingTenantSnapshot,
   type ApplyMigrationResultDTO,
+  type MigrationExecutionPath,
   type MigrationScope,
   type RollbackMigrationResultDTO,
 } from "./engine-db";
@@ -180,6 +181,7 @@ export type ProdCliExecutionOutput = {
   report?: AggregatedPreviewReport;
   batchId?: string;
   alreadyApplied?: boolean;
+  executionPath?: MigrationExecutionPath;
   executionCounts?: ApplyMigrationResultDTO["executionCounts"];
   backupReceipt?: {
     backupRef: string;
@@ -196,7 +198,13 @@ export type ProdCliExecutionOutput = {
 export type ProdCliInternalTestOptions = {
   _testOnlyAllowLocalNonTls?: boolean;
   _testNow?: Date;
+  _testDisableBulkFastPath?: boolean;
   _testInjectFailureAfterDataset?: LegacyDataset;
+  _testInjectFailureInBulkAfterTable?:
+    | "persons"
+    | "customer_profiles"
+    | "services"
+    | "legacy_entity_mappings";
 };
 
 export const PROD_CLI_USAGE_TEXT = `
@@ -1329,7 +1337,7 @@ export function formatProdReportHuman(output: ProdCliExecutionOutput): string {
   if (output.executionCounts) {
     const c = output.executionCounts;
     lines.push(
-      `Lote aplicado: ${output.batchId ?? "-"} | Idempotente: ${output.alreadyApplied ? "SIM" : "NÃO"}`,
+      `Lote aplicado: ${output.batchId ?? "-"} | Idempotente: ${output.alreadyApplied ? "SIM" : "NÃO"}${output.executionPath ? ` | Caminho: ${output.executionPath}` : ""}`,
       `Criados: clientes=${c.customersCreated}, profissionais=${c.professionalsCreated}, serviços=${c.servicesCreated}, pendências=${c.pendingsOpened}`,
     );
   }
@@ -1380,6 +1388,9 @@ export async function runMigration05AProdCli(
     connectionString: verifiedUrl.connectionString,
     max: 1,
     ssl: verifiedUrl.sslConfig,
+    keepAlive: true,
+    keepAliveInitialDelayMillis: 10_000,
+    connectionTimeoutMillis: 30_000,
   });
   const db = drizzle(pool, { schema });
 
@@ -1639,8 +1650,11 @@ export async function runMigration05AProdCli(
           backupRef: backupReceipt.backupRef,
           backupVerifiedAt: backupReceipt.backupVerifiedAt,
         },
+        disableBulkFastPath: internalTestOptions?._testDisableBulkFastPath,
         _testInjectFailureAfterDataset:
           internalTestOptions?._testInjectFailureAfterDataset,
+        _testInjectFailureInBulkAfterTable:
+          internalTestOptions?._testInjectFailureInBulkAfterTable,
         validatePlanInsideLock: (
           livePlan,
           alreadyAppliedBatchId,
@@ -1700,6 +1714,7 @@ export async function runMigration05AProdCli(
       report: applied.report,
       batchId: applied.batchId,
       alreadyApplied: applied.alreadyApplied,
+      executionPath: applied.executionPath,
       executionCounts: applied.executionCounts,
       backupReceipt,
     };
