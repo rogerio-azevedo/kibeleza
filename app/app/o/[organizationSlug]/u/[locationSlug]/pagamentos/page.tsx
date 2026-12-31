@@ -57,7 +57,6 @@ async function PaymentConfigContent({
     <PaymentMethodsManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
-      locationName={scope.locationName}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
       canManage={scope.permissions.includes("payments:config_manage")}
       methods={methods}

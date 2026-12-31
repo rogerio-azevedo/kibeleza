@@ -20,13 +20,15 @@ import {
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Card, CardContent } from "@/components/ui/card";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -53,14 +55,12 @@ function bpsToInput(bps: number): string {
 export function PaymentMethodsManager({
   organizationSlug,
   locationSlug,
-  locationName,
   todayIso,
   canManage,
   methods,
 }: {
   organizationSlug: string;
   locationSlug: string;
-  locationName: string;
   todayIso: string;
   canManage: boolean;
   methods: PaymentMethodDTO[];
@@ -87,6 +87,11 @@ export function PaymentMethodsManager({
   const [mFee, setMFee] = useState("0,00");
   const [mEffFrom, setMEffFrom] = useState(todayIso);
   const [mEffUntil, setMEffUntil] = useState("");
+
+  // Rules summary stays collapsed in the directory; the same design-system
+  // Sheet exposes every existing rule (also for read-only profiles).
+  const [rulesListMethodId, setRulesListMethodId] = useState<string | null>(null);
+  const rulesListMethod = methods.find((m) => m.id === rulesListMethodId) ?? null;
 
   // Rule sheet state
   const [ruleMethod, setRuleMethod] = useState<PaymentMethodDTO | null>(null);
@@ -238,6 +243,7 @@ export function PaymentMethodsManager({
   }
 
   function openNewRule(m: PaymentMethodDTO) {
+    setRulesListMethodId(null);
     setRuleMethod(m);
     setEditingRule(null);
     setRuleError(null);
@@ -251,6 +257,7 @@ export function PaymentMethodsManager({
   }
 
   function openEditRule(m: PaymentMethodDTO, rule: PaymentMethodRuleDTO) {
+    setRulesListMethodId(null);
     setRuleMethod(m);
     setEditingRule(rule);
     setRuleError(null);
@@ -306,18 +313,85 @@ export function PaymentMethodsManager({
     });
   }
 
+  function renderStatus(method: PaymentMethodDTO) {
+    return method.status === "active" ? (
+      <Badge variant="success" className="shrink-0 py-0 px-2 text-[11px] leading-5">
+        <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+        Ativo
+      </Badge>
+    ) : (
+      <Badge variant="outline" className="shrink-0 py-0 px-2 text-[11px] leading-5">
+        <Archive className="h-3 w-3" aria-hidden="true" />
+        Inativo
+      </Badge>
+    );
+  }
+
+  function renderActions(method: PaymentMethodDTO, compact: boolean) {
+    const buttonClass = compact ? "h-8 min-h-8 gap-1 px-2" : "min-h-10 gap-1.5 px-2.5";
+    const iconClass = "h-3.5 w-3.5";
+    const statusLabel = method.status === "active" ? "Inativar" : "Reativar";
+    return (
+      <div className={`flex flex-wrap items-center gap-1 ${compact ? "justify-end" : ""}`}>
+        <Button
+          variant="outline" size="sm" className={buttonClass}
+          aria-label={`Ver regras de ${method.name} (${method.rules.length})`}
+          title="Ver regras de taxa e liquidação"
+          onClick={() => setRulesListMethodId(method.id)}
+        >
+          <SlidersHorizontal className={iconClass} aria-hidden="true" />
+          {compact ? method.rules.length : `Regras (${method.rules.length})`}
+        </Button>
+        {canManage ? (
+          <>
+            <Button
+              variant="outline" size="sm" className={buttonClass} disabled={pending}
+              aria-label={`Nova regra para ${method.name}`} title="Nova regra"
+              onClick={() => openNewRule(method)}
+            >
+              <Plus className={iconClass} aria-hidden="true" />
+              {!compact ? "Nova regra" : null}
+            </Button>
+            <Button
+              variant="outline" size="sm" className={buttonClass} disabled={pending}
+              aria-label={`Editar ${method.name}`} title="Editar meio"
+              onClick={() => openEditMethod(method)}
+            >
+              <Pencil className={iconClass} aria-hidden="true" />
+              {!compact ? "Editar" : null}
+            </Button>
+            <Button
+              variant="ghost" size="sm" className={buttonClass} disabled={pending}
+              aria-label={`${statusLabel} ${method.name}`} title={statusLabel}
+              onClick={() => handleToggleMethodStatus(method)}
+            >
+              {method.status === "active" ? (
+                <Archive className={iconClass} aria-hidden="true" />
+              ) : (
+                <RotateCcw className={iconClass} aria-hidden="true" />
+              )}
+              {!compact ? statusLabel : null}
+            </Button>
+          </>
+        ) : null}
+      </div>
+    );
+  }
+
+  function renderBrands(method: PaymentMethodDTO) {
+    return method.acceptsCardBrand && method.allowedBrands.length > 0 ? (
+      <p className="text-xs text-muted-foreground wrap-break-word">
+        {method.allowedBrands.join(", ")}
+      </p>
+    ) : null;
+  }
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
-            Meios de pagamento e taxas
-          </h1>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Configure os meios aceitos em {locationName}, bandeiras, limites de
-            parcelamento, prazos de liquidação e regras de taxa.
-          </p>
-        </div>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <h1 className="text-2xl font-semibold tracking-tight text-foreground">
+          Meios de pagamento e taxas
+        </h1>
         {canManage ? (
           <Button variant="primary" size="md" onClick={openNewMethod}>
             <Plus className="h-4 w-4" aria-hidden="true" />
@@ -326,16 +400,8 @@ export function PaymentMethodsManager({
         ) : null}
       </div>
 
-      <Alert variant="info" title="Configuração gerencial com snapshots históricos">
-        Alterações de taxas, prazos ou inativação nunca recalculam comandas e
-        pagamentos anteriores. O sistema registra lançamentos operacionais sem
-        processar maquininhas, PIX ou cobranças externas automaticamente.
-      </Alert>
-
       {feedback ? (
-        <Alert
-          variant={feedback.type === "success" ? "success" : "destructive"}
-        >
+        <Alert variant={feedback.type === "success" ? "success" : "destructive"}>
           {feedback.message}
         </Alert>
       ) : null}
@@ -344,7 +410,7 @@ export function PaymentMethodsManager({
         <EmptyState
           icon={<CreditCard className="h-5 w-5" aria-hidden="true" />}
           title="Nenhum meio de pagamento configurado"
-          description="Cadastre os meios aceitos (Dinheiro, PIX, Débito, Crédito, A prazo) para habilitar o lançamento na comanda."
+          description="Cadastre os meios aceitos para habilitar o lançamento na comanda."
           action={
             canManage ? (
               <Button variant="primary" size="sm" onClick={openNewMethod}>
@@ -355,143 +421,126 @@ export function PaymentMethodsManager({
           }
         />
       ) : (
-        <div className="space-y-4">
-          {methods.map((method) => (
-            <Card key={method.id}>
-              <CardHeader className="pb-3">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <CardTitle className="text-base">{method.name}</CardTitle>
-                      <Badge variant="outline">
-                        {PAYMENT_METHOD_TYPE_LABELS[method.methodType]}
-                      </Badge>
-                      {method.status === "active" ? (
-                        <Badge variant="success">
-                          <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
-                          Ativo
-                        </Badge>
-                      ) : (
-                        <Badge variant="outline">
-                          <Archive className="h-3 w-3" aria-hidden="true" />
-                          Inativo
-                        </Badge>
-                      )}
+        <>
+          {/* Mesma tabela densa do Design System usada em Clientes. */}
+          <Card className="hidden md:block overflow-hidden">
+            <Table aria-label="Lista de meios de pagamento">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="px-3">Nome</TableHead>
+                  <TableHead className="px-3">Tipo</TableHead>
+                  <TableHead className="hidden xl:table-cell px-3">Destino</TableHead>
+                  <TableHead className="px-3 text-right whitespace-normal">Taxa padrão</TableHead>
+                  <TableHead className="hidden xl:table-cell px-3 text-right">Liquidação</TableHead>
+                  <TableHead className="hidden xl:table-cell px-3 text-right whitespace-normal">Máx. parcelas</TableHead>
+                  <TableHead className="px-3">Situação</TableHead>
+                  <TableHead className="px-3 text-right">Ações</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {methods.map((method) => (
+                  <TableRow key={method.id}>
+                    <TableCell className="px-3 py-1.5 max-w-[240px]">
+                      <p className="font-medium text-foreground wrap-break-word">{method.name}</p>
+                      {renderBrands(method)}
+                      <p className="xl:hidden text-xs text-muted-foreground wrap-break-word">{method.destinationLabel} · D+{method.defaultSettlementDays} · {method.maxInstallments}x</p>
+                    </TableCell>
+                    <TableCell className="px-3 py-1.5">
+                      <span className="text-sm">{PAYMENT_METHOD_TYPE_LABELS[method.methodType]}</span>
                       {method.requiresOpenCashSession ? (
-                        <Badge variant="secondary">Exige caixa aberto</Badge>
+                        <p className="text-xs text-muted-foreground">Exige caixa aberto</p>
+                      ) : null}
+                    </TableCell>
+                    <TableCell className="hidden xl:table-cell px-3 py-1.5 max-w-[180px] wrap-break-word">
+                      {method.destinationLabel}
+                    </TableCell>
+                    <TableCell className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">
+                      {formatBpsPercentPtBr(method.defaultFeeBps)}
+                    </TableCell>
+                    <TableCell className="hidden xl:table-cell px-3 py-1.5 text-right whitespace-nowrap tabular-nums">D+{method.defaultSettlementDays}</TableCell>
+                    <TableCell className="hidden xl:table-cell px-3 py-1.5 text-right whitespace-nowrap tabular-nums">{method.maxInstallments}x</TableCell>
+                    <TableCell className="px-3 py-1.5">{renderStatus(method)}</TableCell>
+                    <TableCell className="px-3 py-1.5">{renderActions(method, true)}</TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          </Card>
+
+          {/* Cards compactos apenas no mobile, como no diretório de Clientes. */}
+          <div className="space-y-2.5 md:hidden">
+            {methods.map((method) => (
+              <Card key={method.id}>
+                <CardContent className="space-y-2 p-3.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-semibold text-foreground wrap-break-word">{method.name}</p>
+                      <p className="text-xs text-muted-foreground">{PAYMENT_METHOD_TYPE_LABELS[method.methodType]}</p>
+                      {renderBrands(method)}
+                    </div>
+                    {renderStatus(method)}
+                  </div>
+                  <p className="text-xs text-muted-foreground wrap-break-word">
+                    Destino: <span className="font-medium text-foreground">{method.destinationLabel}</span>
+                    {method.requiresOpenCashSession ? " · Exige caixa aberto" : null}
+                  </p>
+                  <div className="grid grid-cols-3 gap-2 text-xs">
+                    <div><p className="text-muted-foreground">Taxa padrão</p><p className="font-medium tabular-nums">{formatBpsPercentPtBr(method.defaultFeeBps)}</p></div>
+                    <div><p className="text-muted-foreground">Liquidação</p><p className="font-medium tabular-nums">D+{method.defaultSettlementDays}</p></div>
+                    <div><p className="text-muted-foreground">Máx. parcelas</p><p className="font-medium tabular-nums">{method.maxInstallments}x</p></div>
+                  </div>
+                  {renderActions(method, false)}
+                </CardContent>
+              </Card>
+            ))}
+          </div>
+        </>
+      )}
+
+      {/* Regras por faixa/bandeira, sem expandir a listagem principal. */}
+      <Sheet
+        open={rulesListMethod !== null}
+        onOpenChange={(open) => { if (!open) setRulesListMethodId(null); }}
+        size="md"
+        title={`Regras de taxa · ${rulesListMethod?.name ?? ""}`}
+        description="Faixas de parcelas, bandeiras, taxas, prazos e vigências."
+      >
+        {rulesListMethod ? (
+          <div className="space-y-3">
+            {canManage ? (
+              <Button size="sm" variant="primary" className="w-full" disabled={pending} onClick={() => openNewRule(rulesListMethod)}>
+                <Plus className="h-4 w-4" aria-hidden="true" /> Nova regra
+              </Button>
+            ) : null}
+            {rulesListMethod.rules.length === 0 ? (
+              <p className="text-sm text-muted-foreground">Nenhuma regra específica. Aplicam-se a taxa e o prazo padrão do meio.</p>
+            ) : (
+              <div className="divide-y divide-border rounded-[8px] border border-border">
+                {rulesListMethod.rules.map((rule) => (
+                  <div key={rule.id} className="flex flex-wrap items-center justify-between gap-2 p-3 text-xs">
+                    <div className="min-w-0 space-y-1">
+                      <p className="font-medium text-foreground wrap-break-word">
+                        {rule.minInstallments === rule.maxInstallments ? `${rule.minInstallments}x` : `${rule.minInstallments}x a ${rule.maxInstallments}x`}
+                        {rule.cardBrand ? ` · ${rule.cardBrand}` : " · Todas as bandeiras"}
+                      </p>
+                      <p className="text-muted-foreground">
+                        Taxa: <strong>{formatBpsPercentPtBr(rule.feeBps)}</strong> · Prazo: <strong>D+{rule.settlementDays}</strong>
+                      </p>
+                      <p className="text-muted-foreground">Vigência: {rule.effectiveFrom}{rule.effectiveUntil ? ` até ${rule.effectiveUntil}` : " em diante"}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Badge variant={rule.status === "active" ? "success" : "outline"}>{rule.status === "active" ? "Vigente" : "Inativa"}</Badge>
+                      {canManage ? (
+                        <Button variant="ghost" size="sm" disabled={pending} aria-label={`Editar regra de ${rule.minInstallments} a ${rule.maxInstallments} parcelas`} onClick={() => openEditRule(rulesListMethod, rule)}>Editar</Button>
                       ) : null}
                     </div>
-                    <CardDescription>
-                      Destino: <strong>{method.destinationLabel}</strong> · Taxa
-                      padrão: <strong>{formatBpsPercentPtBr(method.defaultFeeBps)}</strong> ·
-                      Liquidação padrão: <strong>D+{method.defaultSettlementDays}</strong> ·
-                      Até <strong>{method.maxInstallments}x</strong>
-                    </CardDescription>
-                    {method.acceptsCardBrand && method.allowedBrands.length > 0 ? (
-                      <p className="text-xs text-muted-foreground">
-                        Bandeiras aceitas: {method.allowedBrands.join(", ")}
-                      </p>
-                    ) : null}
                   </div>
-
-                  {canManage ? (
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={pending}
-                        onClick={() => openNewRule(method)}
-                      >
-                        <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                        Nova regra
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="outline"
-                        size="sm"
-                        disabled={pending}
-                        onClick={() => openEditMethod(method)}
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        Editar
-                      </Button>
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        disabled={pending}
-                        onClick={() => handleToggleMethodStatus(method)}
-                      >
-                        {method.status === "active" ? (
-                          <>
-                            <Archive className="h-3.5 w-3.5" aria-hidden="true" />
-                            Inativar
-                          </>
-                        ) : (
-                          <>
-                            <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                            Reativar
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  ) : null}
-                </div>
-              </CardHeader>
-
-              {method.rules.length > 0 ? (
-                <CardContent className="border-t border-border/70 pt-3 space-y-2">
-                  <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    Regras específicas por faixa / bandeira ({method.rules.length})
-                  </p>
-                  <div className="divide-y divide-border/70 rounded-[8px] border border-border bg-muted/30">
-                    {method.rules.map((rule) => (
-                      <div
-                        key={rule.id}
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
-                      >
-                        <div className="space-y-0.5">
-                          <span className="font-medium text-foreground">
-                            {rule.minInstallments === rule.maxInstallments
-                              ? `${rule.minInstallments}x`
-                              : `${rule.minInstallments}x a ${rule.maxInstallments}x`}
-                            {rule.cardBrand ? ` · ${rule.cardBrand}` : " · Todas as bandeiras"}
-                          </span>
-                          <p className="text-muted-foreground">
-                            Taxa: <strong>{formatBpsPercentPtBr(rule.feeBps)}</strong> ·
-                            Prazo: <strong>D+{rule.settlementDays}</strong> ·
-                            Vigência: {rule.effectiveFrom}
-                            {rule.effectiveUntil ? ` até ${rule.effectiveUntil}` : " em diante"}
-                          </p>
-                        </div>
-                        <div className="flex items-center gap-2">
-                          <Badge
-                            variant={rule.status === "active" ? "success" : "outline"}
-                          >
-                            {rule.status === "active" ? "Vigente" : "Inativa"}
-                          </Badge>
-                          {canManage ? (
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 px-2 text-xs"
-                              onClick={() => openEditRule(method, rule)}
-                            >
-                              Editar
-                            </Button>
-                          ) : null}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </CardContent>
-              ) : null}
-            </Card>
-          ))}
-        </div>
-      )}
+                ))}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </Sheet>
 
       {/* Sheet: Meio de pagamento */}
       <Sheet
@@ -501,7 +550,7 @@ export function PaymentMethodsManager({
         title={
           editingMethod ? "Editar meio de pagamento" : "Novo meio de pagamento"
         }
-        description="Defina o tipo estrutural, conta/destino, bandeiras (cartões), parcelamento e taxas de referência."
+        description={editingMethod ? "Alterações de taxas e prazos valem apenas para novos lançamentos; pagamentos anteriores mantêm os valores originais." : "Cadastre o meio para registrar pagamentos. O sistema não processa maquininhas, PIX ou cobranças externas automaticamente."}
       >
         <div className="space-y-4">
           {methodError ? <Alert variant="destructive">{methodError}</Alert> : null}
@@ -663,7 +712,7 @@ export function PaymentMethodsManager({
             ? `Editar regra · ${ruleMethod?.name ?? ""}`
             : `Nova regra de taxa · ${ruleMethod?.name ?? ""}`
         }
-        description="Sobrescreve taxa e prazo padrão para a faixa de parcelas e bandeira informadas."
+        description="Sobrescreve taxa e prazo padrão para a faixa de parcelas e bandeira informadas, somente em novos lançamentos."
       >
         {ruleMethod ? (
           <div className="space-y-4">
