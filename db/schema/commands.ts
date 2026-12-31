@@ -323,6 +323,7 @@ export const commands = pgTable(
   },
   (table) => [
     unique("commands_org_id_uq").on(table.organizationId, table.id),
+    unique("commands_pkg_customer_scope_uq").on(table.organizationId,table.locationId,table.id,table.customerProfileId),
     unique("commands_org_loc_id_uq").on(
       table.organizationId,
       table.locationId,
@@ -483,6 +484,7 @@ export const commandItems = pgTable(
   },
   (table) => [
     unique("command_items_org_id_uq").on(table.organizationId, table.id),
+    unique("command_items_pkg_service_scope_uq").on(table.organizationId,table.locationId,table.commandId,table.id,table.serviceId),
     uniqueIndex("command_items_active_appointment_uidx")
       .on(table.organizationId, table.appointmentId)
       .where(sql`${table.appointmentLinkActive} = true`),

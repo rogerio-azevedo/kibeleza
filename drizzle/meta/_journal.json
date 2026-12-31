@@ -148,6 +148,13 @@
       "when": 1798731147418,
       "tag": "0020_saldos_pacotes_legado",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1798737978876,
+      "tag": "0021_package_session_redemption",
+      "breakpoints": true
     }
   ]
 }

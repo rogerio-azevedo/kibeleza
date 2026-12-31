@@ -81,6 +81,9 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "memberships",
         "organization_commission_settings",
         "organizations",
+        "package_balance_eligibilities",
+        "package_service_compositions",
+        "package_session_ledger",
         "payables",
         "payment_method_rules",
         "payment_methods",
@@ -560,6 +563,8 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      const down0021=await readFile(path.resolve(process.cwd(),"drizzle/rollback/0021_package_session_redemption_down.sql"),"utf8");
+      await pool.query(down0021);
       await pool.query(down0020);
       await pool.query(down0019);
       await pool.query(down0018);

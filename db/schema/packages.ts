@@ -49,6 +49,7 @@ export const legacyPackageBalances = pgTable("legacy_package_balances", {
   createdAt: timestamp("created_at", {withTimezone: true}).defaultNow().notNull(),
 }, t => [
   unique("legacy_pkg_bal_origin_uq").on(t.organizationId, t.legacySaleId),
+  unique("legacy_pkg_bal_scope_catalog_customer_uq").on(t.organizationId,t.locationId,t.id,t.catalogId,t.customerProfileId),
   foreignKey({name: "legacy_pkg_bal_catalog_fk", columns: [t.organizationId, t.locationId, t.catalogId], foreignColumns: [legacyPackageCatalog.organizationId, legacyPackageCatalog.locationId, legacyPackageCatalog.id]}).onDelete("restrict"),
   foreignKey({name: "legacy_pkg_bal_cust_fk", columns: [t.organizationId, t.customerProfileId], foreignColumns: [customerProfiles.organizationId, customerProfiles.id]}).onDelete("restrict"),
   foreignKey({name: "legacy_pkg_bal_batch_fk", columns: [t.organizationId, t.batchId], foreignColumns: [legacyMigrationBatches.organizationId, legacyMigrationBatches.id]}).onDelete("restrict"),
