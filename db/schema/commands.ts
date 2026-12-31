@@ -20,6 +20,7 @@ import { customerProfiles, type PersonStatus } from "./people";
 import { services } from "./services";
 import { professionalProfiles } from "./team";
 import { locations, organizations } from "./tenants";
+import type { ProductUnit } from "@/modules/inventory/units";
 
 export const COMMAND_ORIGINS = ["appointment", "walk_in"] as const;
 export type CommandOrigin = (typeof COMMAND_ORIGINS)[number];
@@ -66,8 +67,43 @@ export type CommandHistoryEventType =
   (typeof COMMAND_HISTORY_EVENT_TYPES)[number];
 
 /**
- * Cadastro mínimo de produtos de VENDA ao cliente (Plano 04A).
- * Distinto de consumo interno/estoque físico do salão (plano futuro).
+ * Categorias de produtos do salão (revenda e consumo interno).
+ */
+export const productCategories = pgTable(
+  "product_categories",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    name: text("name").notNull(),
+    nameNormalized: text("name_normalized").notNull(),
+    sortOrder: integer("sort_order").notNull().default(0),
+    status: text("status").$type<PersonStatus>().notNull().default("active"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    unique("product_categories_org_id_uq").on(table.organizationId, table.id),
+    unique("product_categories_org_name_uq").on(
+      table.organizationId,
+      table.nameNormalized,
+    ),
+    check(
+      "product_categories_status_chk",
+      sql`${table.status} IN ('active', 'inactive')`,
+    ),
+  ],
+);
+
+/**
+ * Cadastro único de produtos do salão (reaproveitado do 04A e expandido no 04F).
+ * Suporta revenda, consumo interno ou ambas finalidades, unidades de estoque/consumo
+ * com conversão determinística em precisão fixa e custo de referência em centavos.
  */
 export const products = pgTable(
   "products",
@@ -76,11 +112,29 @@ export const products = pgTable(
     organizationId: uuid("organization_id")
       .notNull()
       .references(() => organizations.id, { onDelete: "restrict" }),
+    categoryId: uuid("category_id"),
     sku: text("sku"),
+    barcode: text("barcode"),
+    brand: text("brand"),
     name: text("name").notNull(),
     nameNormalized: text("name_normalized").notNull(),
     description: text("description"),
+    purpose: text("purpose")
+      .$type<"resale" | "internal_consumption" | "both">()
+      .notNull()
+      .default("resale"),
+    stockUnit: text("stock_unit").$type<ProductUnit>().notNull().default("un"),
+    consumptionUnit: text("consumption_unit")
+      .$type<ProductUnit>()
+      .notNull()
+      .default("un"),
+    conversionFactorMilli: integer("conversion_factor_milli")
+      .notNull()
+      .default(1000),
+    referenceCostCents: integer("reference_cost_cents").notNull().default(0),
     priceCents: integer("price_cents").notNull(),
+    tracksExpiration: boolean("tracks_expiration").notNull().default(false),
+    expirationNotes: text("expiration_notes"),
     status: text("status").$type<PersonStatus>().notNull().default("active"),
     version: integer("version").notNull().default(1),
     createdByUserId: text("created_by_user_id").references(() => user.id, {
@@ -99,15 +153,48 @@ export const products = pgTable(
   },
   (table) => [
     unique("products_org_id_uq").on(table.organizationId, table.id),
+    foreignKey({
+      name: "products_org_category_fk",
+      columns: [table.organizationId, table.categoryId],
+      foreignColumns: [productCategories.organizationId, productCategories.id],
+    }).onDelete("restrict"),
     uniqueIndex("products_org_sku_uidx")
       .on(table.organizationId, sql`lower(btrim(${table.sku}))`)
       .where(sql`${table.sku} IS NOT NULL`),
+    uniqueIndex("products_org_barcode_uidx")
+      .on(table.organizationId, sql`lower(btrim(${table.barcode}))`)
+      .where(sql`${table.barcode} IS NOT NULL`),
     index("products_org_status_name_idx").on(
       table.organizationId,
       table.status,
       table.nameNormalized,
     ),
+    index("products_org_purpose_status_idx").on(
+      table.organizationId,
+      table.purpose,
+      table.status,
+    ),
     check("products_price_cents_chk", sql`${table.priceCents} >= 0`),
+    check(
+      "products_reference_cost_cents_chk",
+      sql`${table.referenceCostCents} >= 0`,
+    ),
+    check(
+      "products_purpose_chk",
+      sql`${table.purpose} IN ('resale', 'internal_consumption', 'both')`,
+    ),
+    check(
+      "products_stock_unit_chk",
+      sql`${table.stockUnit} IN ('un', 'fr', 'cx', 'ml', 'l', 'g', 'kg')`,
+    ),
+    check(
+      "products_consumption_unit_chk",
+      sql`${table.consumptionUnit} IN ('un', 'fr', 'cx', 'ml', 'l', 'g', 'kg')`,
+    ),
+    check(
+      "products_conversion_factor_chk",
+      sql`${table.conversionFactorMilli} >= 1`,
+    ),
     check(
       "products_status_chk",
       sql`${table.status} IN ('active', 'inactive')`,

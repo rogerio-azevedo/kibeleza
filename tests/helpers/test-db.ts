@@ -50,6 +50,10 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "service_material_templates",
+        "inventory_counts",
+        "stock_movements",
+        "product_location_stocks",
         "tip_payout_entries",
         "commission_entries",
         "commission_payouts",
@@ -71,6 +75,7 @@ export async function truncateOperationalTables(
         "commands",
         "location_command_counters",
         "products",
+        "product_categories",
         "appointments",
         "professional_schedule_exceptions",
         "professional_weekly_schedules",

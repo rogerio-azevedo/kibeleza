@@ -10,4 +10,5 @@ export * from "./commands";
 export * from "./payments";
 export * from "./finance";
 export * from "./commissions";
+export * from "./inventory";
 export * from "./audit";

@@ -269,6 +269,8 @@ async function seedSalonFixture(slugPrefix: string) {
       body: JSON.stringify({
         name: "Leave-in Teste",
         priceCents: 4000,
+        initialStockQty: 50,
+        referenceCostCents: 1800,
       }),
     }),
     { params: Promise.resolve(unitParams) },

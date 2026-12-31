@@ -371,9 +371,18 @@ export const uuidParamSchema = z.string().uuid();
 export type ProductDTO = {
   id: string;
   sku: string | null;
+  barcode?: string | null;
+  brand?: string | null;
   name: string;
   description: string | null;
+  purpose?: "resale" | "internal_consumption" | "both";
+  stockUnit?: "un" | "fr" | "cx" | "ml" | "l" | "g" | "kg";
+  consumptionUnit?: "un" | "fr" | "cx" | "ml" | "l" | "g" | "kg";
+  conversionFactorMilli?: number;
   priceCents: number;
+  availableQtyMilli?: number;
+  minimumQtyMilli?: number;
+  belowMinimum?: boolean;
   status: PersonStatus;
   version: number;
 };

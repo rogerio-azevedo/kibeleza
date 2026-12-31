@@ -52,6 +52,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "expense_categories",
         "financial_accounts",
         "financial_settlements",
+        "inventory_counts",
         "invitations",
         "ledger_entries",
         "location_command_counters",
@@ -67,6 +68,8 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "permissions",
         "persons",
         "platform_admins",
+        "product_categories",
+        "product_location_stocks",
         "products",
         "professional_profiles",
         "professional_schedule_exceptions",
@@ -78,10 +81,12 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "role_permissions",
         "roles",
         "service_categories",
+        "service_material_templates",
         "services",
         "session",
         "staff_location_links",
         "staff_members",
+        "stock_movements",
         "tenant_access_profile_permissions",
         "tenant_access_profiles",
         "tip_payout_entries",
@@ -178,10 +183,17 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
 
       // Remove dados de teste para validar rollback limpo
       await pool.query(
-        "DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        "DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0012 -> ... -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0013 -> ... -> 0000)
+      const down0013 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0013_produtos_estoque_down.sql",
+        ),
+        "utf8",
+      );
       const down0012 = await readFile(
         path.resolve(
           process.cwd(),
@@ -274,6 +286,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0013);
       await pool.query(down0012);
       await pool.query(down0011);
       await pool.query(down0010);

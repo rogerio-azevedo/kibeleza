@@ -40,7 +40,6 @@ import {
 import {
   addCommandItemSchema,
   COMMAND_STATUS_LABELS,
-  createProductSchema,
   linkAppointmentsSchema,
   openCommandSchema,
   removeCommandItemSchema,
@@ -48,7 +47,6 @@ import {
   updateCommandItemSchema,
   updateCommandNotesSchema,
   updateGlobalDiscountSchema,
-  updateProductSchema,
   uuidParamSchema,
   type CommandDetailDTO,
   type CommandHistoryEventDTO,
@@ -58,6 +56,11 @@ import {
   type OwnCommandItemDTO,
   type ProductDTO,
 } from "./schemas";
+import {
+  createProduct04F,
+  listProductCatalog,
+  updateProduct04F,
+} from "@/modules/inventory/service";
 
 type DbOrTx = Pick<
   Database,
@@ -395,7 +398,7 @@ async function resolveActiveServiceAndEnabledProfessional(params: {
 }
 
 // ============================================================================
-// PRODUTOS (CADASTRO MÍNIMO DE VENDA AO CLIENTE)
+// PRODUTOS (CATÁLOGO UNIFICADO 04A + 04F — DELEGA PARA MÓDULO DE INVENTÁRIO)
 // ============================================================================
 
 export async function listProducts(params: {
@@ -404,45 +407,31 @@ export async function listProducts(params: {
   locationSlug: string;
   includeInactive?: boolean;
 }): Promise<ProductDTO[]> {
-  const scope = await checkLocationAccess({
-    userId: params.actor.userId,
+  const catalog = await listProductCatalog({
+    actor: params.actor,
     organizationSlug: params.organizationSlug,
     locationSlug: params.locationSlug,
-    requiredPermission: "operations:view",
+    includeInactive: params.includeInactive,
   });
 
-  if (
-    !scope ||
-    (!scope.permissions.includes("products:view") &&
-      !scope.permissions.includes("commands:view"))
-  ) {
-    throw new DomainError(
-      "FORBIDDEN",
-      "Você não tem permissão para consultar produtos nesta unidade.",
-    );
-  }
-
-  const db = getDb();
-  const conditions = [eq(products.organizationId, scope.organizationId)];
-  if (!params.includeInactive) {
-    conditions.push(eq(products.status, "active"));
-  }
-
-  const rows = await db
-    .select({
-      id: products.id,
-      sku: products.sku,
-      name: products.name,
-      description: products.description,
-      priceCents: products.priceCents,
-      status: products.status,
-      version: products.version,
-    })
-    .from(products)
-    .where(and(...conditions))
-    .orderBy(asc(products.name));
-
-  return rows;
+  return catalog.map((p) => ({
+    id: p.id,
+    sku: p.sku,
+    barcode: p.barcode,
+    brand: p.brand,
+    name: p.name,
+    description: p.description,
+    purpose: p.purpose,
+    stockUnit: p.stockUnit,
+    consumptionUnit: p.consumptionUnit,
+    conversionFactorMilli: p.conversionFactorMilli,
+    priceCents: p.priceCents,
+    availableQtyMilli: p.availableQtyMilli,
+    minimumQtyMilli: p.minimumQtyMilli,
+    belowMinimum: p.belowMinimum,
+    status: p.status,
+    version: p.version,
+  }));
 }
 
 export async function createProduct(params: {
@@ -453,74 +442,25 @@ export async function createProduct(params: {
   ipAddress?: string | null;
   userAgent?: string | null;
 }): Promise<ProductDTO> {
-  const scope = await requireLocationAccess({
-    userId: params.actor.userId,
-    organizationSlug: params.organizationSlug,
-    locationSlug: params.locationSlug,
-    requiredPermission: "products:manage",
-  });
-
-  const parsed = createProductSchema.safeParse(params.input);
-  if (!parsed.success) {
-    throw new DomainError(
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Dados do produto inválidos.",
-    );
-  }
-
-  const db = getDb();
-  try {
-    const [inserted] = await db
-      .insert(products)
-      .values({
-        organizationId: scope.organizationId,
-        sku: parsed.data.sku,
-        name: parsed.data.name,
-        nameNormalized: normalizeSearchText(parsed.data.name),
-        description: parsed.data.description,
-        priceCents: parsed.data.priceCents,
-        status: "active",
-        version: 1,
-        createdByUserId: params.actor.userId,
-        updatedByUserId: params.actor.userId,
-      })
-      .returning({
-        id: products.id,
-        sku: products.sku,
-        name: products.name,
-        description: products.description,
-        priceCents: products.priceCents,
-        status: products.status,
-        version: products.version,
-      });
-
-    await recordAuditEvent({
-      organizationId: scope.organizationId,
-      locationId: scope.locationId,
-      actorUserId: params.actor.userId,
-      action: "product.created",
-      targetType: "product",
-      targetId: inserted!.id,
-      outcome: "succeeded",
-      metadata: {
-        priceCents: inserted!.priceCents,
-        hasSku: Boolean(inserted!.sku),
-      },
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-    });
-
-    return inserted!;
-  } catch (error) {
-    const pgErr = getPgErrorCode(error);
-    if (pgErr.code === "23505" && pgErr.constraint === "products_org_sku_uidx") {
-      throw new DomainError(
-        "CONFLICT",
-        "Já existe um produto cadastrado com este SKU neste salão.",
-      );
-    }
-    throw error;
-  }
+  const created = await createProduct04F(params);
+  return {
+    id: created.id,
+    sku: created.sku,
+    barcode: created.barcode,
+    brand: created.brand,
+    name: created.name,
+    description: created.description,
+    purpose: created.purpose,
+    stockUnit: created.stockUnit,
+    consumptionUnit: created.consumptionUnit,
+    conversionFactorMilli: created.conversionFactorMilli,
+    priceCents: created.priceCents,
+    availableQtyMilli: created.availableQtyMilli,
+    minimumQtyMilli: created.minimumQtyMilli,
+    belowMinimum: created.belowMinimum,
+    status: created.status,
+    version: created.version,
+  };
 }
 
 export async function updateProduct(params: {
@@ -532,123 +472,25 @@ export async function updateProduct(params: {
   ipAddress?: string | null;
   userAgent?: string | null;
 }): Promise<ProductDTO> {
-  const scope = await requireLocationAccess({
-    userId: params.actor.userId,
-    organizationSlug: params.organizationSlug,
-    locationSlug: params.locationSlug,
-    requiredPermission: "products:manage",
-  });
-
-  if (!uuidParamSchema.safeParse(params.productId).success) {
-    throw new DomainError("NOT_FOUND", "Produto não encontrado.");
-  }
-
-  const parsed = updateProductSchema.safeParse(params.input);
-  if (!parsed.success) {
-    throw new DomainError(
-      "VALIDATION_ERROR",
-      parsed.error.issues[0]?.message ?? "Dados do produto inválidos.",
-    );
-  }
-
-  const db = getDb();
-  const [existing] = await db
-    .select()
-    .from(products)
-    .where(
-      and(
-        eq(products.organizationId, scope.organizationId),
-        eq(products.id, params.productId),
-      ),
-    )
-    .limit(1);
-
-  if (!existing) {
-    throw new DomainError("NOT_FOUND", "Produto não encontrado neste salão.");
-  }
-
-  if (existing.version !== parsed.data.expectedVersion) {
-    throw new DomainError(
-      "CONFLICT",
-      "Este produto foi alterado por outra pessoa. Recarregue antes de salvar.",
-    );
-  }
-
-  const nextStatus = parsed.data.status ?? existing.status;
-
-  try {
-    const [updated] = await db
-      .update(products)
-      .set({
-        name: parsed.data.name,
-        nameNormalized: normalizeSearchText(parsed.data.name),
-        sku: parsed.data.sku,
-        description: parsed.data.description,
-        priceCents: parsed.data.priceCents,
-        status: nextStatus,
-        inactivatedAt:
-          nextStatus === "inactive" ? existing.inactivatedAt ?? new Date() : null,
-        version: existing.version + 1,
-        updatedByUserId: params.actor.userId,
-        updatedAt: new Date(),
-      })
-      .where(
-        and(
-          eq(products.organizationId, scope.organizationId),
-          eq(products.id, existing.id),
-          eq(products.version, existing.version),
-        ),
-      )
-      .returning({
-        id: products.id,
-        sku: products.sku,
-        name: products.name,
-        description: products.description,
-        priceCents: products.priceCents,
-        status: products.status,
-        version: products.version,
-      });
-
-    if (!updated) {
-      throw new DomainError(
-        "CONFLICT",
-        "Este produto foi alterado simultaneamente. Tente novamente.",
-      );
-    }
-
-    await recordAuditEvent({
-      organizationId: scope.organizationId,
-      locationId: scope.locationId,
-      actorUserId: params.actor.userId,
-      action:
-        nextStatus !== existing.status
-          ? nextStatus === "inactive"
-            ? "product.inactivated"
-            : "product.restored"
-          : "product.updated",
-      targetType: "product",
-      targetId: updated.id,
-      outcome: "succeeded",
-      metadata: {
-        previousPriceCents: existing.priceCents,
-        newPriceCents: updated.priceCents,
-        status: updated.status,
-      },
-      ipAddress: params.ipAddress,
-      userAgent: params.userAgent,
-    });
-
-    return updated;
-  } catch (error) {
-    const pgErr = getPgErrorCode(error);
-    if (pgErr.code === "23505" && pgErr.constraint === "products_org_sku_uidx") {
-      throw new DomainError(
-        "CONFLICT",
-        "Já existe outro produto cadastrado com este SKU neste salão.",
-      );
-    }
-    throw error;
-  }
+  const updated = await updateProduct04F(params);
+  return {
+    id: updated.id,
+    sku: updated.sku,
+    barcode: updated.barcode,
+    brand: updated.brand,
+    name: updated.name,
+    description: updated.description,
+    purpose: updated.purpose,
+    stockUnit: updated.stockUnit,
+    consumptionUnit: updated.consumptionUnit,
+    conversionFactorMilli: updated.conversionFactorMilli,
+    priceCents: updated.priceCents,
+    availableQtyMilli: updated.availableQtyMilli,
+    minimumQtyMilli: updated.minimumQtyMilli,
+    belowMinimum: updated.belowMinimum,
+    status: updated.status,
+    version: updated.version,
+  };
 }
 
 // ============================================================================
@@ -2389,6 +2231,12 @@ export async function addCommandItem(params: {
         throw new DomainError(
           "VALIDATION_ERROR",
           "Este produto está inativo e não pode ser vendido na comanda.",
+        );
+      }
+      if (prod.purpose === "internal_consumption") {
+        throw new DomainError(
+          "VALIDATION_ERROR",
+          `O produto "${prod.name}" é de uso exclusivo para consumo interno e não pode ser vendido na comanda.`,
         );
       }
 

@@ -34,6 +34,7 @@ import {
   closeCommandCheckoutAction,
   refundClosedCommandAction,
 } from "@/app/actions/finance";
+import { CommandInventoryPanel } from "@/components/commands/command-inventory-panel";
 import { CommandPaymentsPanel } from "@/components/commands/command-payments-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
@@ -63,6 +64,12 @@ import {
   type CommandItemDTO,
   type ProductDTO,
 } from "@/modules/commands/schemas";
+import type { CommandInventoryContextDTO } from "@/modules/inventory/schemas";
+import {
+  QUANTITY_SCALE,
+  UNIT_META,
+  formatQuantityMilliPtBr,
+} from "@/modules/inventory/units";
 import type {
   CommandPaymentsSummaryDTO,
   PaymentMethodDTO,
@@ -103,6 +110,7 @@ export function CommandDetailManager({
   servicesCatalog,
   products,
   professionals,
+  inventoryContext,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -113,6 +121,7 @@ export function CommandDetailManager({
   servicesCatalog: LocationServicesCatalogDTO;
   products: ProductDTO[];
   professionals: EligibleProfessionalDTO[];
+  inventoryContext?: CommandInventoryContextDTO;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -165,6 +174,7 @@ export function CommandDetailManager({
   const [addError, setAddError] = useState<string | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
+  const [productSearch, setProductSearch] = useState("");
   const [selectedProfId, setSelectedProfId] = useState("");
   const [addQty, setAddQty] = useState("1");
   const [addUnitPrice, setAddUnitPrice] = useState("");
@@ -223,6 +233,7 @@ export function CommandDetailManager({
 
   // Form field IDs
   const addSvcId = useId();
+  const addProdSearchId = useId();
   const addProdId = useId();
   const addProfId = useId();
   const addQtyId = useId();
@@ -261,8 +272,27 @@ export function CommandDetailManager({
   );
 
   const activeProducts = useMemo(
-    () => products.filter((p) => p.status === "active"),
+    () =>
+      products.filter(
+        (p) => p.status === "active" && p.purpose !== "internal_consumption",
+      ),
     [products],
+  );
+
+  const filteredResaleProducts = useMemo(() => {
+    const q = productSearch.trim().toLowerCase();
+    if (!q) return activeProducts;
+    return activeProducts.filter(
+      (p) =>
+        p.name.toLowerCase().includes(q) ||
+        (p.sku?.toLowerCase().includes(q) ?? false) ||
+        (p.barcode?.toLowerCase().includes(q) ?? false),
+    );
+  }, [activeProducts, productSearch]);
+
+  const selectedAddProduct = useMemo(
+    () => activeProducts.find((p) => p.id === selectedProductId) ?? null,
+    [activeProducts, selectedProductId],
   );
 
   const enabledProfsForSelectedService = useMemo(() => {
@@ -307,6 +337,7 @@ export function CommandDetailManager({
         ),
       );
     } else if (mode === "product") {
+      setProductSearch("");
       const firstProd = activeProducts[0];
       setSelectedProductId(firstProd?.id ?? "");
       setSelectedProfId("");
@@ -1379,6 +1410,20 @@ export function CommandDetailManager({
             }}
           />
 
+          {/* Painel 04F: consumo interno não faturável + reconciliação/devolução física */}
+          {inventoryContext ? (
+            <CommandInventoryPanel
+              organizationSlug={organizationSlug}
+              locationSlug={locationSlug}
+              locationTimezone={command.locationTimezone}
+              commandId={command.id}
+              commandStatus={command.status}
+              commandItems={command.items}
+              professionals={professionals}
+              inventoryContext={inventoryContext}
+            />
+          ) : null}
+
           {/* Itens removidos preservados */}
           {command.removedItems.length > 0 ? (
             <Card>
@@ -1480,7 +1525,7 @@ export function CommandDetailManager({
           addMode === "service"
             ? "Somente serviços ativos e profissionais habilitados nesta unidade podem ser incluídos."
             : addMode === "product"
-              ? "Produto vendido ao cliente (não altera estoque físico nesta etapa)."
+              ? "Produto de revenda ao cliente. A baixa definitiva no estoque ocorre atomicamente no fechamento da comanda."
               : "Gorjeta vinculada integralmente ao profissional beneficiário, sem incidência de desconto."
         }
       >
@@ -1532,6 +1577,19 @@ export function CommandDetailManager({
 
           {addMode === "product" ? (
             <>
+              <Field
+                label="Buscar por nome, SKU ou código de barras"
+                htmlFor={addProdSearchId}
+              >
+                <Input
+                  id={addProdSearchId}
+                  type="search"
+                  value={productSearch}
+                  onChange={(e) => setProductSearch(e.target.value)}
+                  placeholder="Digite para filtrar o catálogo de revenda..."
+                />
+              </Field>
+
               <Field label="Produto vendido" htmlFor={addProdId} required>
                 <select
                   id={addProdId}
@@ -1539,13 +1597,35 @@ export function CommandDetailManager({
                   onChange={(e) => handleSelectAddProduct(e.target.value)}
                   className={selectClassName}
                 >
-                  {activeProducts.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name} — {formatCurrencyCentsPtBr(p.priceCents)}
-                    </option>
-                  ))}
+                  {filteredResaleProducts.map((p) => {
+                    const unitShort = UNIT_META[p.stockUnit ?? "un"].shortLabel;
+                    const availStr =
+                      p.availableQtyMilli !== undefined
+                        ? ` · disp. ${formatQuantityMilliPtBr(p.availableQtyMilli)} ${unitShort}`
+                        : "";
+                    return (
+                      <option key={p.id} value={p.id}>
+                        {p.name} — {formatCurrencyCentsPtBr(p.priceCents)}
+                        {availStr}
+                      </option>
+                    );
+                  })}
                 </select>
               </Field>
+
+              {selectedAddProduct &&
+              selectedAddProduct.availableQtyMilli !== undefined &&
+              (Number(addQty) || 1) * QUANTITY_SCALE >
+                selectedAddProduct.availableQtyMilli ? (
+                <Alert variant="warning">
+                  Saldo disponível nesta unidade (
+                  {formatQuantityMilliPtBr(selectedAddProduct.availableQtyMilli)}{" "}
+                  {UNIT_META[selectedAddProduct.stockUnit ?? "un"].shortLabel}) é
+                  menor que a quantidade solicitada ({Number(addQty) || 1}). Não
+                  há reserva provisória; o fechamento da comanda exigirá estoque
+                  suficiente.
+                </Alert>
+              ) : null}
 
               <Field
                 label="Profissional que indicou/vendeu (opcional)"

@@ -64,6 +64,10 @@ async function UnitShellGuard({
   const canSeeCustomers = scope.permissions.includes("clients:view");
   const canSeeTeam = scope.permissions.includes("team:view");
   const canSeeServices = scope.permissions.includes("services:view");
+  const canSeeProductsInventory =
+    scope.permissions.includes("products:view") ||
+    scope.permissions.includes("inventory:view") ||
+    scope.permissions.includes("inventory:manage");
   const canSeeAccessMenu =
     scope.permissions.includes("memberships:view") ||
     scope.permissions.includes("invitations:view");
@@ -165,6 +169,21 @@ async function UnitShellGuard({
             label: "Serviços e horários",
             group: "operacao" as const,
             icon: "services" as const,
+            matchPrefix: true,
+          },
+        ]
+      : []),
+    ...(canSeeProductsInventory
+      ? [
+          {
+            href: `${unitBase}/produtos`,
+            label:
+              scope.permissions.includes("inventory:view") ||
+              scope.permissions.includes("inventory:manage")
+                ? "Produtos e estoque"
+                : "Produtos",
+            group: "operacao" as const,
+            icon: "products" as const,
             matchPrefix: true,
           },
         ]

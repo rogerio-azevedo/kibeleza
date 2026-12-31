@@ -12,6 +12,7 @@ import {
   Landmark,
   MapPin,
   Menu,
+  Package,
   PanelLeftClose,
   PanelLeftOpen,
   Percent,
@@ -61,6 +62,7 @@ export type ShellNavItem = {
     | "customers"
     | "team"
     | "services"
+    | "products"
     | "users"
     | "profiles"
     | "building"
@@ -88,6 +90,7 @@ const iconMap = {
   customers: ContactRound,
   team: UserCog,
   services: Scissors,
+  products: Package,
   users: Users,
   profiles: ShieldCheck,
   building: Building2,

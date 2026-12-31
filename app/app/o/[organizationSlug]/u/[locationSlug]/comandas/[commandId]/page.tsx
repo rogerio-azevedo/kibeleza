@@ -14,6 +14,7 @@ import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import type { CommandDetailDTO } from "@/modules/commands/schemas";
 import { getCommandDetail, listProducts } from "@/modules/commands/service";
+import { getCommandInventoryContext } from "@/modules/inventory/service";
 import {
   getCommandPaymentsSummary,
   listPaymentMethods,
@@ -103,43 +104,55 @@ async function CommandDetailContent({
     );
   }
 
-  const [servicesCatalog, products, professionals, paymentsSummary, paymentMethods] =
-    await Promise.all([
-      scope.permissions.includes("services:view")
-        ? listLocationServicesCatalog({
-            actor,
-            organizationSlug,
-            locationSlug,
-            includeInactive: false,
-          })
-        : Promise.resolve({
-            categories: [],
-            services: [],
-            professionalLinks: [],
-          }),
-      listProducts({
-        actor,
-        organizationSlug,
-        locationSlug,
-        includeInactive: false,
-      }),
-      listEligibleProfessionalsForLocation({
-        organizationId: scope.organizationId,
-        locationId: scope.locationId,
-      }),
-      getCommandPaymentsSummary({
-        actor,
-        organizationSlug,
-        locationSlug,
-        commandId: command.id,
-      }),
-      listPaymentMethods({
-        actor,
-        organizationSlug,
-        locationSlug,
-        includeInactive: false,
-      }),
-    ]);
+  const [
+    servicesCatalog,
+    products,
+    professionals,
+    paymentsSummary,
+    paymentMethods,
+    inventoryContext,
+  ] = await Promise.all([
+    scope.permissions.includes("services:view")
+      ? listLocationServicesCatalog({
+          actor,
+          organizationSlug,
+          locationSlug,
+          includeInactive: false,
+        })
+      : Promise.resolve({
+          categories: [],
+          services: [],
+          professionalLinks: [],
+        }),
+    listProducts({
+      actor,
+      organizationSlug,
+      locationSlug,
+      includeInactive: false,
+    }),
+    listEligibleProfessionalsForLocation({
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+    }),
+    getCommandPaymentsSummary({
+      actor,
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+    }),
+    listPaymentMethods({
+      actor,
+      organizationSlug,
+      locationSlug,
+      includeInactive: false,
+    }),
+    getCommandInventoryContext({
+      actor,
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+    }),
+  ]);
 
   return (
     <CommandDetailManager
@@ -152,6 +165,7 @@ async function CommandDetailContent({
       servicesCatalog={servicesCatalog}
       products={products}
       professionals={professionals}
+      inventoryContext={inventoryContext}
     />
   );
 }

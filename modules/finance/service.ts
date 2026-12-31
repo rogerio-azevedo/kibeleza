@@ -42,6 +42,7 @@ import {
   handleCommandRefundedCommissionsTx,
   handleReceivableSettledCommissionsTx,
 } from "@/modules/commissions/lifecycle";
+import { handleCommandClosedInventoryTx } from "@/modules/inventory/lifecycle";
 import { getFinanceLifecycleHooks } from "./hooks";
 import {
   closeCashSessionSchema,
@@ -1298,7 +1299,7 @@ export async function closeCommandCheckout(params: {
         },
       });
 
-      // Apuração atômica de comissões e gorjetas no mesmo commit do fechamento (04D/04E)
+      // Apuração atômica de comissões/gorjetas (04D/04E) e baixa atômica de estoque (04F) no mesmo commit
       const closedHookPayload = {
         tx,
         organizationId: scope.organizationId,
@@ -1312,6 +1313,7 @@ export async function closeCommandCheckout(params: {
         settledRatioNumerator: immediateAppliedTotal,
         settledRatioDenominator: cmd.netTotalCents,
       };
+      await handleCommandClosedInventoryTx(closedHookPayload);
       await handleCommandClosedCommissionsTx(closedHookPayload);
 
       const hooks = getFinanceLifecycleHooks();

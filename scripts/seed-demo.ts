@@ -46,6 +46,7 @@ async function main() {
       await ensureDemoPaymentMethods(db, existing[0]!.id, todayIso);
       await ensureDemoFinanceSetup(db, existing[0]!.id, todayIso);
       await ensureDemoCommissionsSetup(db, existing[0]!.id, todayIso);
+      await ensureDemoInventorySetup(db, existing[0]!.id);
       console.log(
         "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
@@ -1098,6 +1099,7 @@ async function main() {
       await ensureDemoPaymentMethods(db, orgRow.id, todayIso);
       await ensureDemoFinanceSetup(db, orgRow.id, todayIso);
       await ensureDemoCommissionsSetup(db, orgRow.id, todayIso);
+      await ensureDemoInventorySetup(db, orgRow.id);
     }
 
     console.log(
@@ -1767,6 +1769,375 @@ async function ensureDemoCommissionsSetup(
           status: "active",
         });
       }
+    }
+  }
+}
+
+async function ensureDemoInventorySetup(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+) {
+  const orgLocations = await db
+    .select({ id: schema.locations.id, slug: schema.locations.slug })
+    .from(schema.locations)
+    .where(eq(schema.locations.organizationId, organizationId));
+
+  const locMatriz = orgLocations.find((l) => l.slug === "matriz");
+  const locGoiabeiras = orgLocations.find((l) => l.slug === "goiabeiras");
+  if (!locMatriz) return;
+
+  const [ownerUser] = await db
+    .select({ id: schema.user.id })
+    .from(schema.user)
+    .where(eq(schema.user.email, "proprietaria@escovato-demo.test"))
+    .limit(1);
+  const actorId = ownerUser?.id ?? null;
+
+  const catNames = [
+    { key: "home_care", name: "Home Care e Revenda", sortOrder: 1 },
+    { key: "lavatorio", name: "Lavatório e Tratamentos", sortOrder: 2 },
+    { key: "coloracao", name: "Coloração Profissional", sortOrder: 3 },
+  ];
+  const catIdByKey = new Map<string, string>();
+  for (const c of catNames) {
+    const norm = normalizeSearchText(c.name);
+    let [row] = await db
+      .select({ id: schema.productCategories.id })
+      .from(schema.productCategories)
+      .where(
+        and(
+          eq(schema.productCategories.organizationId, organizationId),
+          eq(schema.productCategories.nameNormalized, norm),
+        ),
+      )
+      .limit(1);
+    if (!row) {
+      const [inserted] = await db
+        .insert(schema.productCategories)
+        .values({
+          organizationId,
+          name: c.name,
+          nameNormalized: norm,
+          sortOrder: c.sortOrder,
+          status: "active",
+        })
+        .returning({ id: schema.productCategories.id });
+      row = inserted!;
+    }
+    catIdByKey.set(c.key, row.id);
+  }
+
+  const ensureOpeningStock = async (params: {
+    locationId: string;
+    productId: string;
+    qtyMilli: number;
+    minQtyMilli: number;
+    unitCostCents: number;
+    stockUnit: string;
+    productName: string;
+  }) => {
+    const [existingStock] = await db
+      .select({ id: schema.productLocationStocks.id })
+      .from(schema.productLocationStocks)
+      .where(
+        and(
+          eq(schema.productLocationStocks.organizationId, organizationId),
+          eq(schema.productLocationStocks.locationId, params.locationId),
+          eq(schema.productLocationStocks.productId, params.productId),
+        ),
+      )
+      .limit(1);
+    if (existingStock) return;
+
+    const now = new Date();
+    const totalCostCents = Number(
+      (BigInt(params.qtyMilli) * BigInt(params.unitCostCents) + BigInt(500)) /
+        BigInt(1000),
+    );
+    await db.insert(schema.productLocationStocks).values({
+      organizationId,
+      locationId: params.locationId,
+      productId: params.productId,
+      availableQtyMilli: params.qtyMilli,
+      minimumQtyMilli: params.minQtyMilli,
+      weightedAvgCostCents: params.unitCostCents,
+      lastMovementAt: now,
+      version: 1,
+    });
+    if (params.qtyMilli > 0) {
+      await db.insert(schema.stockMovements).values({
+        organizationId,
+        locationId: params.locationId,
+        productId: params.productId,
+        movementType: "opening_balance",
+        direction: "in",
+        quantityMilli: params.qtyMilli,
+        signedQuantityMilli: params.qtyMilli,
+        balanceAfterMilli: params.qtyMilli,
+        enteredUnit: params.stockUnit,
+        enteredQtyMilli: params.qtyMilli,
+        unitCostCents: params.unitCostCents,
+        totalCostCents,
+        weightedAvgCostAfterCents: params.unitCostCents,
+        sourceType: "manual",
+        reason: `Saldo inicial demonstrativo — ${params.productName}`,
+        occurredAt: now,
+        recordedByUserId: actorId,
+      });
+    }
+  };
+
+  const resaleEnrichments = [
+    {
+      sku: "DEMO-SHAMP-300",
+      barcode: "7890000100011",
+      brand: "Escovato Care Demo",
+      categoryKey: "home_care",
+      referenceCostCents: 3100,
+      matrizQtyMilli: 12000,
+      goiabeirasQtyMilli: 6000,
+      minQtyMilli: 4000,
+    },
+    {
+      sku: "DEMO-MASC-250",
+      barcode: "7890000100028",
+      brand: "Escovato Care Demo",
+      categoryKey: "home_care",
+      referenceCostCents: 4200,
+      matrizQtyMilli: 8000,
+      goiabeirasQtyMilli: 4000,
+      minQtyMilli: 3000,
+    },
+    {
+      sku: "DEMO-OLEO-60",
+      barcode: "7890000100035",
+      brand: "Escovato Care Demo",
+      categoryKey: "home_care",
+      referenceCostCents: 2400,
+      matrizQtyMilli: 3000,
+      goiabeirasQtyMilli: 5000,
+      minQtyMilli: 4000,
+    },
+    {
+      sku: "DEMO-TERM-200",
+      barcode: "7890000100042",
+      brand: "Escovato Care Demo",
+      categoryKey: "home_care",
+      referenceCostCents: 2100,
+      matrizQtyMilli: 10000,
+      goiabeirasQtyMilli: 5000,
+      minQtyMilli: 3000,
+    },
+  ];
+
+  for (const item of resaleEnrichments) {
+    const [prod] = await db
+      .select()
+      .from(schema.products)
+      .where(
+        and(
+          eq(schema.products.organizationId, organizationId),
+          eq(schema.products.sku, item.sku),
+        ),
+      )
+      .limit(1);
+    if (!prod) continue;
+
+    await db
+      .update(schema.products)
+      .set({
+        categoryId: catIdByKey.get(item.categoryKey) ?? null,
+        barcode: item.barcode,
+        brand: item.brand,
+        purpose: "resale",
+        referenceCostCents: item.referenceCostCents,
+      })
+      .where(eq(schema.products.id, prod.id));
+
+    await ensureOpeningStock({
+      locationId: locMatriz.id,
+      productId: prod.id,
+      qtyMilli: item.matrizQtyMilli,
+      minQtyMilli: item.minQtyMilli,
+      unitCostCents: item.referenceCostCents,
+      stockUnit: prod.stockUnit,
+      productName: prod.name,
+    });
+    if (locGoiabeiras) {
+      await ensureOpeningStock({
+        locationId: locGoiabeiras.id,
+        productId: prod.id,
+        qtyMilli: item.goiabeirasQtyMilli,
+        minQtyMilli: item.minQtyMilli,
+        unitCostCents: item.referenceCostCents,
+        stockUnit: prod.stockUnit,
+        productName: prod.name,
+      });
+    }
+  }
+
+  const consumableDefs = [
+    {
+      sku: "DEMO-COL-70",
+      barcode: "7890000200018",
+      brand: "ColorPro Demo",
+      name: "Coloração Louro Médio 7.0 (Tubo 60g)",
+      description: "Tubo de 60g para uso interno em coloração e retoque de raiz.",
+      categoryKey: "coloracao",
+      purpose: "internal_consumption" as const,
+      stockUnit: "un" as const,
+      consumptionUnit: "g" as const,
+      conversionFactorMilli: 60_000,
+      referenceCostCents: 2800,
+      priceCents: 0,
+      matrizQtyMilli: 15_000,
+      goiabeirasQtyMilli: 6_000,
+      minQtyMilli: 5_000,
+      tracksExpiration: true,
+      expirationNotes: "Conferir validade dos tubos no fechamento mensal.",
+    },
+    {
+      sku: "DEMO-OX-20V",
+      barcode: "7890000200025",
+      brand: "ColorPro Demo",
+      name: "Água Oxigenada 20 Vol (Frasco 1000ml)",
+      description: "Frasco de 1000ml consumido em ml durante serviços químicos.",
+      categoryKey: "coloracao",
+      purpose: "internal_consumption" as const,
+      stockUnit: "fr" as const,
+      consumptionUnit: "ml" as const,
+      conversionFactorMilli: 1_000_000,
+      referenceCostCents: 3500,
+      priceCents: 0,
+      matrizQtyMilli: 6_000,
+      goiabeirasQtyMilli: 3_000,
+      minQtyMilli: 2_000,
+      tracksExpiration: true,
+      expirationNotes: "Manter protegido de calor e luz solar.",
+    },
+    {
+      sku: "DEMO-LAV-1L",
+      barcode: "7890000200032",
+      brand: "Escovato Pro Demo",
+      name: "Shampoo Lavatório Nutrição 1L",
+      description: "Pode ser utilizado no lavatório (ml) ou revendido em frasco fechado.",
+      categoryKey: "lavatorio",
+      purpose: "both" as const,
+      stockUnit: "l" as const,
+      consumptionUnit: "ml" as const,
+      conversionFactorMilli: 1_000_000,
+      referenceCostCents: 6400,
+      priceCents: 13500,
+      matrizQtyMilli: 5_000,
+      goiabeirasQtyMilli: 2_000,
+      minQtyMilli: 2_000,
+      tracksExpiration: false,
+      expirationNotes: null,
+    },
+  ];
+
+  const prodIdBySku = new Map<string, string>();
+  for (const c of consumableDefs) {
+    let [prod] = await db
+      .select({ id: schema.products.id })
+      .from(schema.products)
+      .where(
+        and(
+          eq(schema.products.organizationId, organizationId),
+          eq(schema.products.sku, c.sku),
+        ),
+      )
+      .limit(1);
+
+    if (!prod) {
+      const [inserted] = await db
+        .insert(schema.products)
+        .values({
+          organizationId,
+          categoryId: catIdByKey.get(c.categoryKey) ?? null,
+          sku: c.sku,
+          barcode: c.barcode,
+          brand: c.brand,
+          name: c.name,
+          nameNormalized: normalizeSearchText(c.name),
+          description: c.description,
+          purpose: c.purpose,
+          stockUnit: c.stockUnit,
+          consumptionUnit: c.consumptionUnit,
+          conversionFactorMilli: c.conversionFactorMilli,
+          referenceCostCents: c.referenceCostCents,
+          priceCents: c.priceCents,
+          tracksExpiration: c.tracksExpiration,
+          expirationNotes: c.expirationNotes,
+          status: "active",
+          version: 1,
+          createdByUserId: actorId,
+          updatedByUserId: actorId,
+        })
+        .returning({ id: schema.products.id });
+      prod = inserted!;
+    }
+    prodIdBySku.set(c.sku, prod.id);
+
+    await ensureOpeningStock({
+      locationId: locMatriz.id,
+      productId: prod.id,
+      qtyMilli: c.matrizQtyMilli,
+      minQtyMilli: c.minQtyMilli,
+      unitCostCents: c.referenceCostCents,
+      stockUnit: c.stockUnit,
+      productName: c.name,
+    });
+    if (locGoiabeiras) {
+      await ensureOpeningStock({
+        locationId: locGoiabeiras.id,
+        productId: prod.id,
+        qtyMilli: c.goiabeirasQtyMilli,
+        minQtyMilli: c.minQtyMilli,
+        unitCostCents: c.referenceCostCents,
+        stockUnit: c.stockUnit,
+        productName: c.name,
+      });
+    }
+  }
+
+  const [retoqueSvc] = await db
+    .select({ id: schema.services.id })
+    .from(schema.services)
+    .where(
+      and(
+        eq(schema.services.organizationId, organizationId),
+        eq(schema.services.nameNormalized, normalizeSearchText("Retoque de raiz")),
+      ),
+    )
+    .limit(1);
+
+  if (retoqueSvc) {
+    const colId = prodIdBySku.get("DEMO-COL-70");
+    const oxId = prodIdBySku.get("DEMO-OX-20V");
+    if (colId) {
+      await db
+        .insert(schema.serviceMaterialTemplates)
+        .values({
+          organizationId,
+          serviceId: retoqueSvc.id,
+          productId: colId,
+          suggestedQtyMilli: 30_000,
+          notes: "Sugestão média de meio tubo para retoque padrão.",
+        })
+        .onConflictDoNothing();
+    }
+    if (oxId) {
+      await db
+        .insert(schema.serviceMaterialTemplates)
+        .values({
+          organizationId,
+          serviceId: retoqueSvc.id,
+          productId: oxId,
+          suggestedQtyMilli: 45_000,
+          notes: "Sugestão padrão proporção 1:1,5.",
+        })
+        .onConflictDoNothing();
     }
   }
 }

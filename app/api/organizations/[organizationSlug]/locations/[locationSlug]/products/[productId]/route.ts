@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { toErrorResponse } from "@/lib/http";
 import { extractClientIp } from "@/modules/auth/rate-limit";
 import { requireAuthenticatedActor } from "@/modules/auth/session";
-import { updateProduct } from "@/modules/commands/service";
+import { updateProduct04F } from "@/modules/inventory/service";
 
 export async function PATCH(
   request: Request,
@@ -18,7 +18,7 @@ export async function PATCH(
     const actor = await requireAuthenticatedActor(request.headers);
     const { organizationSlug, locationSlug, productId } = await context.params;
     const body = await request.json().catch(() => null);
-    const product = await updateProduct({
+    const product = await updateProduct04F({
       actor,
       organizationSlug,
       locationSlug,

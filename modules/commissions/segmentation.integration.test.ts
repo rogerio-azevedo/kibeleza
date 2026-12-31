@@ -265,7 +265,12 @@ async function seedMultiUnitSalon(prefix: string) {
         new Request(`${url1}/products`, {
           method: "POST",
           headers: { "content-type": "application/json", cookie: owner.cookie },
-          body: JSON.stringify({ name: "Óleo Reparador Demo", priceCents: 4000 }),
+          body: JSON.stringify({
+            name: "Óleo Reparador Demo",
+            priceCents: 4000,
+            initialStockQty: 50,
+            referenceCostCents: 1800,
+          }),
         }),
         { params: Promise.resolve(loc1Params) },
       )

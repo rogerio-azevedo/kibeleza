@@ -35,6 +35,10 @@ export const PERMISSION_CODES = [
   "commands:cancel",
   "products:view",
   "products:manage",
+  "products:cost_view",
+  "inventory:view",
+  "inventory:manage",
+  "inventory:consume",
   "payments:config_view",
   "payments:config_manage",
   "payments:record",
@@ -109,6 +113,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:cancel",
     "products:view",
     "products:manage",
+    "products:cost_view",
+    "inventory:view",
+    "inventory:manage",
+    "inventory:consume",
     "payments:config_view",
     "payments:config_manage",
     "payments:record",
@@ -150,6 +158,10 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:cancel",
     "products:view",
     "products:manage",
+    "products:cost_view",
+    "inventory:view",
+    "inventory:manage",
+    "inventory:consume",
     "payments:config_view",
     "payments:config_manage",
     "payments:record",
@@ -180,6 +192,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commands:discount",
     "commands:cancel",
     "products:view",
+    "inventory:consume",
     "payments:record",
     "commands:close",
     "cash:operate",
@@ -228,6 +241,10 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "commands:cancel",
     "products:view",
     "products:manage",
+    "products:cost_view",
+    "inventory:view",
+    "inventory:manage",
+    "inventory:consume",
     "payments:config_view",
     "payments:config_manage",
     "payments:record",
@@ -499,6 +516,38 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Gerenciar produtos de venda",
           description:
             "Permite cadastrar, editar e inativar produtos vendidos na recepção.",
+        },
+      ],
+    },
+    {
+      id: "estoque",
+      label: "Produtos, custos e estoque",
+      description:
+        "Separação entre visualização de custo/margem, consumo interno de materiais e administração de estoque por unidade.",
+      permissions: [
+        {
+          code: "products:cost_view",
+          label: "Visualizar custo e margem de produtos",
+          description:
+            "Permite consultar custo de referência, custo médio ponderado, margem e custo estimado de consumo.",
+        },
+        {
+          code: "inventory:view",
+          label: "Visualizar estoque e histórico de movimentos",
+          description:
+            "Permite acompanhar saldos, alertas de mínimo e trilha de entradas e saídas da unidade.",
+        },
+        {
+          code: "inventory:manage",
+          label: "Administrar estoque, entradas, transferências e inventário",
+          description:
+            "Permite lançar saldo inicial, compras, transferências entre unidades autorizadas, devoluções físicas, perdas e aprovar recontagens.",
+        },
+        {
+          code: "inventory:consume",
+          label: "Registrar consumo interno de material em atendimentos",
+          description:
+            "Permite lançar consumo fracionado de material usado no serviço sem faturar ao cliente.",
         },
       ],
     },

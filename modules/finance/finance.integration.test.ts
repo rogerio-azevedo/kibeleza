@@ -263,6 +263,8 @@ describe("Plano 04C — Caixa, Contas, Fechamento Atômico, Concorrência, Estor
           jsonReq("http://localhost/api/p", "POST", ownerCookie, {
             name: "Kit 190",
             priceCents: 19000,
+            initialStockQty: 50,
+            referenceCostCents: 9000,
           }),
           locParams,
         )
@@ -275,6 +277,8 @@ describe("Plano 04C — Caixa, Contas, Fechamento Atômico, Concorrência, Estor
           jsonReq("http://localhost/api/p", "POST", ownerCookie, {
             name: "Kit 30",
             priceCents: 3000,
+            initialStockQty: 50,
+            referenceCostCents: 1200,
           }),
           locParams,
         )
