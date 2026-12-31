@@ -68,6 +68,9 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "inventory_counts",
         "invitations",
         "ledger_entries",
+        "legacy_entity_mappings",
+        "legacy_migration_batches",
+        "legacy_staging_records",
         "location_command_counters",
         "location_operating_hours",
         "locations",
@@ -194,12 +197,50 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         ),
       ).rejects.toThrow(/staff_members_org_person_fk/);
 
-      // Remove dados de teste para validar rollback limpo
+      // Valida constraints multi-tenant da Fatia 05A (migração de dados base)
+      await expect(
+        pool.query(
+          `INSERT INTO legacy_migration_batches (organization_id, location_id, parser_version, manifest_checksum) VALUES ($1, $2, '05a-v1', 'abc123');`,
+          [orgA.rows[0]!.id, locB.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/legacy_batches_org_loc_fk/);
+
+      await expect(
+        pool.query(
+          `INSERT INTO legacy_entity_mappings (organization_id, entity_type, legacy_id, id_kind, source_dataset, row_fingerprint) VALUES ($1, 'customer_profile', 'provisional:bad', 'official_id', 'customers_active', 'fp1');`,
+          [orgA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/legacy_mappings_legacy_id_chk/);
+
       await pool.query(
-        "DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+        `INSERT INTO legacy_entity_mappings (organization_id, entity_type, legacy_id, id_kind, source_dataset, row_fingerprint) VALUES ($1, 'customer_profile', '1001', 'official_id', 'customers_active', 'fp1');`,
+        [orgA.rows[0]!.id],
+      );
+      // Mesmo legacy_id duplicado no mesmo tenant deve ser rejeitado; em outro tenant deve ser permitido
+      await expect(
+        pool.query(
+          `INSERT INTO legacy_entity_mappings (organization_id, entity_type, legacy_id, id_kind, source_dataset, row_fingerprint) VALUES ($1, 'customer_profile', '1001', 'official_id', 'customers_active', 'fp2');`,
+          [orgA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/legacy_mappings_org_src_entity_legacy_uidx/);
+      await pool.query(
+        `INSERT INTO legacy_entity_mappings (organization_id, entity_type, legacy_id, id_kind, source_dataset, row_fingerprint) VALUES ($1, 'customer_profile', '1001', 'official_id', 'customers_active', 'fp1');`,
+        [orgB.rows[0]!.id],
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0015 -> ... -> 0000)
+      // Remove dados de teste para validar rollback limpo
+      await pool.query(
+        "DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
+      );
+
+      // 5) Executa rollback SQL revisado na ordem reversa (0016 -> ... -> 0000)
+      const down0016 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0016_migracao_dados_base_05a_down.sql",
+        ),
+        "utf8",
+      );
       const down0015 = await readFile(
         path.resolve(
           process.cwd(),
@@ -313,6 +354,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0016);
       await pool.query(down0015);
       await pool.query(down0014);
       await pool.query(down0013);

@@ -62,6 +62,8 @@ export const PERMISSION_CODES = [
   "fiscal:emit",
   "fiscal:reprocess",
   "fiscal:cancel",
+  "migrations:view",
+  "migrations:manage",
   "profile:view_own",
 ] as const;
 
@@ -146,6 +148,8 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "fiscal:emit",
     "fiscal:reprocess",
     "fiscal:cancel",
+    "migrations:view",
+    "migrations:manage",
     "profile:view_own",
   ],
   gestor: [
@@ -231,6 +235,8 @@ export const ORGANIZATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "invitations:manage",
     "audit:view",
     "compensation:view",
+    "migrations:view",
+    "migrations:manage",
   ]);
 
 export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
@@ -286,6 +292,8 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "fiscal:emit",
     "fiscal:reprocess",
     "fiscal:cancel",
+    "migrations:view",
+    "migrations:manage",
     "profile:view_own",
   ]);
 

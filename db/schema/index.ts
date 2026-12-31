@@ -12,4 +12,5 @@ export * from "./finance";
 export * from "./commissions";
 export * from "./inventory";
 export * from "./fiscal";
+export * from "./migration";
 export * from "./audit";
