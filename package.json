@@ -17,6 +17,7 @@
     "migrate:05a": "tsx scripts/migrate-appbeleza-05a.ts",
     "migrate:05a:prod": "tsx scripts/migrate-appbeleza-05a-prod.ts",
     "migrate:05b": "tsx scripts/migrate-appbeleza-05b.ts",
+    "migrate:05b:prod": "tsx scripts/migrate-appbeleza-05b-prod.ts",
     "migrate:05c": "tsx scripts/migrate-appbeleza-05c.ts"
   },
   "dependencies": {

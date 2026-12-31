@@ -43,6 +43,14 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
+import {
   PROFESSIONAL_COLOR_TOKENS,
   type ProfessionalColorToken,
 } from "@/db/schema/team";
@@ -478,6 +486,7 @@ export function TeamDirectory({
     locationFilter?: TeamLocationFilter;
     pendingFilter?: TeamPendingFilter;
     page?: number;
+    pageSize?: number;
   }) {
     const params = new URLSearchParams();
     const s = (next.search ?? initialSearch).trim();
@@ -486,11 +495,13 @@ export function TeamDirectory({
     const lf = next.locationFilter ?? initialLocationFilter;
     const pf = next.pendingFilter ?? initialPendingFilter;
     const p = next.page ?? 1;
+    const ps = next.pageSize ?? data.pageSize;
     if (s) params.set("busca", s);
     if (st !== "active") params.set("situacao", st);
     if (rf !== "all") params.set("tipo", rf);
     if (lf !== "current") params.set("escopo", lf);
     if (pf !== "all") params.set("pendencias", pf);
+    if (ps !== 25) params.set("porPagina", String(ps));
     if (p > 1) params.set("pagina", String(p));
     const qs = params.toString();
     return qs ? `${unitBase}/equipe?${qs}` : `${unitBase}/equipe`;
@@ -532,8 +543,120 @@ export function TeamDirectory({
     });
   }
 
+  const pageSizeOptions = [25, 50] as const;
+  const rangeStart =
+    data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
+  const rangeEnd = Math.min(data.page * data.pageSize, data.total);
+
+  function renderPaginationBar(className?: string) {
+    return (
+      <nav
+        aria-label="Paginação e densidade da lista de equipe"
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-3",
+          className,
+        )}
+      >
+        <p className="text-xs text-muted-foreground tabular-nums">
+          Mostrando{" "}
+          <strong className="font-medium text-foreground">
+            {rangeStart.toLocaleString("pt-BR")}–
+            {rangeEnd.toLocaleString("pt-BR")}
+          </strong>{" "}
+          de{" "}
+          <strong className="font-medium text-foreground">
+            {data.total.toLocaleString("pt-BR")}
+          </strong>
+          {data.totalPages > 1
+            ? ` · Página ${data.page} de ${data.totalPages}`
+            : ""}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            role="group"
+            aria-label="Membros por página"
+          >
+            <span>Por página:</span>
+            <div className="inline-flex rounded-[8px] border border-border bg-background p-0.5">
+              {pageSizeOptions.map((sizeOption) => {
+                const isSelected = data.pageSize === sizeOption;
+                return (
+                  <Link
+                    key={sizeOption}
+                    href={buildUrl({ pageSize: sizeOption, page: 1 })}
+                    aria-current={isSelected ? "page" : undefined}
+                    className={cn(
+                      "inline-flex min-h-7 min-w-8 items-center justify-center rounded-[6px] px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isSelected
+                        ? "bg-primary text-primary-foreground"
+                        : "text-foreground hover:bg-muted",
+                    )}
+                  >
+                    {sizeOption}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          {data.totalPages > 1 ? (
+            <div className="flex items-center gap-1.5">
+              {data.page > 1 ? (
+                <Link
+                  href={buildUrl({ page: data.page - 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Button>
+              )}
+
+              {data.page < data.totalPages ? (
+                <Link
+                  href={buildUrl({ page: data.page + 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </nav>
+    );
+  }
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
         <div className="space-y-1 min-w-0">
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
@@ -760,212 +883,448 @@ export function TeamDirectory({
           }
         />
       ) : (
-        <div className="space-y-3">
-          {data.items.map((member) => {
-            const profActive =
-              member.professional && member.professional.status === "active";
-            const swatch = member.professional
-              ? PROFESSIONAL_COLOR_SWATCH_CLASSES[
-                  member.professional.colorToken
-                ]
-              : null;
+        <>
+          {/* Tabela densa no desktop/tablet */}
+          <Card className="hidden md:block overflow-hidden">
+            <Table aria-label="Lista de equipe e profissionais">
+              <TableHeader>
+                <TableRow className="hover:bg-transparent">
+                  <TableHead className="px-2.5">Membro</TableHead>
+                  <TableHead className="px-2.5">Atuação</TableHead>
+                  <TableHead className="px-2.5">Celular</TableHead>
+                  <TableHead className="hidden 2xl:table-cell px-2.5">
+                    Unidades
+                  </TableHead>
+                  <TableHead className="hidden xl:table-cell px-2.5">
+                    Acesso
+                  </TableHead>
+                  <TableHead className="px-2.5">Situação</TableHead>
+                  <TableHead className="px-2.5 text-right">Ações</TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.items.map((member) => {
+                  const profActive =
+                    member.professional &&
+                    member.professional.status === "active";
+                  const swatch = member.professional
+                    ? PROFESSIONAL_COLOR_SWATCH_CLASSES[
+                        member.professional.colorToken
+                      ]
+                    : null;
+                  const locationsLabel = member.locations
+                    .map((l) => l.locationName)
+                    .join(", ");
+                  const subtitleParts = [
+                    member.jobTitle,
+                    profActive ? member.professional?.specialty : null,
+                    member.isAlsoCustomer ? "Também é cliente" : null,
+                  ].filter(Boolean);
 
-            return (
-              <Card
-                key={member.id}
-                className="transition-colors hover:border-primary/35"
-              >
-                <CardContent className="p-4">
-                  <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Link
-                          href={`${unitBase}/equipe/${member.id}`}
-                          className="text-base font-semibold text-foreground hover:text-primary hover:underline"
-                        >
-                          {member.fullName}
-                        </Link>
+                  return (
+                    <TableRow key={member.id}>
+                      <TableCell className="px-2.5 py-1.5 max-w-[230px] 2xl:max-w-[270px]">
+                        <div className="min-w-0">
+                          <Link
+                            href={`${unitBase}/equipe/${member.id}`}
+                            title={member.fullName}
+                            className="block truncate font-medium text-foreground hover:text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-xs"
+                          >
+                            {member.fullName}
+                          </Link>
+                          {subtitleParts.length > 0 ? (
+                            <p
+                              className="truncate text-xs text-muted-foreground"
+                              title={subtitleParts.join(" · ")}
+                            >
+                              {subtitleParts.join(" · ")}
+                            </p>
+                          ) : null}
+                          <div className="2xl:hidden flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                            {locationsLabel &&
+                            initialLocationFilter === "all_org" ? (
+                              <span className="truncate max-w-[180px]">
+                                {locationsLabel}
+                              </span>
+                            ) : null}
+                            <span className="xl:hidden whitespace-nowrap">
+                              {member.hasLinkedUserAccount
+                                ? "Com acesso"
+                                : "Sem login"}
+                            </span>
+                          </div>
+                        </div>
+                      </TableCell>
 
-                        {member.hasPendingCorrection ? (
-                          <PendingCorrectionBadge
-                            count={member.openPendingsCount}
-                          />
-                        ) : null}
-
-                        {member.status === "active" ? (
-                          <Badge variant="success">
-                            <CheckCircle2
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
-                            Ativo
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline">
-                            <Archive className="h-3 w-3" aria-hidden="true" />
-                            Inativo
-                          </Badge>
-                        )}
-
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                         {profActive && swatch ? (
                           <span
+                            title={`Profissional na agenda: ${member.professional!.displayName}`}
                             className={cn(
-                              "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
+                              "inline-flex max-w-[140px] items-center gap-1 rounded-full border px-2 py-0 text-[11px] font-medium leading-5",
                               swatch.badge,
                             )}
                           >
-                            <Scissors className="h-3 w-3" aria-hidden="true" />
-                            Profissional · {member.professional!.displayName}
-                          </span>
-                        ) : (
-                          <Badge variant="secondary">
-                            Equipe (não entra na agenda)
-                          </Badge>
-                        )}
-
-                        {member.hasLinkedUserAccount ? (
-                          <Badge variant="info">
-                            <UserCheck
-                              className="h-3 w-3"
+                            <Scissors
+                              className="h-3 w-3 shrink-0"
                               aria-hidden="true"
                             />
-                            Com acesso ao sistema
-                          </Badge>
+                            <span className="truncate">
+                              {member.professional!.displayName}
+                            </span>
+                          </span>
                         ) : (
-                          <Badge variant="outline">
-                            <UserX className="h-3 w-3" aria-hidden="true" />
-                            Sem login
+                          <Badge
+                            variant="secondary"
+                            title="Equipe operacional (não entra na agenda)"
+                            className="py-0 px-2 text-[11px] leading-5"
+                          >
+                            Equipe
                           </Badge>
                         )}
+                      </TableCell>
 
-                        {member.isAlsoCustomer ? (
-                          <Badge variant="outline">Também é cliente</Badge>
-                        ) : null}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                         <span
                           className={cn(
-                            "inline-flex items-center gap-1.5 font-medium",
+                            "inline-flex items-center gap-1.5 text-sm tabular-nums",
                             member.contactStatus === "pending_phone"
-                              ? "text-[#9A3E00]"
+                              ? "font-medium text-[#9A3E00]"
                               : "text-foreground/90",
                           )}
                         >
                           <Phone
                             className={cn(
-                              "h-3.5 w-3.5",
+                              "h-3.5 w-3.5 shrink-0",
                               member.contactStatus === "pending_phone"
                                 ? "text-[#D97724]"
-                                : "text-primary",
+                                : "text-primary/80",
                             )}
                             aria-hidden="true"
                           />
                           {member.phoneDisplay}
                         </span>
-                        {member.jobTitle ? <span>{member.jobTitle}</span> : null}
-                        {profActive && member.professional?.specialty ? (
-                          <span>
-                            Especialidade: {member.professional.specialty}
+                      </TableCell>
+
+                      <TableCell className="hidden 2xl:table-cell px-2.5 py-1.5 max-w-[150px]">
+                        {locationsLabel ? (
+                          <span
+                            className="block truncate text-xs text-muted-foreground"
+                            title={locationsLabel}
+                          >
+                            {locationsLabel}
                           </span>
-                        ) : null}
-                        {member.locations.length > 0 ? (
-                          <span className="inline-flex items-center gap-1">
-                            <MapPin
+                        ) : (
+                          <span
+                            className="text-xs text-muted-foreground/55"
+                            aria-label="Sem unidade vinculada"
+                          >
+                            —
+                          </span>
+                        )}
+                      </TableCell>
+
+                      <TableCell className="hidden xl:table-cell px-2.5 py-1.5 whitespace-nowrap">
+                        {member.hasLinkedUserAccount ? (
+                          <Badge
+                            variant="info"
+                            className="py-0 px-2 text-[11px] leading-5"
+                          >
+                            <UserCheck
+                              className="h-3 w-3"
+                              aria-hidden="true"
+                            />
+                            Com acesso
+                          </Badge>
+                        ) : (
+                          <Badge
+                            variant="outline"
+                            className="py-0 px-2 text-[11px] leading-5 text-muted-foreground"
+                          >
+                            <UserX className="h-3 w-3" aria-hidden="true" />
+                            Sem login
+                          </Badge>
+                        )}
+                      </TableCell>
+
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
+                        <div className="inline-flex flex-wrap items-center gap-1">
+                          {member.status === "active" ? (
+                            <Badge
+                              variant="success"
+                              className="py-0 px-2 text-[11px] leading-5"
+                            >
+                              <CheckCircle2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Ativo
+                            </Badge>
+                          ) : (
+                            <Badge
+                              variant="outline"
+                              className="py-0 px-2 text-[11px] leading-5"
+                            >
+                              <Archive
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Inativo
+                            </Badge>
+                          )}
+                          {member.hasPendingCorrection ? (
+                            <PendingCorrectionBadge
+                              count={member.openPendingsCount}
+                              className="py-0 px-2 text-[11px] leading-5"
+                            />
+                          ) : null}
+                        </div>
+                      </TableCell>
+
+                      <TableCell className="px-2.5 py-1.5 text-right whitespace-nowrap w-[1%]">
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <Link
+                            href={`${unitBase}/equipe/${member.id}`}
+                            className={cn(
+                              buttonVariants({
+                                variant: "outline",
+                                size: "sm",
+                              }),
+                              "min-h-8 h-8 px-2",
+                            )}
+                          >
+                            <span>Abrir ficha</span>
+                            <ArrowRight
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
                             />
-                            {member.locations
-                              .map((l) => l.locationName)
-                              .join(", ")}
+                          </Link>
+
+                          {canManage ? (
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
+                              aria-label={
+                                member.status === "active"
+                                  ? `Inativar ${member.fullName}`
+                                  : `Reativar ${member.fullName}`
+                              }
+                              onClick={() => setStatusTarget(member)}
+                            >
+                              {member.status === "active" ? (
+                                <>
+                                  <Archive
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Inativar
+                                </>
+                              ) : (
+                                <>
+                                  <RotateCcw
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Reativar
+                                </>
+                              )}
+                            </Button>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+
+            {renderPaginationBar(
+              "border-t border-border bg-muted/30 px-4 py-2.5",
+            )}
+          </Card>
+
+          {/* Cards empilhados no mobile (< md) */}
+          <div className="space-y-2.5 md:hidden">
+            {data.items.map((member) => {
+              const profActive =
+                member.professional && member.professional.status === "active";
+              const swatch = member.professional
+                ? PROFESSIONAL_COLOR_SWATCH_CLASSES[
+                    member.professional.colorToken
+                  ]
+                : null;
+
+              return (
+                <Card
+                  key={member.id}
+                  className="transition-colors hover:border-primary/35"
+                >
+                  <CardContent className="p-3.5">
+                    <div className="flex flex-col gap-3">
+                      <div className="min-w-0 space-y-1.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Link
+                            href={`${unitBase}/equipe/${member.id}`}
+                            className="text-base font-semibold text-foreground hover:text-primary hover:underline"
+                          >
+                            {member.fullName}
+                          </Link>
+
+                          {member.hasPendingCorrection ? (
+                            <PendingCorrectionBadge
+                              count={member.openPendingsCount}
+                            />
+                          ) : null}
+
+                          {member.status === "active" ? (
+                            <Badge variant="success">
+                              <CheckCircle2
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Ativo
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline">
+                              <Archive
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Inativo
+                            </Badge>
+                          )}
+
+                          {profActive && swatch ? (
+                            <span
+                              className={cn(
+                                "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
+                                swatch.badge,
+                              )}
+                            >
+                              <Scissors
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Profissional · {member.professional!.displayName}
+                            </span>
+                          ) : (
+                            <Badge variant="secondary">
+                              Equipe (não entra na agenda)
+                            </Badge>
+                          )}
+
+                          {member.hasLinkedUserAccount ? (
+                            <Badge variant="info">
+                              <UserCheck
+                                className="h-3 w-3"
+                                aria-hidden="true"
+                              />
+                              Com acesso ao sistema
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline">
+                              <UserX className="h-3 w-3" aria-hidden="true" />
+                              Sem login
+                            </Badge>
+                          )}
+
+                          {member.isAlsoCustomer ? (
+                            <Badge variant="outline">Também é cliente</Badge>
+                          ) : null}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 font-medium tabular-nums",
+                              member.contactStatus === "pending_phone"
+                                ? "text-[#9A3E00]"
+                                : "text-foreground/90",
+                            )}
+                          >
+                            <Phone
+                              className={cn(
+                                "h-3.5 w-3.5",
+                                member.contactStatus === "pending_phone"
+                                  ? "text-[#D97724]"
+                                  : "text-primary",
+                              )}
+                              aria-hidden="true"
+                            />
+                            {member.phoneDisplay}
                           </span>
+                          {member.jobTitle ? (
+                            <span>{member.jobTitle}</span>
+                          ) : null}
+                          {profActive && member.professional?.specialty ? (
+                            <span>
+                              Especialidade: {member.professional.specialty}
+                            </span>
+                          ) : null}
+                          {member.locations.length > 0 ? (
+                            <span className="inline-flex items-center gap-1">
+                              <MapPin
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              {member.locations
+                                .map((l) => l.locationName)
+                                .join(", ")}
+                            </span>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 shrink-0">
+                        <Link
+                          href={`${unitBase}/equipe/${member.id}`}
+                          className={buttonVariants({
+                            variant: "outline",
+                            size: "sm",
+                          })}
+                        >
+                          <span>Abrir ficha</span>
+                          <ArrowRight
+                            className="h-3.5 w-3.5"
+                            aria-hidden="true"
+                          />
+                        </Link>
+                        {canManage ? (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setStatusTarget(member)}
+                          >
+                            {member.status === "active" ? (
+                              <>
+                                <Archive
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                Inativar
+                              </>
+                            ) : (
+                              <>
+                                <RotateCcw
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                Reativar
+                              </>
+                            )}
+                          </Button>
                         ) : null}
                       </div>
                     </div>
+                  </CardContent>
+                </Card>
+              );
+            })}
 
-                    <div className="flex flex-wrap items-center gap-2 shrink-0">
-                      <Link
-                        href={`${unitBase}/equipe/${member.id}`}
-                        className={buttonVariants({
-                          variant: "outline",
-                          size: "sm",
-                        })}
-                      >
-                        <span>Abrir ficha</span>
-                        <ArrowRight
-                          className="h-3.5 w-3.5"
-                          aria-hidden="true"
-                        />
-                      </Link>
-                      {canManage ? (
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() => setStatusTarget(member)}
-                        >
-                          {member.status === "active" ? (
-                            <>
-                              <Archive
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                              Inativar
-                            </>
-                          ) : (
-                            <>
-                              <RotateCcw
-                                className="h-3.5 w-3.5"
-                                aria-hidden="true"
-                              />
-                              Reativar
-                            </>
-                          )}
-                        </Button>
-                      ) : null}
-                    </div>
-                  </div>
-                </CardContent>
-              </Card>
-            );
-          })}
-
-          {data.totalPages > 1 ? (
-            <nav
-              aria-label="Paginação da equipe"
-              className="flex items-center justify-between pt-2"
-            >
-              <p className="text-xs text-muted-foreground">
-                Página {data.page} de {data.totalPages}
-              </p>
-              <div className="flex gap-2">
-                {data.page > 1 ? (
-                  <Link
-                    href={buildUrl({ page: data.page - 1 })}
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                    })}
-                  >
-                    <ChevronLeft className="h-4 w-4" aria-hidden="true" />
-                    Anterior
-                  </Link>
-                ) : null}
-                {data.page < data.totalPages ? (
-                  <Link
-                    href={buildUrl({ page: data.page + 1 })}
-                    className={buttonVariants({
-                      variant: "outline",
-                      size: "sm",
-                    })}
-                  >
-                    Próxima
-                    <ChevronRight className="h-4 w-4" aria-hidden="true" />
-                  </Link>
-                ) : null}
-              </div>
-            </nav>
-          ) : null}
-        </div>
+            {renderPaginationBar("pt-2")}
+          </div>
+        </>
       )}
 
       <Sheet

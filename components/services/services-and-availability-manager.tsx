@@ -4,6 +4,8 @@ import {
   Archive,
   CalendarClock,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Copy,
   Pencil,
@@ -12,9 +14,11 @@ import {
   Scissors,
   Search,
   Trash2,
+  Users,
+  X,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useId, useState, useTransition } from "react";
+import { Fragment, useId, useState, useTransition } from "react";
 import {
   createScheduleExceptionAction,
   createServiceCategoryAction,
@@ -40,6 +44,14 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import {
   SCHEDULE_EXCEPTION_KINDS,
   type ScheduleExceptionKind,
@@ -163,6 +175,9 @@ export function ServicesAndAvailabilityManager({
 
   // Catálogo
   const [serviceSearch, setServiceSearch] = useState("");
+  const [serviceStatusFilter, setServiceStatusFilter] = useState<
+    "all" | "active" | "inactive"
+  >("all");
   const [newCategoryName, setNewCategoryName] = useState("");
   const [serviceSheetOpen, setServiceSheetOpen] = useState(false);
   const [editingService, setEditingService] =
@@ -220,7 +235,15 @@ export function ServicesAndAvailabilityManager({
     useState<DayAvailabilityResultDTO | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
 
+  const activeServicesCount = catalog.services.filter(
+    (s) => s.status === "active",
+  ).length;
+  const inactiveServicesCount = catalog.services.length - activeServicesCount;
+
   const filteredServices = catalog.services.filter((s) => {
+    if (serviceStatusFilter !== "all" && s.status !== serviceStatusFilter) {
+      return false;
+    }
     const q = serviceSearch.trim().toLowerCase();
     if (!q) return true;
     return (
@@ -228,6 +251,128 @@ export function ServicesAndAvailabilityManager({
       (s.categoryName?.toLowerCase().includes(q) ?? false)
     );
   });
+
+  function renderServiceProfessionalsPanel(svc: ServiceCatalogItemDTO) {
+    return (
+      <div className="space-y-2.5">
+        <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Profissionais habilitados em {locationName}
+        </p>
+        {professionals.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            Nenhum profissional ativo vinculado a esta unidade. Cadastre em
+            Equipe primeiro.
+          </p>
+        ) : (
+          <div className="space-y-2">
+            {professionals.map((prof) => {
+              const link = catalog.professionalLinks.find(
+                (l) =>
+                  l.serviceId === svc.id &&
+                  l.professionalProfileId === prof.professionalProfileId,
+              );
+              const enabled = Boolean(link);
+              const key = `${prof.professionalProfileId}:${svc.id}`;
+              const durVal =
+                customDurDraft[key] ??
+                (link?.customDurationMinutes
+                  ? String(link.customDurationMinutes)
+                  : "");
+              const priceVal =
+                customPriceDraft[key] ??
+                (link?.customPriceCents !== null &&
+                link?.customPriceCents !== undefined
+                  ? (link.customPriceCents / 100).toFixed(2).replace(".", ",")
+                  : "");
+
+              return (
+                <div
+                  key={prof.professionalProfileId}
+                  className="flex flex-col gap-2 rounded-[10px] border border-border bg-card p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <p className="text-sm font-medium text-foreground">
+                      {prof.displayName}
+                    </p>
+                    <p className="text-xs text-muted-foreground">
+                      {enabled
+                        ? `Habilitado · ${link!.effectiveDurationMinutes} min · ${formatPriceCentsPtBr(link!.effectivePriceCents)}`
+                        : "Não habilitado para este serviço"}
+                    </p>
+                  </div>
+
+                  {canManage ? (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        type="number"
+                        min={5}
+                        max={600}
+                        autoComplete="off"
+                        placeholder={`${svc.durationMinutes} min`}
+                        aria-label={`Duração personalizada para ${prof.displayName}`}
+                        value={durVal}
+                        onChange={(e) =>
+                          setCustomDurDraft((prev) => ({
+                            ...prev,
+                            [key]: e.target.value,
+                          }))
+                        }
+                        className="w-24 min-h-9 text-xs"
+                      />
+                      <Input
+                        type="text"
+                        autoComplete="off"
+                        placeholder="R$ padrão"
+                        aria-label={`Preço personalizado para ${prof.displayName}`}
+                        value={priceVal}
+                        onChange={(e) =>
+                          setCustomPriceDraft((prev) => ({
+                            ...prev,
+                            [key]: e.target.value,
+                          }))
+                        }
+                        className="w-28 min-h-9 text-xs"
+                      />
+                      <Button
+                        variant={enabled ? "primary" : "outline"}
+                        size="sm"
+                        disabled={pending}
+                        onClick={() =>
+                          handleToggleProfService(
+                            svc.id,
+                            prof.professionalProfileId,
+                            true,
+                          )
+                        }
+                      >
+                        {enabled ? "Salvar" : "Habilitar"}
+                      </Button>
+                      {enabled ? (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={pending}
+                          onClick={() =>
+                            handleToggleProfService(
+                              svc.id,
+                              prof.professionalProfileId,
+                              false,
+                            )
+                          }
+                        >
+                          Remover
+                        </Button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   function openNewService() {
     setEditingService(null);
@@ -605,60 +750,153 @@ export function ServicesAndAvailabilityManager({
       {activeTab === "catalog" ? (
         <div className="space-y-4">
           <Card>
-            <CardContent className="p-4 flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
-              <div className="relative flex-1 min-w-0">
-                <label htmlFor={svcSearchId} className="sr-only">
-                  Buscar serviço
-                </label>
-                <Search
-                  className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
-                  aria-hidden="true"
-                />
-                <Input
-                  id={svcSearchId}
-                  type="search"
-                  autoComplete="off"
-                  placeholder="Buscar serviço ou categoria..."
-                  value={serviceSearch}
-                  onChange={(e) => setServiceSearch(e.target.value)}
-                  className="pl-10"
-                />
+            <CardContent className="p-4 space-y-3">
+              <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
+                <div className="relative flex-1 min-w-0">
+                  <label htmlFor={svcSearchId} className="sr-only">
+                    Buscar serviço
+                  </label>
+                  <Search
+                    className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    id={svcSearchId}
+                    type="search"
+                    autoComplete="off"
+                    placeholder="Buscar serviço ou categoria..."
+                    value={serviceSearch}
+                    onChange={(e) => setServiceSearch(e.target.value)}
+                    className="pl-10 pr-9"
+                  />
+                  {serviceSearch ? (
+                    <button
+                      type="button"
+                      onClick={() => setServiceSearch("")}
+                      aria-label="Limpar busca de serviços"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-md p-1 text-muted-foreground hover:bg-muted hover:text-foreground cursor-pointer"
+                    >
+                      <X className="h-4 w-4" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {canManage ? (
+                  <div className="flex gap-2">
+                    <label htmlFor={newCatId} className="sr-only">
+                      Nova categoria
+                    </label>
+                    <Input
+                      id={newCatId}
+                      type="text"
+                      autoComplete="off"
+                      placeholder="Nova categoria (ex.: Cabelo)"
+                      value={newCategoryName}
+                      onChange={(e) => setNewCategoryName(e.target.value)}
+                      disabled={pending}
+                      className="w-48 sm:w-56"
+                    />
+                    <Button
+                      variant="secondary"
+                      disabled={pending || !newCategoryName.trim()}
+                      onClick={handleSaveCategory}
+                    >
+                      Adicionar
+                    </Button>
+                  </div>
+                ) : null}
               </div>
 
-              {canManage ? (
-                <div className="flex gap-2">
-                  <label htmlFor={newCatId} className="sr-only">
-                    Nova categoria
-                  </label>
-                  <Input
-                    id={newCatId}
-                    type="text"
-                    autoComplete="off"
-                    placeholder="Nova categoria (ex.: Cabelo)"
-                    value={newCategoryName}
-                    onChange={(e) => setNewCategoryName(e.target.value)}
-                    disabled={pending}
-                    className="w-48 sm:w-56"
-                  />
-                  <Button
-                    variant="secondary"
-                    disabled={pending || !newCategoryName.trim()}
-                    onClick={handleSaveCategory}
-                  >
-                    Adicionar
-                  </Button>
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div
+                  className="flex flex-wrap items-center gap-1.5"
+                  role="group"
+                  aria-label="Filtrar serviços por situação"
+                >
+                  {(
+                    [
+                      {
+                        value: "all",
+                        label: "Todos",
+                        count: catalog.services.length,
+                      },
+                      {
+                        value: "active",
+                        label: "Ativos",
+                        count: activeServicesCount,
+                      },
+                      {
+                        value: "inactive",
+                        label: "Inativos",
+                        count: inactiveServicesCount,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const isSelected = serviceStatusFilter === tab.value;
+                    return (
+                      <button
+                        key={tab.value}
+                        type="button"
+                        onClick={() => setServiceStatusFilter(tab.value)}
+                        aria-pressed={isSelected}
+                        className={cn(
+                          "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                          isSelected
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background text-foreground hover:bg-muted",
+                        )}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={cn(
+                            "rounded-full px-1.5 py-0.25 text-[11px] tabular-nums",
+                            isSelected
+                              ? "bg-primary-foreground/20 text-primary-foreground"
+                              : "bg-muted text-muted-foreground",
+                          )}
+                        >
+                          {tab.count.toLocaleString("pt-BR")}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
-              ) : null}
+
+                <p className="text-xs text-muted-foreground tabular-nums">
+                  {filteredServices.length === 1
+                    ? "1 serviço encontrado"
+                    : `${filteredServices.length.toLocaleString("pt-BR")} serviços encontrados`}
+                </p>
+              </div>
             </CardContent>
           </Card>
 
           {filteredServices.length === 0 ? (
             <EmptyState
               icon={<Scissors className="h-5 w-5" aria-hidden="true" />}
-              title="Nenhum serviço cadastrado"
-              description="Cadastre serviços com duração real em minutos e habilite quais profissionais os executam nesta unidade."
+              title={
+                serviceSearch || serviceStatusFilter !== "all"
+                  ? "Nenhum serviço encontrado com os filtros atuais"
+                  : "Nenhum serviço cadastrado"
+              }
+              description={
+                serviceSearch || serviceStatusFilter !== "all"
+                  ? "Ajuste a busca ou altere o filtro de situação para visualizar outros serviços do catálogo."
+                  : "Cadastre serviços com duração real em minutos e habilite quais profissionais os executam nesta unidade."
+              }
               action={
-                canManage ? (
+                serviceSearch || serviceStatusFilter !== "all" ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      setServiceSearch("");
+                      setServiceStatusFilter("all");
+                    }}
+                  >
+                    Limpar filtros
+                  </Button>
+                ) : canManage ? (
                   <Button variant="primary" size="sm" onClick={openNewService}>
                     <Plus className="h-4 w-4" aria-hidden="true" />
                     Cadastrar primeiro serviço
@@ -667,258 +905,392 @@ export function ServicesAndAvailabilityManager({
               }
             />
           ) : (
-            <div className="space-y-3">
-              {filteredServices.map((svc) => {
-                const isExpanded = expandedServiceId === svc.id;
-                return (
-                  <Card key={svc.id}>
-                    <CardContent className="p-4 space-y-3">
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                        <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="text-base font-semibold text-foreground">
-                              {svc.name}
-                            </span>
-                            {svc.status === "active" ? (
-                              <Badge variant="success">
-                                <CheckCircle2
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                Ativo
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline">
-                                <Archive
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                                Inativo
-                              </Badge>
-                            )}
-                            {svc.categoryName ? (
-                              <Badge variant="secondary">
-                                {svc.categoryName}
-                              </Badge>
-                            ) : null}
-                            {svc.suggestedReturnDays !== null ? (
-                              <Badge variant="info">
-                                Retorno: {svc.suggestedReturnDays}d
-                              </Badge>
-                            ) : null}
-                            {!svc.bookable ? (
-                              <Badge variant="warning">
-                                Não agendável
-                              </Badge>
-                            ) : null}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                            <span className="inline-flex items-center gap-1 font-medium text-foreground">
-                              <Clock
-                                className="h-3.5 w-3.5 text-primary"
-                                aria-hidden="true"
-                              />
-                              {svc.durationMinutes} min
-                            </span>
-                            <span className="font-medium text-foreground">
-                              {formatPriceCentsPtBr(svc.priceCents)}
-                            </span>
-                            <span>
-                              {svc.enabledProfessionalsCount} profissional(is)
-                              habilitado(s) em {locationName}
-                            </span>
-                          </div>
-                          {svc.description ? (
-                            <p className="text-xs text-muted-foreground">
-                              {svc.description}
-                            </p>
-                          ) : null}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() =>
-                              setExpandedServiceId(isExpanded ? null : svc.id)
-                            }
+            <>
+              {/* Tabela densa no desktop/tablet */}
+              <Card className="hidden md:block overflow-hidden">
+                <Table aria-label="Catálogo de serviços">
+                  <TableHeader>
+                    <TableRow className="hover:bg-transparent">
+                      <TableHead className="px-2.5">Serviço</TableHead>
+                      <TableHead className="hidden lg:table-cell px-2.5">
+                        Categoria
+                      </TableHead>
+                      <TableHead className="px-2.5">Duração</TableHead>
+                      <TableHead className="px-2.5 text-right">Preço</TableHead>
+                      <TableHead className="hidden 2xl:table-cell px-2.5">
+                        Profissionais
+                      </TableHead>
+                      <TableHead className="px-2.5">Situação</TableHead>
+                      <TableHead className="px-2.5 text-right">Ações</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filteredServices.map((svc) => {
+                      const isExpanded = expandedServiceId === svc.id;
+                      return (
+                        <Fragment key={svc.id}>
+                          <TableRow
+                            data-state={isExpanded ? "selected" : undefined}
                           >
-                            {isExpanded
-                              ? "Ocultar profissionais"
-                              : "Profissionais"}
-                          </Button>
-                          {canManage ? (
-                            <>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={() => openEditService(svc)}
-                              >
-                                <Pencil
-                                  className="h-3.5 w-3.5"
+                            <TableCell className="px-2.5 py-1.5 max-w-[360px]">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                                  <span
+                                    title={svc.name}
+                                    className="truncate font-medium text-foreground"
+                                  >
+                                    {svc.name}
+                                  </span>
+                                  {svc.suggestedReturnDays !== null ? (
+                                    <Badge
+                                      variant="info"
+                                      className="shrink-0 py-0 px-2 text-[11px] leading-5"
+                                    >
+                                      Retorno: {svc.suggestedReturnDays}d
+                                    </Badge>
+                                  ) : null}
+                                  {!svc.bookable ? (
+                                    <Badge
+                                      variant="warning"
+                                      className="shrink-0 py-0 px-2 text-[11px] leading-5"
+                                    >
+                                      Não agendável
+                                    </Badge>
+                                  ) : null}
+                                </div>
+                                {svc.description ? (
+                                  <p
+                                    className="truncate text-xs text-muted-foreground"
+                                    title={svc.description}
+                                  >
+                                    {svc.description}
+                                  </p>
+                                ) : null}
+                                {svc.categoryName ? (
+                                  <p className="lg:hidden truncate text-xs text-muted-foreground">
+                                    {svc.categoryName}
+                                  </p>
+                                ) : null}
+                              </div>
+                            </TableCell>
+
+                            <TableCell className="hidden lg:table-cell px-2.5 py-1.5 whitespace-nowrap">
+                              {svc.categoryName ? (
+                                <Badge
+                                  variant="secondary"
+                                  className="py-0 px-2 text-[11px] leading-5"
+                                >
+                                  {svc.categoryName}
+                                </Badge>
+                              ) : (
+                                <span
+                                  className="text-xs text-muted-foreground/55"
+                                  aria-label="Sem categoria"
+                                >
+                                  —
+                                </span>
+                              )}
+                            </TableCell>
+
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
+                              <span className="inline-flex items-center gap-1 text-sm tabular-nums text-foreground/90">
+                                <Clock
+                                  className="h-3.5 w-3.5 shrink-0 text-primary/80"
                                   aria-hidden="true"
                                 />
-                                Editar
-                              </Button>
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                disabled={pending}
-                                onClick={() => handleToggleServiceStatus(svc)}
-                              >
-                                {svc.status === "active" ? (
-                                  <>
-                                    <Archive
+                                {svc.durationMinutes} min
+                              </span>
+                            </TableCell>
+
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap text-right font-medium tabular-nums">
+                              {formatPriceCentsPtBr(svc.priceCents)}
+                            </TableCell>
+
+                            <TableCell className="hidden 2xl:table-cell px-2.5 py-1.5 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                              {svc.enabledProfessionalsCount === 1
+                                ? "1 habilitado"
+                                : `${svc.enabledProfessionalsCount} habilitados`}
+                            </TableCell>
+
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
+                              {svc.status === "active" ? (
+                                <Badge
+                                  variant="success"
+                                  className="py-0 px-2 text-[11px] leading-5"
+                                >
+                                  <CheckCircle2
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  Ativo
+                                </Badge>
+                              ) : (
+                                <Badge
+                                  variant="outline"
+                                  className="py-0 px-2 text-[11px] leading-5"
+                                >
+                                  <Archive
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  Inativo
+                                </Badge>
+                              )}
+                            </TableCell>
+
+                            <TableCell className="px-2.5 py-1.5 text-right whitespace-nowrap w-[1%]">
+                              <div className="inline-flex items-center justify-end gap-1">
+                                <Button
+                                  variant={isExpanded ? "secondary" : "outline"}
+                                  size="sm"
+                                  aria-expanded={isExpanded}
+                                  className="min-h-8 h-8 px-2"
+                                  onClick={() =>
+                                    setExpandedServiceId(
+                                      isExpanded ? null : svc.id,
+                                    )
+                                  }
+                                >
+                                  <Users
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  <span>
+                                    Profissionais
+                                    <span className="2xl:hidden">
+                                      {" "}
+                                      ({svc.enabledProfessionalsCount})
+                                    </span>
+                                  </span>
+                                  {isExpanded ? (
+                                    <ChevronUp
                                       className="h-3.5 w-3.5"
                                       aria-hidden="true"
                                     />
-                                    Inativar
-                                  </>
-                                ) : (
-                                  <>
-                                    <RotateCcw
+                                  ) : (
+                                    <ChevronDown
                                       className="h-3.5 w-3.5"
                                       aria-hidden="true"
                                     />
-                                    Reativar
+                                  )}
+                                </Button>
+
+                                {canManage ? (
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
+                                      aria-label={`Editar ${svc.name}`}
+                                      onClick={() => openEditService(svc)}
+                                    >
+                                      <Pencil
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Editar
+                                    </Button>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
+                                      aria-label={
+                                        svc.status === "active"
+                                          ? `Inativar ${svc.name}`
+                                          : `Reativar ${svc.name}`
+                                      }
+                                      disabled={pending}
+                                      onClick={() =>
+                                        handleToggleServiceStatus(svc)
+                                      }
+                                    >
+                                      {svc.status === "active" ? (
+                                        <>
+                                          <Archive
+                                            className="h-3.5 w-3.5"
+                                            aria-hidden="true"
+                                          />
+                                          Inativar
+                                        </>
+                                      ) : (
+                                        <>
+                                          <RotateCcw
+                                            className="h-3.5 w-3.5"
+                                            aria-hidden="true"
+                                          />
+                                          Reativar
+                                        </>
+                                      )}
+                                    </Button>
                                   </>
-                                )}
-                              </Button>
-                            </>
+                                ) : null}
+                              </div>
+                            </TableCell>
+                          </TableRow>
+
+                          {isExpanded ? (
+                            <TableRow className="bg-muted/30 hover:bg-muted/30">
+                              <TableCell colSpan={7} className="p-4">
+                                {renderServiceProfessionalsPanel(svc)}
+                              </TableCell>
+                            </TableRow>
                           ) : null}
-                        </div>
-                      </div>
+                        </Fragment>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
 
-                      {isExpanded ? (
-                        <div className="border-t border-border pt-3 space-y-2.5">
-                          <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                            Profissionais habilitados em {locationName}
-                          </p>
-                          {professionals.length === 0 ? (
-                            <p className="text-xs text-muted-foreground">
-                              Nenhum profissional ativo vinculado a esta
-                              unidade. Cadastre em Equipe primeiro.
-                            </p>
-                          ) : (
-                            <div className="space-y-2">
-                              {professionals.map((prof) => {
-                                const link = catalog.professionalLinks.find(
-                                  (l) =>
-                                    l.serviceId === svc.id &&
-                                    l.professionalProfileId ===
-                                      prof.professionalProfileId,
-                                );
-                                const enabled = Boolean(link);
-                                const key = `${prof.professionalProfileId}:${svc.id}`;
-                                const durVal =
-                                  customDurDraft[key] ??
-                                  (link?.customDurationMinutes
-                                    ? String(link.customDurationMinutes)
-                                    : "");
-                                const priceVal =
-                                  customPriceDraft[key] ??
-                                  (link?.customPriceCents !== null &&
-                                  link?.customPriceCents !== undefined
-                                    ? (link.customPriceCents / 100)
-                                        .toFixed(2)
-                                        .replace(".", ",")
-                                    : "");
+                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-muted/30 px-4 py-2.5 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    Mostrando{" "}
+                    <strong className="font-medium text-foreground">
+                      {filteredServices.length.toLocaleString("pt-BR")}
+                    </strong>{" "}
+                    de{" "}
+                    <strong className="font-medium text-foreground">
+                      {catalog.services.length.toLocaleString("pt-BR")}
+                    </strong>{" "}
+                    serviços cadastrados
+                  </span>
+                  <span>Unidade: {locationName}</span>
+                </div>
+              </Card>
 
-                                return (
-                                  <div
-                                    key={prof.professionalProfileId}
-                                    className="flex flex-col gap-2 rounded-[10px] border border-border bg-muted/35 p-3 sm:flex-row sm:items-center sm:justify-between"
-                                  >
-                                    <div className="min-w-0">
-                                      <p className="text-sm font-medium text-foreground">
-                                        {prof.displayName}
-                                      </p>
-                                      <p className="text-xs text-muted-foreground">
-                                        {enabled
-                                          ? `Habilitado · ${link!.effectiveDurationMinutes} min · ${formatPriceCentsPtBr(link!.effectivePriceCents)}`
-                                          : "Não habilitado para este serviço"}
-                                      </p>
-                                    </div>
-
-                                    {canManage ? (
-                                      <div className="flex flex-wrap items-center gap-2">
-                                        <Input
-                                          type="number"
-                                          min={5}
-                                          max={600}
-                                          autoComplete="off"
-                                          placeholder={`${svc.durationMinutes} min`}
-                                          aria-label={`Duração personalizada para ${prof.displayName}`}
-                                          value={durVal}
-                                          onChange={(e) =>
-                                            setCustomDurDraft((prev) => ({
-                                              ...prev,
-                                              [key]: e.target.value,
-                                            }))
-                                          }
-                                          className="w-24 min-h-9 text-xs"
-                                        />
-                                        <Input
-                                          type="text"
-                                          autoComplete="off"
-                                          placeholder="R$ padrão"
-                                          aria-label={`Preço personalizado para ${prof.displayName}`}
-                                          value={priceVal}
-                                          onChange={(e) =>
-                                            setCustomPriceDraft((prev) => ({
-                                              ...prev,
-                                              [key]: e.target.value,
-                                            }))
-                                          }
-                                          className="w-28 min-h-9 text-xs"
-                                        />
-                                        <Button
-                                          variant={
-                                            enabled ? "primary" : "outline"
-                                          }
-                                          size="sm"
-                                          disabled={pending}
-                                          onClick={() =>
-                                            handleToggleProfService(
-                                              svc.id,
-                                              prof.professionalProfileId,
-                                              true,
-                                            )
-                                          }
-                                        >
-                                          {enabled ? "Salvar" : "Habilitar"}
-                                        </Button>
-                                        {enabled ? (
-                                          <Button
-                                            variant="ghost"
-                                            size="sm"
-                                            disabled={pending}
-                                            onClick={() =>
-                                              handleToggleProfService(
-                                                svc.id,
-                                                prof.professionalProfileId,
-                                                false,
-                                              )
-                                            }
-                                          >
-                                            Remover
-                                          </Button>
-                                        ) : null}
-                                      </div>
-                                    ) : null}
-                                  </div>
-                                );
-                              })}
+              {/* Cards empilhados no mobile (< md) */}
+              <div className="space-y-2.5 md:hidden">
+                {filteredServices.map((svc) => {
+                  const isExpanded = expandedServiceId === svc.id;
+                  return (
+                    <Card key={svc.id}>
+                      <CardContent className="p-3.5 space-y-3">
+                        <div className="flex flex-col gap-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-base font-semibold text-foreground">
+                                {svc.name}
+                              </span>
+                              {svc.status === "active" ? (
+                                <Badge variant="success">
+                                  <CheckCircle2
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  Ativo
+                                </Badge>
+                              ) : (
+                                <Badge variant="outline">
+                                  <Archive
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                  Inativo
+                                </Badge>
+                              )}
+                              {svc.categoryName ? (
+                                <Badge variant="secondary">
+                                  {svc.categoryName}
+                                </Badge>
+                              ) : null}
+                              {svc.suggestedReturnDays !== null ? (
+                                <Badge variant="info">
+                                  Retorno: {svc.suggestedReturnDays}d
+                                </Badge>
+                              ) : null}
+                              {!svc.bookable ? (
+                                <Badge variant="warning">Não agendável</Badge>
+                              ) : null}
                             </div>
-                          )}
+
+                            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
+                              <span className="inline-flex items-center gap-1 font-medium text-foreground tabular-nums">
+                                <Clock
+                                  className="h-3.5 w-3.5 text-primary"
+                                  aria-hidden="true"
+                                />
+                                {svc.durationMinutes} min
+                              </span>
+                              <span className="font-medium text-foreground tabular-nums">
+                                {formatPriceCentsPtBr(svc.priceCents)}
+                              </span>
+                              <span>
+                                {svc.enabledProfessionalsCount} profissional(is)
+                                habilitado(s) em {locationName}
+                              </span>
+                            </div>
+                            {svc.description ? (
+                              <p className="text-xs text-muted-foreground">
+                                {svc.description}
+                              </p>
+                            ) : null}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2 shrink-0">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              aria-expanded={isExpanded}
+                              onClick={() =>
+                                setExpandedServiceId(isExpanded ? null : svc.id)
+                              }
+                            >
+                              {isExpanded
+                                ? "Ocultar profissionais"
+                                : "Profissionais"}
+                            </Button>
+                            {canManage ? (
+                              <>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  onClick={() => openEditService(svc)}
+                                >
+                                  <Pencil
+                                    className="h-3.5 w-3.5"
+                                    aria-hidden="true"
+                                  />
+                                  Editar
+                                </Button>
+                                <Button
+                                  variant="ghost"
+                                  size="sm"
+                                  disabled={pending}
+                                  onClick={() => handleToggleServiceStatus(svc)}
+                                >
+                                  {svc.status === "active" ? (
+                                    <>
+                                      <Archive
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Inativar
+                                    </>
+                                  ) : (
+                                    <>
+                                      <RotateCcw
+                                        className="h-3.5 w-3.5"
+                                        aria-hidden="true"
+                                      />
+                                      Reativar
+                                    </>
+                                  )}
+                                </Button>
+                              </>
+                            ) : null}
+                          </div>
                         </div>
-                      ) : null}
-                    </CardContent>
-                  </Card>
-                );
-              })}
-            </div>
+
+                        {isExpanded ? (
+                          <div className="border-t border-border pt-3">
+                            {renderServiceProfessionalsPanel(svc)}
+                          </div>
+                        ) : null}
+                      </CardContent>
+                    </Card>
+                  );
+                })}
+              </div>
+            </>
           )}
         </div>
       ) : null}

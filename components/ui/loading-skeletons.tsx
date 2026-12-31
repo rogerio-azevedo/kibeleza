@@ -33,7 +33,7 @@ export function AppShellSkeleton() {
           <Skeleton className="h-7 w-48" />
           <Skeleton className="h-9 w-28" />
         </div>
-        <div className="p-4 sm:p-6 lg:p-8 space-y-6 max-w-5xl w-full">
+        <div className="mx-auto p-4 sm:p-6 lg:p-8 space-y-6 max-w-7xl w-full">
           <Skeleton className="h-8 w-64" />
           <div className="grid gap-4 sm:grid-cols-2">
             <Skeleton className="h-36 w-full" />

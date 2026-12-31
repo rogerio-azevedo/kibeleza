@@ -1,8 +1,8 @@
 "use client";
 
-import { ArrowRight, Lock } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Lock } from "lucide-react";
 import Link from "next/link";
-import { useActionState, useEffect, useId } from "react";
+import { useActionState, useEffect, useId, useState } from "react";
 import { loginAction, type LoginActionState } from "@/app/actions/auth";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -22,6 +22,10 @@ const initialState: LoginActionState = { ok: false };
 export function LoginForm({ returnPath }: { returnPath?: string }) {
   const emailId = useId();
   const passwordId = useId();
+  // React resets uncontrolled fields after a form action, including failed logins.
+  // Keep only the email in component state; the password remains uncontrolled.
+  const [email, setEmail] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [state, formAction, pending] = useActionState(
     loginAction,
     initialState,
@@ -48,7 +52,19 @@ export function LoginForm({ returnPath }: { returnPath?: string }) {
           </Alert>
         ) : null}
 
-        <form action={formAction} className="space-y-4" noValidate>
+        <form
+          action={formAction}
+          onSubmit={(event) => {
+            // Password managers can autofill without firing onChange.
+            const emailInput = event.currentTarget.elements.namedItem("email");
+            if (emailInput instanceof HTMLInputElement) {
+              setEmail(emailInput.value);
+            }
+            setShowPassword(false);
+          }}
+          className="space-y-4"
+          noValidate
+        >
           {returnPath ? (
             <input type="hidden" name="retorno" value={returnPath} />
           ) : null}
@@ -60,6 +76,10 @@ export function LoginForm({ returnPath }: { returnPath?: string }) {
               type="email"
               autoComplete="email"
               inputMode="email"
+              autoCapitalize="none"
+              spellCheck={false}
+              value={email}
+              onChange={(event) => setEmail(event.target.value)}
               placeholder="nome@salao.com.br"
               required
               disabled={pending}
@@ -85,16 +105,37 @@ export function LoginForm({ returnPath }: { returnPath?: string }) {
                 Esqueci minha senha
               </Link>
             </div>
-            <Input
-              id={passwordId}
-              name="password"
-              type="password"
-              autoComplete="current-password"
-              placeholder="Digite sua senha"
-              required
-              disabled={pending}
-              aria-invalid={Boolean(state.error)}
-            />
+            <div className="relative">
+              <Input
+                id={passwordId}
+                name="password"
+                type={showPassword ? "text" : "password"}
+                autoComplete="current-password"
+                autoCapitalize="none"
+                spellCheck={false}
+                placeholder="Digite sua senha"
+                className="pr-12"
+                required
+                disabled={pending}
+                aria-invalid={Boolean(state.error)}
+              />
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                className="absolute inset-y-0 right-0 h-full w-11 text-muted-foreground hover:text-foreground"
+                aria-label={showPassword ? "Ocultar senha" : "Mostrar senha"}
+                aria-controls={passwordId}
+                disabled={pending}
+                onClick={() => setShowPassword((visible) => !visible)}
+              >
+                {showPassword ? (
+                  <EyeOff className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Eye className="h-4 w-4" aria-hidden="true" />
+                )}
+              </Button>
+            </div>
           </div>
 
           <Button
