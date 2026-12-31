@@ -1,4 +1,6 @@
 import "server-only";
+import type { PaymentMethodType } from "@/db/schema/payments";
+import { isCompatiblePaymentDestination } from "@/modules/payments/destination-accounts";
 import crypto from "node:crypto";
 import { and, asc, desc, eq, gte, inArray, lte, ne, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
@@ -21,7 +23,6 @@ import {
   user,
 } from "@/db/schema";
 import type {
-  FinancialAccountType,
   PayableStatus,
   ReceivableStatus,
 } from "@/db/schema/finance";
@@ -201,59 +202,57 @@ async function resolveDestinationAccountForPaymentTx(params: {
   tx: DbOrTx;
   organizationId: string;
   locationId: string;
-  methodType: string;
+  methodType: PaymentMethodType;
   configuredAccountId: string | null;
   openCashAccountId: string | null;
 }): Promise<string> {
-  if (params.configuredAccountId) {
-    const [acc] = await params.tx
-      .select({ id: financialAccounts.id, status: financialAccounts.status })
-      .from(financialAccounts)
-      .where(
-        and(
-          eq(financialAccounts.organizationId, params.organizationId),
-          eq(financialAccounts.locationId, params.locationId),
-          eq(financialAccounts.id, params.configuredAccountId),
-        ),
-      )
-      .limit(1);
-    if (acc && acc.status === "active") return acc.id;
-  }
-
-  if (params.methodType === "cash" && params.openCashAccountId) {
-    return params.openCashAccountId;
-  }
-
-  const preferredTypes: FinancialAccountType[] =
-    params.methodType === "cash"
-      ? ["cash_register"]
-      : params.methodType === "debit_card" || params.methodType === "credit_card"
-        ? ["acquirer_wallet", "bank_account"]
-        : ["bank_account", "other", "acquirer_wallet"];
-
-  const activeAccounts = await params.tx
+  const scopedAccounts = await params.tx
     .select({
       id: financialAccounts.id,
       accountType: financialAccounts.accountType,
-      isDefaultCash: financialAccounts.isDefaultCash,
     })
     .from(financialAccounts)
-    .where(
-      and(
-        eq(financialAccounts.organizationId, params.organizationId),
-        eq(financialAccounts.locationId, params.locationId),
-        eq(financialAccounts.status, "active"),
-      ),
-    );
+    .where(and(
+      eq(financialAccounts.organizationId, params.organizationId),
+      eq(financialAccounts.locationId, params.locationId),
+      eq(financialAccounts.status, "active"),
+    ));
+  const compatible = scopedAccounts.filter((account) =>
+    isCompatiblePaymentDestination(params.methodType, account.accountType),
+  );
 
-  for (const preferred of preferredTypes) {
-    const match = activeAccounts.find((a) => a.accountType === preferred);
-    if (match) return match.id;
+  if (params.configuredAccountId &&
+    !compatible.some((account) => account.id === params.configuredAccountId)) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "A conta de destino configurada para este meio está indisponível ou incompatível. Revise Meios de pagamento.",
+    );
   }
 
+  if (params.methodType === "cash") {
+    if (!params.openCashAccountId ||
+      !compatible.some((account) => account.id === params.openCashAccountId)) {
+      throw new DomainError("CONFLICT", "Abra um turno em uma conta de caixa ativa desta unidade.");
+    }
+    if (params.configuredAccountId && params.configuredAccountId !== params.openCashAccountId) {
+      throw new DomainError("CONFLICT", "A conta de caixa deste meio não corresponde à sessão aberta. Revise a sessão ou o meio de pagamento.");
+    }
+    return params.openCashAccountId;
+  }
+
+  if (params.configuredAccountId) return params.configuredAccountId;
+
+  // Compatibilidade com meios antigos sem vínculo: nunca escolher arbitrariamente.
+  if (compatible.length === 1) return compatible[0]!.id;
+  if (compatible.length > 1) {
+    throw new DomainError(
+      "VALIDATION_ERROR",
+      "Há mais de uma conta financeira compatível. Selecione a conta de destino do meio em Meios de pagamento antes de fechar a comanda.",
+    );
+  }
   throw new DomainError(
     "VALIDATION_ERROR",
-    "Configure uma conta financeira ativa (caixa/banco/adquirente) nesta unidade antes de finalizar o fechamento.",
+    "Configure uma conta financeira ativa e compatível nesta unidade antes de finalizar o fechamento.",
   );
 }
 

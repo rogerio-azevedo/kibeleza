@@ -41,9 +41,12 @@ import { formatBpsPercentPtBr } from "@/lib/money";
 import {
   DEFAULT_CARD_BRANDS,
   PAYMENT_METHOD_TYPE_LABELS,
+  type PaymentDestinationAccountDTO,
   type PaymentMethodDTO,
   type PaymentMethodRuleDTO,
 } from "@/modules/payments/schemas";
+
+import { isCompatiblePaymentDestination } from "@/modules/payments/destination-accounts";
 
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -58,12 +61,14 @@ export function PaymentMethodsManager({
   todayIso,
   canManage,
   methods,
+  destinationAccounts,
 }: {
   organizationSlug: string;
   locationSlug: string;
   todayIso: string;
   canManage: boolean;
   methods: PaymentMethodDTO[];
+  destinationAccounts: PaymentDestinationAccountDTO[];
 }) {
   const router = useRouter();
   const [feedback, setFeedback] = useState<{
@@ -132,7 +137,7 @@ export function PaymentMethodsManager({
     setMethodError(null);
     setMName("");
     setMType("pix");
-    setMDest("Conta bancária da unidade");
+    setMDest("");
     setMBrands(["Visa", "Mastercard", "Elo"]);
     setMMaxInst("1");
     setMSettleDays("0");
@@ -147,7 +152,7 @@ export function PaymentMethodsManager({
     setMethodError(null);
     setMName(m.name);
     setMType(m.methodType);
-    setMDest(m.destinationLabel);
+    setMDest(m.destinationAccountId ?? "");
     setMBrands(m.allowedBrands);
     setMMaxInst(String(m.maxInstallments));
     setMSettleDays(String(m.defaultSettlementDays));
@@ -157,13 +162,22 @@ export function PaymentMethodsManager({
     setMethodSheetOpen(true);
   }
 
+  const compatibleAccounts = destinationAccounts.filter((account) =>
+    isCompatiblePaymentDestination(mType, account.accountType));
+  const selectedAccount = compatibleAccounts.find((account) => account.id === mDest);
+
   function handleSaveMethod() {
     setMethodError(null);
+    if (!selectedAccount && (mType !== "cash" || mDest)) {
+      setMethodError("Selecione uma conta financeira compatível e ativa.");
+      return;
+    }
     const payload = {
       ...(editingMethod ? { expectedVersion: editingMethod.version } : {}),
       name: mName.trim(),
       methodType: mType,
-      destinationLabel: mDest.trim(),
+      destinationAccountId: selectedAccount?.id ?? null,
+      destinationLabel: selectedAccount?.name ?? "Caixa da sessão aberta",
       requiresOpenCashSession: mType === "cash",
       allowedBrands: isCardType ? mBrands : [],
       maxInstallments: allowsInstallments ? Number(mMaxInst) || 1 : 1,
@@ -378,6 +392,17 @@ export function PaymentMethodsManager({
     );
   }
 
+  function renderDestination(method: PaymentMethodDTO) {
+    return (
+      <>
+        {method.destinationLabel}
+        {!method.destinationAccountId && method.methodType !== "cash" ? (
+          <span className="block text-xs text-amber-600 dark:text-amber-400">Conta não vinculada</span>
+        ) : null}
+      </>
+    );
+  }
+
   function renderBrands(method: PaymentMethodDTO) {
     return method.acceptsCardBrand && method.allowedBrands.length > 0 ? (
       <p className="text-xs text-muted-foreground wrap-break-word">
@@ -443,7 +468,7 @@ export function PaymentMethodsManager({
                     <TableCell className="px-3 py-1.5 max-w-[240px]">
                       <p className="font-medium text-foreground wrap-break-word">{method.name}</p>
                       {renderBrands(method)}
-                      <p className="xl:hidden text-xs text-muted-foreground wrap-break-word">{method.destinationLabel} · D+{method.defaultSettlementDays} · {method.maxInstallments}x</p>
+                      <p className="xl:hidden text-xs text-muted-foreground wrap-break-word">{renderDestination(method)} · D+{method.defaultSettlementDays} · {method.maxInstallments}x</p>
                     </TableCell>
                     <TableCell className="px-3 py-1.5">
                       <span className="text-sm">{PAYMENT_METHOD_TYPE_LABELS[method.methodType]}</span>
@@ -452,7 +477,7 @@ export function PaymentMethodsManager({
                       ) : null}
                     </TableCell>
                     <TableCell className="hidden xl:table-cell px-3 py-1.5 max-w-[180px] wrap-break-word">
-                      {method.destinationLabel}
+                      {renderDestination(method)}
                     </TableCell>
                     <TableCell className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">
                       {formatBpsPercentPtBr(method.defaultFeeBps)}
@@ -481,7 +506,7 @@ export function PaymentMethodsManager({
                     {renderStatus(method)}
                   </div>
                   <p className="text-xs text-muted-foreground wrap-break-word">
-                    Destino: <span className="font-medium text-foreground">{method.destinationLabel}</span>
+                    Destino: <span className="font-medium text-foreground">{renderDestination(method)}</span>
                     {method.requiresOpenCashSession ? " · Exige caixa aberto" : null}
                   </p>
                   <div className="grid grid-cols-3 gap-2 text-xs">
@@ -573,6 +598,7 @@ export function PaymentMethodsManager({
               onChange={(e) => {
                 const next = e.target.value as PaymentMethodType;
                 setMType(next);
+                if (!destinationAccounts.some((a) => a.id === mDest && isCompatiblePaymentDestination(next, a.accountType))) setMDest("");
                 if (next !== "credit_card" && next !== "credit_receivable") {
                   setMMaxInst("1");
                 }
@@ -587,15 +613,29 @@ export function PaymentMethodsManager({
             </select>
           </Field>
 
-          <Field label="Conta de destino / caixa" htmlFor={mDestId} required>
-            <Input
+          <Field label="Conta de destino / caixa" htmlFor={mDestId} required={mType !== "cash"}>
+            <select
               id={mDestId}
-              type="text"
-              autoComplete="off"
-              placeholder="Ex.: Caixa físico, Conta PIX, Carteira adquirente"
-              value={mDest}
+              value={selectedAccount?.id ?? ""}
               onChange={(e) => setMDest(e.target.value)}
-            />
+              className={selectClassName}
+            >
+              <option value="">{mType === "cash" ? "Caixa da sessão aberta" : "Selecione a conta de destino"}</option>
+              {compatibleAccounts.map((account) => (
+                <option key={account.id} value={account.id}>{account.name}</option>
+              ))}
+            </select>
+            <p className="text-xs text-muted-foreground">
+              {mType === "cash"
+                ? "O dinheiro entra na conta do turno de caixa aberto. Para fixar uma conta, a sessão precisa usar a mesma conta."
+                : "Os novos recebimentos serão destinados à conta selecionada. Cadastre contas no menu Caixa / Contas."}
+            </p>
+            {mType !== "cash" && compatibleAccounts.length === 0 ? (
+              <p className="text-xs text-destructive">Não há contas ativas compatíveis nesta unidade.</p>
+            ) : null}
+            {mDest && !selectedAccount ? (
+              <p className="text-xs text-destructive">A conta anteriormente vinculada não está mais disponível. Selecione outra.</p>
+            ) : null}
           </Field>
 
           {isCardType ? (

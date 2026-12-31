@@ -5,6 +5,7 @@ import {
   type PaymentInstallmentStatus,
   type PaymentMethodType,
 } from "@/db/schema/payments";
+import type { FinancialAccountType } from "@/db/schema/finance";
 import type { PersonStatus } from "@/db/schema/people";
 import { parseMoneyReaisToCents, parsePercentToBps } from "@/lib/money";
 import { isValidIsoDateString } from "@/lib/time-slots";
@@ -167,7 +168,9 @@ export const createPaymentMethodSchema = z
       .string()
       .trim()
       .min(2, "Informe o destino/conta do recebimento.")
-      .max(100, "Informe no máximo 100 caracteres."),
+      .max(100, "Informe no máximo 100 caracteres.")
+      .optional(),
+    destinationAccountId: z.string().uuid("Conta de destino inválida.").nullable().optional(),
     requiresOpenCashSession: z.boolean().optional(),
     allowedBrands: z
       .array(z.string().trim().min(1).max(40))
@@ -336,11 +339,18 @@ export type PaymentMethodRuleDTO = {
   version: number;
 };
 
+export type PaymentDestinationAccountDTO = {
+  id: string;
+  name: string;
+  accountType: FinancialAccountType;
+};
+
 export type PaymentMethodDTO = {
   id: string;
   name: string;
   methodType: PaymentMethodType;
   destinationLabel: string;
+  destinationAccountId: string | null;
   requiresOpenCashSession: boolean;
   acceptsCardBrand: boolean;
   allowedBrands: string[];

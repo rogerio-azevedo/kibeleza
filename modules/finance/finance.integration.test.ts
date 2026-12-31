@@ -18,11 +18,14 @@ import { POST as createPayableRoute } from "@/app/api/organizations/[organizatio
 import { POST as settleReceivableRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/receivables/[receivableId]/settle/route";
 import { POST as transferRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/finance/transfers/route";
 import { POST as createRuleRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/payment-methods/[methodId]/rules/route";
+import { PATCH as updateMethodRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/payment-methods/[methodId]/route";
 import { POST as createMethodRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/payment-methods/route";
 import { POST as createProductRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/products/route";
 import { closeDb, getDb } from "@/db";
 import {
   account as accountTable,
+  commandPayments,
+  financialAccounts,
   ledgerEntries,
   locations,
   memberships,
@@ -31,6 +34,8 @@ import {
   roleAssignments,
   user as userTable,
 } from "@/db/schema";
+import { listPaymentDestinationAccounts } from "@/modules/payments/service";
+import { getServerSession } from "@/modules/auth/session";
 import { signInWithEmailPassword } from "@/modules/auth/service";
 import {
   extractCookieHeaderFromSetCookie,
@@ -362,6 +367,122 @@ describe("Plano 04C — Caixa, Contas, Fechamento Atômico, Concorrência, Estor
 
   afterAll(async () => {
     await closeDb();
+  });
+
+  it("destino explícito por PIX com duas contas, bloqueio da ambiguidade e histórico imutável", async () => {
+    const db = getDb();
+    const locParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug }) };
+    const second = await createAccountRoute(jsonReq("http://localhost/api/acc", "POST", ownerCookie, {
+      name: "Banco Inter Fixture", accountType: "bank_account", openingBalanceCents: 0,
+    }), locParams);
+    expect(second.status).toBe(201);
+    const secondId = (await second.json()).account.id as string;
+    const created = await createMethodRoute(jsonReq("http://localhost/api/pm", "POST", ownerCookie, {
+      name: "PIX INTER", methodType: "pix", destinationAccountId: secondId, destinationLabel: "rótulo ignorado",
+    }), locParams);
+    expect(created.status).toBe(201);
+    const method = (await created.json()).method;
+    expect(method).toMatchObject({ destinationAccountId: secondId, destinationLabel: "Banco Inter Fixture" });
+
+    const stage = async (paymentMethodId: string) => {
+      const open = await openCommandRoute(jsonReq("http://localhost/api/cmd", "POST", recepCookie, {
+        customerProfileId: customerId,
+      }), locParams);
+      expect(open.status).toBe(201);
+      let cmd = (await open.json()).command;
+      const cmdParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug, commandId: cmd.id }) };
+      const item = await addItemRoute(jsonReq("http://localhost/api/items", "POST", recepCookie, {
+        expectedVersion: cmd.version, itemType: "product", productId: prod30Id,
+      }), cmdParams);
+      expect(item.status).toBe(201);
+      cmd = (await item.json()).command;
+      const pay = await recordPaymentRoute(jsonReq("http://localhost/api/pay", "POST", recepCookie, {
+        expectedCommandVersion: cmd.version, paymentMethodId, appliedAmountCents: 3000,
+      }), cmdParams);
+      expect(pay.status).toBe(201);
+      const version = (await pay.json()).commandVersion;
+      return { cmd, cmdParams, version };
+    };
+    const explicit = await stage(method.id);
+    const checked = await checkoutCommandRoute(jsonReq("http://localhost/api/chk", "POST", recepCookie, {
+      expectedCommandVersion: explicit.version,
+    }), explicit.cmdParams);
+    expect(checked.status).toBe(200);
+    const receipt = await db.select().from(ledgerEntries).where(eq(ledgerEntries.commandId, explicit.cmd.id));
+    expect(receipt).toHaveLength(1);
+    expect(receipt[0]!.financialAccountId).toBe(secondId);
+    const [payment] = await db.select().from(commandPayments).where(eq(commandPayments.commandId, explicit.cmd.id));
+    expect(payment!.destinationLabelSnapshot).toBe("Banco Inter Fixture");
+
+    const methodParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug, methodId: method.id }) };
+    const edit = await updateMethodRoute(jsonReq("http://localhost/api/pm", "PATCH", ownerCookie, {
+      expectedVersion: method.version, name: "PIX INTER atualizado", methodType: "pix", destinationAccountId: bankAccId,
+    }), methodParams);
+    expect(edit.status).toBe(200);
+    const afterEdit = (await edit.json()).method;
+    expect(afterEdit.destinationAccountId).toBe(bankAccId);
+    const legacyEdit = await updateMethodRoute(jsonReq("http://localhost/api/pm", "PATCH", ownerCookie, {
+      expectedVersion: afterEdit.version, name: "PIX alterado sem enviar id", methodType: "pix", destinationLabel: "rótulo antigo",
+    }), methodParams);
+    expect(legacyEdit.status).toBe(200);
+    expect((await legacyEdit.json()).method).toMatchObject({ destinationAccountId: bankAccId, destinationLabel: "Conta PIX Banco" });
+    expect((await db.select().from(ledgerEntries).where(eq(ledgerEntries.commandId, explicit.cmd.id)))[0]!.financialAccountId).toBe(secondId);
+    expect((await db.select().from(commandPayments).where(eq(commandPayments.commandId, explicit.cmd.id)))[0]!.destinationLabelSnapshot).toBe("Banco Inter Fixture");
+
+    // Meio legado sem vínculo: duas contas compatíveis => bloqueio sem movimento.
+    await db.update(paymentMethods).set({ destinationAccountId: null }).where(eq(paymentMethods.id, pixMethodId));
+    const ambiguous = await stage(pixMethodId);
+    const blocked = await checkoutCommandRoute(jsonReq("http://localhost/api/chk", "POST", recepCookie, {
+      expectedCommandVersion: ambiguous.version,
+    }), ambiguous.cmdParams);
+    expect(blocked.status).toBe(400);
+    expect(await db.select().from(ledgerEntries).where(eq(ledgerEntries.commandId, ambiguous.cmd.id))).toHaveLength(0);
+    expect((await db.select().from(commandPayments).where(eq(commandPayments.commandId, ambiguous.cmd.id)))[0]!.status).toBe("staged");
+
+    // Compatibilidade segura: fica somente um banco ativo.
+    await db.update(financialAccounts).set({ status: "inactive" }).where(eq(financialAccounts.id, secondId));
+    const sole = await checkoutCommandRoute(jsonReq("http://localhost/api/chk", "POST", recepCookie, {
+      expectedCommandVersion: ambiguous.version,
+    }), ambiguous.cmdParams);
+    expect(sole.status).toBe(200);
+    expect((await db.select().from(ledgerEntries).where(eq(ledgerEntries.commandId, ambiguous.cmd.id)))[0]!.financialAccountId).toBe(bankAccId);
+  });
+
+  it("valida conta fora da unidade, inativa ou incompatível e restringe catálogo de destinos", async () => {
+    const db = getDb();
+    const locParams = { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug }) };
+    const other = await createAccountRoute(jsonReq("http://localhost/api/acc", "POST", ownerBCookie, {
+      name: "Conta de outra empresa", accountType: "bank_account", openingBalanceCents: 0,
+    }), { params: Promise.resolve({ organizationSlug: orgB.slug, locationSlug: locB1.slug }) });
+    expect(other.status).toBe(201);
+    const otherId = (await other.json()).account.id;
+    const inactive = await createAccountRoute(jsonReq("http://localhost/api/acc", "POST", ownerCookie, {
+      name: "Banco inativo", accountType: "bank_account", openingBalanceCents: 0,
+    }), locParams);
+    const inactiveId = (await inactive.json()).account.id;
+    await db.update(financialAccounts).set({ status: "inactive" }).where(eq(financialAccounts.id, inactiveId));
+    for (const accountId of [otherId, inactiveId, cashAccId]) {
+      const rejected = await createMethodRoute(jsonReq("http://localhost/api/pm", "POST", ownerCookie, {
+        name: "PIX inválido", methodType: "pix", destinationAccountId: accountId,
+      }), locParams);
+      expect(rejected.status).toBe(400);
+    }
+    const owner = await getServerSession(new Headers({ cookie: ownerCookie }));
+    const recep = await getServerSession(new Headers({ cookie: recepCookie }));
+    const destinations = await listPaymentDestinationAccounts({
+      actor: owner!, organizationSlug: orgA.slug, locationSlug: locA1.slug,
+    });
+    expect(destinations.map((a) => a.id).sort()).toEqual([bankAccId, cashAccId, acqAccId].sort());
+    await expect(listPaymentDestinationAccounts({
+      actor: recep!, organizationSlug: orgA.slug, locationSlug: locA1.slug,
+    })).rejects.toMatchObject({ code: "FORBIDDEN" });
+
+    const [method] = await db.select().from(paymentMethods).where(eq(paymentMethods.id, pixMethodId));
+    const rejectedEdit = await updateMethodRoute(jsonReq("http://localhost/api/pm", "PATCH", ownerCookie, {
+      expectedVersion: method!.version, name: "PIX inválido", methodType: "pix", destinationAccountId: inactiveId,
+    }), { params: Promise.resolve({ organizationSlug: orgA.slug, locationSlug: locA1.slug, methodId: pixMethodId }) });
+    expect(rejectedEdit.status).toBe(400);
+    expect((await db.select().from(paymentMethods).where(eq(paymentMethods.id, pixMethodId)))[0]!.destinationAccountId).toBe(bankAccId);
   });
 
   it("gate 04C completo: turno -> checkout dividido (PIX + cartão 2x) -> liquidação sem duplicar receita -> transferência espelhada -> despesa -> fechamento com divergência justificada", async () => {

@@ -6,6 +6,7 @@ import {
   commandPaymentInstallments,
   commandPayments,
   commands,
+  financialAccounts,
   paymentMethodRules,
   paymentMethods,
   user,
@@ -24,6 +25,7 @@ import {
   checkLocationAccess,
   requireLocationAccess,
 } from "@/modules/authorization/service";
+import type { PaymentMethodType } from "@/db/schema/payments";
 import { uuidParamSchema } from "@/modules/commands/schemas";
 import {
   cancelOrReversePaymentSchema,
@@ -35,11 +37,68 @@ import {
   type CommandPaymentDTO,
   type CommandPaymentInstallmentDTO,
   type CommandPaymentsSummaryDTO,
+  type PaymentDestinationAccountDTO,
   type PaymentMethodDTO,
   type PaymentMethodRuleDTO,
 } from "./schemas";
 
+import { isCompatiblePaymentDestination } from "./destination-accounts";
+
 type DbOrTx = Pick<Database, "select" | "insert" | "update">;
+
+async function resolveConfiguredPaymentDestination(params: {
+  db: DbOrTx;
+  organizationId: string;
+  locationId: string;
+  methodType: PaymentMethodType;
+  accountId: string | null;
+  legacyLabel?: string;
+}): Promise<{ destinationAccountId: string | null; destinationLabel: string }> {
+  if (!params.accountId) {
+    const label = params.legacyLabel ?? (params.methodType === "cash" ? "Caixa da sessão aberta" : null);
+    if (!label) {
+      throw new DomainError("VALIDATION_ERROR", "Selecione uma conta de destino.");
+    }
+    return { destinationAccountId: null, destinationLabel: label };
+  }
+  const [account] = await params.db
+    .select({ id: financialAccounts.id, name: financialAccounts.name, accountType: financialAccounts.accountType })
+    .from(financialAccounts)
+    .where(and(
+      eq(financialAccounts.id, params.accountId),
+      eq(financialAccounts.organizationId, params.organizationId),
+      eq(financialAccounts.locationId, params.locationId),
+      eq(financialAccounts.status, "active"),
+    ))
+    .limit(1);
+  if (!account || !isCompatiblePaymentDestination(params.methodType, account.accountType)) {
+    throw new DomainError("VALIDATION_ERROR", "Selecione uma conta financeira ativa e compatível com o meio de pagamento desta unidade.");
+  }
+  return { destinationAccountId: account.id, destinationLabel: account.name };
+}
+
+/** Somente nomes, tipos e identificadores; não expõe saldos nem movimentos. */
+export async function listPaymentDestinationAccounts(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+}): Promise<PaymentDestinationAccountDTO[]> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "payments:config_manage",
+  });
+  return getDb().select({
+    id: financialAccounts.id,
+    name: financialAccounts.name,
+    accountType: financialAccounts.accountType,
+  }).from(financialAccounts).where(and(
+    eq(financialAccounts.organizationId, scope.organizationId),
+    eq(financialAccounts.locationId, scope.locationId),
+    eq(financialAccounts.status, "active"),
+  )).orderBy(asc(financialAccounts.name));
+}
 
 function getPgErrorCode(error: unknown): { code?: string; constraint?: string } {
   if (!error || typeof error !== "object") return {};
@@ -293,6 +352,7 @@ export async function listPaymentMethods(params: {
     name: m.name,
     methodType: m.methodType,
     destinationLabel: m.destinationLabel,
+    destinationAccountId: m.destinationAccountId,
     requiresOpenCashSession: m.requiresOpenCashSession,
     acceptsCardBrand: m.acceptsCardBrand,
     allowedBrands: m.allowedBrands,
@@ -337,6 +397,14 @@ export async function createPaymentMethod(params: {
   const todayIso = getTodayIsoInTimeZone(scope.locationTimezone);
 
   const db = getDb();
+  const destination = await resolveConfiguredPaymentDestination({
+    db,
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    methodType: data.methodType,
+    accountId: data.destinationAccountId ?? null,
+    legacyLabel: data.destinationLabel,
+  });
   const [inserted] = await db
     .insert(paymentMethods)
     .values({
@@ -344,7 +412,7 @@ export async function createPaymentMethod(params: {
       locationId: scope.locationId,
       name: data.name,
       methodType: data.methodType,
-      destinationLabel: data.destinationLabel,
+      ...destination,
       requiresOpenCashSession:
         data.requiresOpenCashSession ?? data.methodType === "cash",
       acceptsCardBrand: isCard,
@@ -384,6 +452,7 @@ export async function createPaymentMethod(params: {
     name: inserted!.name,
     methodType: inserted!.methodType,
     destinationLabel: inserted!.destinationLabel,
+    destinationAccountId: inserted!.destinationAccountId,
     requiresOpenCashSession: inserted!.requiresOpenCashSession,
     acceptsCardBrand: inserted!.acceptsCardBrand,
     allowedBrands: inserted!.allowedBrands,
@@ -458,13 +527,42 @@ export async function updatePaymentMethod(params: {
   const isCard =
     data.methodType === "debit_card" || data.methodType === "credit_card";
   const nextStatus = data.status ?? existing.status;
+  const accountId =
+    data.destinationAccountId === undefined ? existing.destinationAccountId : data.destinationAccountId;
+  // Inativar um meio é sempre possível, inclusive se a conta vinculada já foi inativada.
+  const statusOnlyInactivation =
+    nextStatus === "inactive" && data.destinationAccountId === undefined &&
+    data.methodType === existing.methodType;
+  const destination = statusOnlyInactivation
+    ? { destinationAccountId: existing.destinationAccountId, destinationLabel: existing.destinationLabel }
+    : await resolveConfiguredPaymentDestination({
+      db,
+      organizationId: scope.organizationId,
+      locationId: scope.locationId,
+      methodType: data.methodType,
+      accountId,
+      legacyLabel: data.destinationLabel ?? existing.destinationLabel,
+    });
+
+  // Não redirecionar silenciosamente pagamentos já lançados com um destino explícito.
+  if (existing.destinationAccountId && existing.destinationAccountId !== destination.destinationAccountId) {
+    const [staged] = await db.select({ id: commandPayments.id }).from(commandPayments).where(and(
+      eq(commandPayments.organizationId, scope.organizationId),
+      eq(commandPayments.locationId, scope.locationId),
+      eq(commandPayments.paymentMethodId, existing.id),
+      eq(commandPayments.status, "staged"),
+    )).limit(1);
+    if (staged) {
+      throw new DomainError("CONFLICT", "Há pagamentos ainda não fechados neste meio. Finalize ou remova os lançamentos antes de trocar a conta de destino.");
+    }
+  }
 
   const [updated] = await db
     .update(paymentMethods)
     .set({
       name: data.name,
       methodType: data.methodType,
-      destinationLabel: data.destinationLabel,
+      ...destination,
       requiresOpenCashSession:
         data.requiresOpenCashSession ?? existing.requiresOpenCashSession,
       acceptsCardBrand: isCard,

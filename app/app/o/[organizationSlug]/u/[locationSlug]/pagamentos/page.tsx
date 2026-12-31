@@ -7,7 +7,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
-import { listPaymentMethods } from "@/modules/payments/service";
+import { listPaymentDestinationAccounts, listPaymentMethods } from "@/modules/payments/service";
 
 export const instant = false;
 
@@ -46,20 +46,20 @@ async function PaymentConfigContent({
     );
   }
 
-  const methods = await listPaymentMethods({
-    actor,
-    organizationSlug,
-    locationSlug,
-    includeInactive: true,
-  });
+  const canManage = scope.permissions.includes("payments:config_manage");
+  const [methods, destinationAccounts] = await Promise.all([
+    listPaymentMethods({ actor, organizationSlug, locationSlug, includeInactive: true }),
+    canManage ? listPaymentDestinationAccounts({ actor, organizationSlug, locationSlug }) : Promise.resolve([]),
+  ]);
 
   return (
     <PaymentMethodsManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
-      canManage={scope.permissions.includes("payments:config_manage")}
+      canManage={canManage}
       methods={methods}
+      destinationAccounts={destinationAccounts}
     />
   );
 }
