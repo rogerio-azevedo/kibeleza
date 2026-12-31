@@ -67,6 +67,12 @@ export async function evaluateProfessionalDayAvailability(params: {
   explicitDurationMinutes?: number;
   busyIntervalsLocal?: MinuteInterval[];
   stepMinutes?: number;
+  /**
+   * Somente para exibição read-only no quadro diário (ex.: homologação 05C):
+   * calcula `workingIntervals` e `blockedIntervals` de profissional ativo com
+   * `acceptsBookings = false`, mantendo sempre `available = false` e `freeIntervals = []`.
+   */
+  includeScheduleDisplayWhenNonBookable?: boolean;
 }): Promise<DayAvailabilityResultDTO> {
   const db = params.db ?? getDb();
   const weekday = getWeekdayForIsoDate(params.dateIso);
@@ -129,11 +135,19 @@ export async function evaluateProfessionalDayAvailability(params: {
     )
     .limit(1);
 
+  const isNonBookableDisplayOnly = Boolean(
+    params.includeScheduleDisplayWhenNonBookable &&
+      profRow &&
+      profRow.status === "active" &&
+      profRow.staffStatus === "active" &&
+      !profRow.acceptsBookings,
+  );
+
   if (
     !profRow ||
     profRow.status !== "active" ||
     profRow.staffStatus !== "active" ||
-    !profRow.acceptsBookings
+    (!profRow.acceptsBookings && !isNonBookableDisplayOnly)
   ) {
     return emptyResult(
       "Profissional inativo, indisponível para agendamentos ou não vinculado a esta unidade.",
@@ -310,17 +324,42 @@ export async function evaluateProfessionalDayAvailability(params: {
   const workingIntervals = unionIntervals([...scheduledInUnit, ...extensions]);
 
   if (workingIntervals.length === 0) {
-    const reason =
-      unitIntervals.length === 0
+    const reason = isNonBookableDisplayOnly
+      ? "Profissional com agenda ainda inativa (somente visualização)."
+      : unitIntervals.length === 0
         ? "A unidade não possui expediente configurado neste dia da semana."
         : "O profissional não possui expediente configurado nesta unidade para este dia.";
-    return emptyResult(
-      reason,
+    return {
+      ...emptyResult(
+        reason,
+        effectiveDurationMinutes,
+        effectivePriceCents,
+        serviceName,
+        unitIntervals,
+      ),
+      blockedIntervals: blocks,
+    };
+  }
+
+  if (isNonBookableDisplayOnly) {
+    return {
+      dateIso: params.dateIso,
+      weekday,
+      timeZone: params.timeZone,
+      professionalProfileId: params.professionalProfileId,
+      serviceId: params.serviceId ?? null,
+      serviceName,
       effectiveDurationMinutes,
       effectivePriceCents,
-      serviceName,
-      unitIntervals,
-    );
+      available: false,
+      unavailableReason:
+        "Profissional com agenda ainda inativa (somente visualização).",
+      locationHours: unitIntervals,
+      workingIntervals,
+      blockedIntervals: blocks,
+      freeIntervals: [],
+      availableStartMinutes: [],
+    };
   }
 
   const allExclusions: MinuteInterval[] = [

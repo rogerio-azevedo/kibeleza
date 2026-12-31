@@ -70,6 +70,7 @@ import {
   ALLOWED_STATUS_TRANSITIONS,
   APPOINTMENT_STATUS_LABELS,
   BOOKING_SOURCE_LABELS,
+  LEGACY_EXCEPTION_FLAG_LABELS,
   type AgendaProfessionalColumnDTO,
   type AppointmentDTO,
   type DayAgendaBoardDTO,
@@ -1217,7 +1218,11 @@ export function AgendaBoard({
           other.dateIso === appt.dateIso &&
           other.status !== "cancelled" &&
           other.status !== "no_show" &&
-          !other.linkedCommand,
+          !other.linkedCommand &&
+          !(
+            other.isLegacyImport &&
+            (other.legacyCommandCode || other.legacyPackageRef)
+          ),
       )
       .map((other) => other.id);
     setGroupCommandApptIds(
@@ -1802,13 +1807,22 @@ export function AgendaBoard({
                           {col.displayName}
                         </span>
                       </div>
-                      <Badge variant="outline">{activeCount}</Badge>
+                      <Badge variant="outline" className="shrink-0">
+                        {activeCount}
+                      </Badge>
                     </div>
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {col.dayOffReason
-                        ? col.dayOffReason
-                        : col.specialty ?? "Profissional"}
-                    </p>
+                    <div className="mt-0.5 flex items-center gap-1.5 min-w-0">
+                      {col.acceptsBookings === false ? (
+                        <Badge variant="outline" className="shrink-0 text-[10px]">
+                          Agenda inativa
+                        </Badge>
+                      ) : null}
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {col.dayOffReason
+                          ? col.dayOffReason
+                          : col.specialty ?? "Profissional"}
+                      </p>
+                    </div>
                   </div>
                 );
               })}
@@ -1901,7 +1915,11 @@ export function AgendaBoard({
                           minute < b.endMinute &&
                           minute + SLOT_STEP > b.startMinute,
                       );
-                      const isClickable = board.canManage && inWork && !inBlock;
+                      const isClickable =
+                        board.canManage &&
+                        col.acceptsBookings !== false &&
+                        inWork &&
+                        !inBlock;
 
                       return (
                         <div
@@ -2079,6 +2097,7 @@ export function AgendaBoard({
                       );
                       const canDragOrResize =
                         board.canManage &&
+                        col.acceptsBookings !== false &&
                         (appt.status === "scheduled" ||
                           appt.status === "confirmed");
                       const isConfirmedOnBlue =
@@ -2416,9 +2435,14 @@ export function AgendaBoard({
               <Card>
                 <CardContent className="p-4 space-y-4">
                   <div className="space-y-1">
-                    <h2 className="text-base font-semibold text-foreground">
-                      {activeMobileProf.displayName}
-                    </h2>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h2 className="text-base font-semibold text-foreground">
+                        {activeMobileProf.displayName}
+                      </h2>
+                      {activeMobileProf.acceptsBookings === false ? (
+                        <Badge variant="outline">Agenda inativa</Badge>
+                      ) : null}
+                    </div>
                     {activeMobileProf.dayOffReason ? (
                       <Badge variant="warning">
                         {activeMobileProf.dayOffReason}
@@ -2580,7 +2604,9 @@ export function AgendaBoard({
                   </div>
 
                   {/* Atalhos de horários livres no mobile */}
-                  {board.canManage && activeMobileFreeStarts.length > 0 ? (
+                  {board.canManage &&
+                  activeMobileProf.acceptsBookings !== false &&
+                  activeMobileFreeStarts.length > 0 ? (
                     <div className="space-y-2 border-t border-border pt-3">
                       <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                         Horários livres para agendar
@@ -3226,6 +3252,44 @@ export function AgendaBoard({
                     Obs.: {activeAppointment.notes}
                   </p>
                 ) : null}
+                {activeAppointment.isLegacyImport &&
+                ((activeAppointment.legacyExceptionFlags?.length ?? 0) > 0 ||
+                  activeAppointment.legacyCommandCode ||
+                  activeAppointment.legacyPackageRef) ? (
+                  <div
+                    data-legacy-audit-panel="true"
+                    className="mt-2 rounded-[8px] border border-border bg-muted/45 px-2.5 py-2 space-y-1.5"
+                  >
+                    <p className="text-[11px] font-semibold text-foreground">
+                      Rastreabilidade legada (AppBeleza)
+                    </p>
+                    {activeAppointment.legacyCommandCode ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        Comanda associada no legado:{" "}
+                        <strong>#{activeAppointment.legacyCommandCode}</strong>
+                        {activeAppointment.legacyCommandItemId
+                          ? ` (item ${activeAppointment.legacyCommandItemId})`
+                          : ""}
+                      </p>
+                    ) : null}
+                    {activeAppointment.legacyPackageRef ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        Referência de pacote:{" "}
+                        <strong>{activeAppointment.legacyPackageRef}</strong>
+                      </p>
+                    ) : null}
+                    {(activeAppointment.legacyExceptionFlags?.length ?? 0) >
+                    0 ? (
+                      <div className="flex flex-wrap gap-1 pt-0.5">
+                        {activeAppointment.legacyExceptionFlags!.map((flag) => (
+                          <Badge key={flag} variant="outline">
+                            {LEGACY_EXCEPTION_FLAG_LABELS[flag] ?? flag}
+                          </Badge>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                ) : null}
                 {activeAppointment.cancellationReason ? (
                   <p className="text-destructive pt-1">
                     Motivo do cancelamento:{" "}
@@ -3258,6 +3322,14 @@ export function AgendaBoard({
                       </span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
+                  ) : activeAppointment.isLegacyImport &&
+                    (activeAppointment.legacyCommandCode ||
+                      activeAppointment.legacyPackageRef) ? (
+                    <Alert variant="info">
+                      Referência de comanda/pacote do AppBeleza preservada sem
+                      duplicar faturamento. Nenhuma nova cobrança é aberta
+                      automaticamente.
+                    </Alert>
                   ) : board.canManageCommands &&
                     activeAppointment.status !== "cancelled" &&
                     activeAppointment.status !== "no_show" ? (
@@ -3269,7 +3341,11 @@ export function AgendaBoard({
                           other.dateIso === activeAppointment.dateIso &&
                           other.status !== "cancelled" &&
                           other.status !== "no_show" &&
-                          !other.linkedCommand,
+                          !other.linkedCommand &&
+                          !(
+                            other.isLegacyImport &&
+                            (other.legacyCommandCode || other.legacyPackageRef)
+                          ),
                       );
                       if (sameDaySameCustomer.length > 1) {
                         return (

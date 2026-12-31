@@ -10,6 +10,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
@@ -312,6 +313,8 @@ export const professionalScheduleExceptions = pgTable(
     startMinute: integer("start_minute"),
     endMinute: integer("end_minute"),
     reason: text("reason"),
+    isLegacyImport: boolean("is_legacy_import").notNull().default(false),
+    legacyExceptionId: text("legacy_exception_id"),
     createdByUserId: text("created_by_user_id").references(() => user.id, {
       onDelete: "set null",
     }),
@@ -341,9 +344,16 @@ export const professionalScheduleExceptions = pgTable(
       table.professionalProfileId,
       table.exceptionDate,
     ),
+    uniqueIndex("prof_exceptions_org_legacy_id_uidx")
+      .on(table.organizationId, table.legacyExceptionId)
+      .where(sql`${table.legacyExceptionId} IS NOT NULL`),
     check(
       "prof_exceptions_kind_chk",
       sql`${table.kind} IN ('block', 'day_off', 'extension')`,
+    ),
+    check(
+      "prof_exceptions_legacy_consistency_chk",
+      sql`${table.isLegacyImport} = true OR ${table.legacyExceptionId} IS NULL`,
     ),
     check(
       "prof_exceptions_range_chk",

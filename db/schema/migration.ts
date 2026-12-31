@@ -33,6 +33,7 @@ export const LEGACY_BATCH_KINDS = [
   "combos_catalog",
   "package_sales",
   "history_05b",
+  "operational_05c",
   "delta_05c",
 ] as const;
 export type LegacyBatchKind = (typeof LEGACY_BATCH_KINDS)[number];
@@ -69,6 +70,13 @@ export const LEGACY_DATASETS = [
   "command_payments",
   "commissions_history",
   "fiscal_emissions_history",
+  "payment_types_05c",
+  "location_operating_hours_05c",
+  "professional_schedules_05c",
+  "professional_services_05c",
+  "commission_proposals_05c",
+  "agenda_appointments_05c",
+  "agenda_blocks_05c",
 ] as const;
 export type LegacyDataset = (typeof LEGACY_DATASETS)[number];
 
@@ -89,6 +97,11 @@ export const LEGACY_ENTITY_TYPES = [
   "command_payment",
   "commission_entry",
   "legacy_fiscal_document",
+  "location_operating_hour",
+  "professional_weekly_schedule",
+  "professional_service",
+  "schedule_exception",
+  "appointment",
 ] as const;
 export type LegacyEntityType = (typeof LEGACY_ENTITY_TYPES)[number];
 
@@ -271,7 +284,7 @@ export const legacyMigrationBatches = pgTable(
     ),
     check(
       "legacy_batches_kind_chk",
-      sql`${table.batchKind} IN ('base_05a', 'base_05a_r2', 'customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'products_catalog', 'packages_catalog', 'combos_catalog', 'package_sales', 'history_05b', 'delta_05c')`,
+      sql`${table.batchKind} IN ('base_05a', 'base_05a_r2', 'customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'products_catalog', 'packages_catalog', 'combos_catalog', 'package_sales', 'history_05b', 'operational_05c', 'delta_05c')`,
     ),
     check(
       "legacy_batches_mode_chk",
@@ -377,7 +390,7 @@ export const legacyEntityMappings = pgTable(
     ),
     check(
       "legacy_mappings_entity_type_chk",
-      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document')`,
+      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document', 'location_operating_hour', 'professional_weekly_schedule', 'professional_service', 'schedule_exception', 'appointment')`,
     ),
     check(
       "legacy_mappings_id_kind_chk",
@@ -385,7 +398,7 @@ export const legacyEntityMappings = pgTable(
     ),
     check(
       "legacy_mappings_dataset_chk",
-      sql`${table.sourceDataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history')`,
+      sql`${table.sourceDataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history', 'payment_types_05c', 'location_operating_hours_05c', 'professional_schedules_05c', 'professional_services_05c', 'commission_proposals_05c', 'agenda_appointments_05c', 'agenda_blocks_05c')`,
     ),
     check(
       "legacy_mappings_status_chk",
@@ -483,11 +496,11 @@ export const legacyStagingRecords = pgTable(
     ),
     check(
       "legacy_staging_dataset_chk",
-      sql`${table.dataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history')`,
+      sql`${table.dataset} IN ('customers_active', 'customers_removed', 'professionals_active', 'professionals_removed', 'services', 'services_removed_from_history', 'products_catalog', 'products_removed_from_history', 'payment_methods_base', 'packages_catalog', 'combos_catalog', 'package_sales', 'commands_customers', 'commands_professionals', 'command_items', 'command_payments', 'commissions_history', 'fiscal_emissions_history', 'payment_types_05c', 'location_operating_hours_05c', 'professional_schedules_05c', 'professional_services_05c', 'commission_proposals_05c', 'agenda_appointments_05c', 'agenda_blocks_05c')`,
     ),
     check(
       "legacy_staging_entity_type_chk",
-      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document')`,
+      sql`${table.entityType} IN ('person', 'customer_profile', 'staff_member', 'professional_profile', 'service', 'product', 'payment_method', 'commission_rule', 'package_definition', 'combo_definition', 'package_sale', 'command', 'command_item', 'command_payment', 'commission_entry', 'legacy_fiscal_document', 'location_operating_hour', 'professional_weekly_schedule', 'professional_service', 'schedule_exception', 'appointment')`,
     ),
     check("legacy_staging_row_number_chk", sql`${table.rowNumber} >= 1`),
     check(

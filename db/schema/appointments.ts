@@ -5,6 +5,7 @@ import {
   foreignKey,
   index,
   integer,
+  jsonb,
   pgTable,
   text,
   timestamp,
@@ -42,6 +43,20 @@ export const BOOKING_SOURCES = [
 
 export type BookingSource = (typeof BOOKING_SOURCES)[number];
 
+export const LEGACY_APPOINTMENT_EXCEPTION_FLAGS = [
+  "outside_weekly_schedule",
+  "overlapping_appointment",
+  "overlaps_block",
+  "professional_without_schedule",
+  "wall_clock_offset_adjusted",
+  "duration_clamped",
+  "legacy_command_referenced",
+  "legacy_package_referenced",
+] as const;
+
+export type LegacyAppointmentExceptionFlag =
+  (typeof LEGACY_APPOINTMENT_EXCEPTION_FLAGS)[number];
+
 /**
  * Reservas operacionais da agenda do salão (Plano 03B).
  * - Instantes `starts_at` / `ends_at` armazenados em UTC; fuso derivado da unidade.
@@ -75,6 +90,15 @@ export const appointments = pgTable(
       .notNull()
       .default("reception"),
     isSqueezeIn: boolean("is_squeeze_in").notNull().default(false),
+    isLegacyImport: boolean("is_legacy_import").notNull().default(false),
+    legacyAppointmentId: text("legacy_appointment_id"),
+    legacyCommandCode: text("legacy_command_code"),
+    legacyCommandItemId: text("legacy_command_item_id"),
+    legacyPackageRef: text("legacy_package_ref"),
+    legacyExceptionFlags: jsonb("legacy_exception_flags")
+      .$type<LegacyAppointmentExceptionFlag[]>()
+      .notNull()
+      .default([]),
     notes: text("notes"),
     cancellationReason: text("cancellation_reason"),
     cancelledAt: timestamp("cancelled_at", { withTimezone: true }),
@@ -124,6 +148,9 @@ export const appointments = pgTable(
     uniqueIndex("appointments_org_idempotency_uidx")
       .on(table.organizationId, table.idempotencyKey)
       .where(sql`${table.idempotencyKey} IS NOT NULL`),
+    uniqueIndex("appointments_org_legacy_id_uidx")
+      .on(table.organizationId, table.legacyAppointmentId)
+      .where(sql`${table.legacyAppointmentId} IS NOT NULL`),
     index("appointments_org_prof_time_idx").on(
       table.organizationId,
       table.professionalProfileId,
@@ -156,6 +183,10 @@ export const appointments = pgTable(
     check(
       "appointments_booking_source_chk",
       sql`${table.bookingSource} IN ('reception', 'professional', 'online')`,
+    ),
+    check(
+      "appointments_legacy_consistency_chk",
+      sql`${table.isLegacyImport} = true OR (${table.legacyAppointmentId} IS NULL AND ${table.legacyCommandCode} IS NULL AND ${table.legacyCommandItemId} IS NULL AND ${table.legacyPackageRef} IS NULL)`,
     ),
     check("appointments_version_chk", sql`${table.version} >= 1`),
   ],

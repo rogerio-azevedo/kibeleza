@@ -528,6 +528,9 @@ async function loadGroupableAppointmentsInternal(params: {
       professionalDisplayName: professionalProfiles.displayName,
       priceCentsSnapshot: appointments.priceCentsSnapshot,
       status: appointments.status,
+      isLegacyImport: appointments.isLegacyImport,
+      legacyCommandCode: appointments.legacyCommandCode,
+      legacyPackageRef: appointments.legacyPackageRef,
     })
     .from(appointments)
     .innerJoin(
@@ -570,7 +573,14 @@ async function loadGroupableAppointmentsInternal(params: {
   );
 
   return dayAppts
-    .filter((a) => !linkedSet.has(a.id))
+    .filter(
+      (a) =>
+        !linkedSet.has(a.id) &&
+        !(
+          a.isLegacyImport &&
+          (a.legacyCommandCode !== null || a.legacyPackageRef !== null)
+        ),
+    )
     .map((a) => {
       const start = utcToZonedDateMinute(a.startsAt, a.timezone);
       const end = utcToZonedDateMinute(a.endsAt, a.timezone);
@@ -1559,6 +1569,9 @@ export async function openCommand(params: {
             status: appointments.status,
             startsAt: appointments.startsAt,
             timezone: appointments.timezone,
+            isLegacyImport: appointments.isLegacyImport,
+            legacyCommandCode: appointments.legacyCommandCode,
+            legacyPackageRef: appointments.legacyPackageRef,
           })
           .from(appointments)
           .where(
@@ -1605,6 +1618,15 @@ export async function openCommand(params: {
             throw new DomainError(
               "VALIDATION_ERROR",
               "Agendamentos cancelados ou com ausência não podem ser vinculados a uma comanda.",
+            );
+          }
+          if (
+            a.isLegacyImport &&
+            (a.legacyCommandCode !== null || a.legacyPackageRef !== null)
+          ) {
+            throw new DomainError(
+              "CONFLICT",
+              "Este agendamento importado do legado já possui referência de comanda/pacote no AppBeleza e está protegido contra duplicação de faturamento.",
             );
           }
           if (a.priceCentsSnapshot === null) {
@@ -1918,6 +1940,9 @@ export async function linkAppointmentsToCommand(params: {
           status: appointments.status,
           startsAt: appointments.startsAt,
           timezone: appointments.timezone,
+          isLegacyImport: appointments.isLegacyImport,
+          legacyCommandCode: appointments.legacyCommandCode,
+          legacyPackageRef: appointments.legacyPackageRef,
         })
         .from(appointments)
         .where(
@@ -1986,6 +2011,15 @@ export async function linkAppointmentsToCommand(params: {
           throw new DomainError(
             "VALIDATION_ERROR",
             "Agendamentos cancelados ou com ausência não podem ser agrupados.",
+          );
+        }
+        if (
+          appt.isLegacyImport &&
+          (appt.legacyCommandCode !== null || appt.legacyPackageRef !== null)
+        ) {
+          throw new DomainError(
+            "CONFLICT",
+            "Este agendamento importado do legado já possui referência de comanda/pacote no AppBeleza e está protegido contra duplicação de faturamento.",
           );
         }
         if (appt.priceCentsSnapshot === null) {

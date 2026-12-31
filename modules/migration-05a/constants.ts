@@ -92,6 +92,13 @@ export const DATASET_PRIMARY_ENTITY: Record<LegacyDataset, LegacyEntityType> = {
   command_payments: "command_payment",
   commissions_history: "commission_entry",
   fiscal_emissions_history: "legacy_fiscal_document",
+  payment_types_05c: "payment_method",
+  location_operating_hours_05c: "location_operating_hour",
+  professional_schedules_05c: "professional_weekly_schedule",
+  professional_services_05c: "professional_service",
+  commission_proposals_05c: "commission_rule",
+  agenda_appointments_05c: "appointment",
+  agenda_blocks_05c: "schedule_exception",
 };
 
 export const REASON_CODES = {

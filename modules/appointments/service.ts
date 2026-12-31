@@ -11,6 +11,7 @@ import {
   OCCUPYING_APPOINTMENT_STATUSES,
   persons,
   professionalProfiles,
+  professionalScheduleExceptions,
   professionalServices,
   serviceCategories,
   services,
@@ -192,6 +193,12 @@ async function loadAppointmentDtoById(
       status: appointments.status,
       bookingSource: appointments.bookingSource,
       isSqueezeIn: appointments.isSqueezeIn,
+      isLegacyImport: appointments.isLegacyImport,
+      legacyAppointmentId: appointments.legacyAppointmentId,
+      legacyCommandCode: appointments.legacyCommandCode,
+      legacyCommandItemId: appointments.legacyCommandItemId,
+      legacyPackageRef: appointments.legacyPackageRef,
+      legacyExceptionFlags: appointments.legacyExceptionFlags,
       notes: appointments.notes,
       cancellationReason: appointments.cancellationReason,
       cancelledAt: appointments.cancelledAt,
@@ -301,6 +308,12 @@ async function loadAppointmentDtoById(
     bookingSource: row.bookingSource,
     isSqueezeIn: row.isSqueezeIn,
     isFirstVisit: !returningIds.has(row.customerProfileId),
+    isLegacyImport: row.isLegacyImport,
+    legacyAppointmentId: row.legacyAppointmentId,
+    legacyCommandCode: row.legacyCommandCode,
+    legacyCommandItemId: row.legacyCommandItemId,
+    legacyPackageRef: row.legacyPackageRef,
+    legacyExceptionFlags: row.legacyExceptionFlags ?? [],
     notes: row.notes,
     cancellationReason: row.cancellationReason,
     cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -363,28 +376,127 @@ export async function getDayAgendaBoard(params: {
   const db = getDb();
   const isOwnScheduleOnly = !canViewAll && canViewOwn;
 
-  const allEligibleProfs = await listEligibleProfessionalsForLocation({
-    organizationId: scope.organizationId,
-    locationId: scope.locationId,
-    dbClient: db,
-  });
-
-  let visibleProfs = allEligibleProfs;
-  let ownProfessionalMissing = false;
-
-  if (isOwnScheduleOnly) {
-    visibleProfs = allEligibleProfs.filter(
-      (p) => p.userId === params.actor.userId,
-    );
-    ownProfessionalMissing = visibleProfs.length === 0;
-  }
-
   const dayStartUtc = zonedDateMinuteToUtc(dateIso, 0, scope.locationTimezone);
   const dayEndUtc = zonedDateMinuteToUtc(
     addDaysToIsoDate(dateIso, 1),
     0,
     scope.locationTimezone,
   );
+
+  const allEligibleProfs = await listEligibleProfessionalsForLocation({
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    dbClient: db,
+  });
+
+  // Inclui também (somente leitura) profissionais ativos da unidade ainda com `acceptsBookings = false`
+  // que possuam agendamentos ou bloqueios reais na data (ex.: homologação 05C da agenda de 31/12).
+  // NUNCA libera novas reservas para esses profissionais.
+  const eligibleIdSet = new Set(
+    allEligibleProfs.map((p) => p.professionalProfileId),
+  );
+  const [apptProfIdsOnDay, excProfIdsOnDay] = await Promise.all([
+    db
+      .selectDistinct({
+        professionalProfileId: appointments.professionalProfileId,
+      })
+      .from(appointments)
+      .where(
+        and(
+          eq(appointments.organizationId, scope.organizationId),
+          eq(appointments.locationId, scope.locationId),
+          lt(appointments.startsAt, dayEndUtc),
+          gt(appointments.endsAt, dayStartUtc),
+        ),
+      ),
+    db
+      .selectDistinct({
+        professionalProfileId:
+          professionalScheduleExceptions.professionalProfileId,
+      })
+      .from(professionalScheduleExceptions)
+      .where(
+        and(
+          eq(professionalScheduleExceptions.organizationId, scope.organizationId),
+          eq(professionalScheduleExceptions.locationId, scope.locationId),
+          eq(professionalScheduleExceptions.exceptionDate, dateIso),
+        ),
+      ),
+  ]);
+
+  const extraReadOnlyProfIds = Array.from(
+    new Set([
+      ...apptProfIdsOnDay.map((r) => r.professionalProfileId),
+      ...excProfIdsOnDay.map((r) => r.professionalProfileId),
+    ]),
+  ).filter((id) => !eligibleIdSet.has(id));
+
+  const extraReadOnlyProfs =
+    extraReadOnlyProfIds.length > 0
+      ? await db
+          .select({
+            professionalProfileId: professionalProfiles.id,
+            staffMemberId: staffMembers.id,
+            personId: persons.id,
+            userId: persons.userId,
+            displayName: professionalProfiles.displayName,
+            fullName: persons.fullName,
+            specialty: professionalProfiles.specialty,
+            colorToken: professionalProfiles.colorToken,
+          })
+          .from(professionalProfiles)
+          .innerJoin(
+            staffMembers,
+            and(
+              eq(staffMembers.id, professionalProfiles.staffMemberId),
+              eq(staffMembers.organizationId, professionalProfiles.organizationId),
+              eq(staffMembers.status, "active"),
+            ),
+          )
+          .innerJoin(
+            staffLocationLinks,
+            and(
+              eq(staffLocationLinks.staffMemberId, staffMembers.id),
+              eq(staffLocationLinks.organizationId, staffMembers.organizationId),
+              eq(staffLocationLinks.locationId, scope.locationId),
+              eq(staffLocationLinks.status, "active"),
+            ),
+          )
+          .innerJoin(
+            persons,
+            and(
+              eq(persons.id, professionalProfiles.personId),
+              eq(persons.organizationId, professionalProfiles.organizationId),
+            ),
+          )
+          .where(
+            and(
+              eq(professionalProfiles.organizationId, scope.organizationId),
+              eq(professionalProfiles.status, "active"),
+              inArray(professionalProfiles.id, extraReadOnlyProfIds),
+            ),
+          )
+          .orderBy(asc(professionalProfiles.displayName))
+      : [];
+
+  type BoardProfEntry = (typeof allEligibleProfs)[number] & {
+    acceptsBookings: boolean;
+  };
+
+  const combinedProfs: BoardProfEntry[] = [
+    ...allEligibleProfs.map((p) => ({ ...p, acceptsBookings: true })),
+    ...extraReadOnlyProfs.map((p) => ({ ...p, acceptsBookings: false })),
+  ].sort((a, b) => a.displayName.localeCompare(b.displayName, "pt-BR"));
+
+  let visibleProfs = combinedProfs;
+  let ownProfessionalMissing = false;
+
+  if (isOwnScheduleOnly) {
+    visibleProfs = combinedProfs.filter(
+      (p) => p.userId === params.actor.userId,
+    );
+    ownProfessionalMissing = visibleProfs.length === 0;
+  }
 
   const visibleProfIds = visibleProfs.map((p) => p.professionalProfileId);
   const weekday = getWeekdayForIsoDate(dateIso);
@@ -413,13 +525,14 @@ export async function getDayAgendaBoard(params: {
         evaluateProfessionalDayAvailability({
           db,
           organizationId: scope.organizationId,
-            locationId: scope.locationId,
-            timeZone: scope.locationTimezone,
-            professionalProfileId: prof.professionalProfileId,
-            dateIso,
-          }).then((avail) => ({ prof, avail })),
-        ),
+          locationId: scope.locationId,
+          timeZone: scope.locationTimezone,
+          professionalProfileId: prof.professionalProfileId,
+          dateIso,
+          includeScheduleDisplayWhenNonBookable: !prof.acceptsBookings,
+        }).then((avail) => ({ prof, avail })),
       ),
+    ),
       visibleProfIds.length > 0
         ? db
             .select({
@@ -442,6 +555,12 @@ export async function getDayAgendaBoard(params: {
               status: appointments.status,
               bookingSource: appointments.bookingSource,
               isSqueezeIn: appointments.isSqueezeIn,
+              isLegacyImport: appointments.isLegacyImport,
+              legacyAppointmentId: appointments.legacyAppointmentId,
+              legacyCommandCode: appointments.legacyCommandCode,
+              legacyCommandItemId: appointments.legacyCommandItemId,
+              legacyPackageRef: appointments.legacyPackageRef,
+              legacyExceptionFlags: appointments.legacyExceptionFlags,
               notes: appointments.notes,
               cancellationReason: appointments.cancellationReason,
               cancelledAt: appointments.cancelledAt,
@@ -586,6 +705,12 @@ export async function getDayAgendaBoard(params: {
       bookingSource: row.bookingSource,
       isSqueezeIn: row.isSqueezeIn,
       isFirstVisit: !returningCustomerIds.has(row.customerProfileId),
+      isLegacyImport: row.isLegacyImport,
+      legacyAppointmentId: row.legacyAppointmentId,
+      legacyCommandCode: row.legacyCommandCode,
+      legacyCommandItemId: row.legacyCommandItemId,
+      legacyPackageRef: row.legacyPackageRef,
+      legacyExceptionFlags: row.legacyExceptionFlags ?? [],
       notes: row.notes,
       cancellationReason: row.cancellationReason,
       cancelledAt: row.cancelledAt ? row.cancelledAt.toISOString() : null,
@@ -603,6 +728,7 @@ export async function getDayAgendaBoard(params: {
       displayName: prof.displayName,
       specialty: prof.specialty,
       colorToken: prof.colorToken,
+      acceptsBookings: prof.acceptsBookings,
       workingIntervals: avail.workingIntervals,
       blockedIntervals: avail.blockedIntervals,
       dayOffReason:
@@ -635,6 +761,16 @@ export async function getDayAgendaBoard(params: {
       } else {
         minStart = Math.min(minStart, seg.startMinute);
         maxEnd = Math.max(maxEnd, seg.endMinute);
+      }
+    }
+    for (const blk of col.blockedIntervals) {
+      if (!hasAnyInterval) {
+        minStart = blk.startMinute;
+        maxEnd = blk.endMinute;
+        hasAnyInterval = true;
+      } else {
+        minStart = Math.min(minStart, blk.startMinute);
+        maxEnd = Math.max(maxEnd, blk.endMinute);
       }
     }
   }
@@ -1493,6 +1629,12 @@ export async function listCustomerAppointments(params: {
       status: appointments.status,
       bookingSource: appointments.bookingSource,
       isSqueezeIn: appointments.isSqueezeIn,
+      isLegacyImport: appointments.isLegacyImport,
+      legacyAppointmentId: appointments.legacyAppointmentId,
+      legacyCommandCode: appointments.legacyCommandCode,
+      legacyCommandItemId: appointments.legacyCommandItemId,
+      legacyPackageRef: appointments.legacyPackageRef,
+      legacyExceptionFlags: appointments.legacyExceptionFlags,
       notes: appointments.notes,
     })
     .from(appointments)

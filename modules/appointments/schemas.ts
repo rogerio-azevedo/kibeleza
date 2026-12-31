@@ -4,6 +4,7 @@ import {
   BOOKING_SOURCES,
   type AppointmentStatus,
   type BookingSource,
+  type LegacyAppointmentExceptionFlag,
 } from "@/db/schema/appointments";
 import type { CommandStatus } from "@/db/schema/commands";
 import type { ProfessionalColorToken } from "@/db/schema/team";
@@ -25,6 +26,20 @@ export const BOOKING_SOURCE_LABELS: Record<BookingSource, string> = {
   reception: "Recepção",
   professional: "Profissional (App)",
   online: "Agendamento online",
+};
+
+export const LEGACY_EXCEPTION_FLAG_LABELS: Record<
+  LegacyAppointmentExceptionFlag,
+  string
+> = {
+  outside_weekly_schedule: "Fora da jornada semanal",
+  overlapping_appointment: "Sobreposição na agenda legada",
+  overlaps_block: "Sobrepõe bloqueio",
+  professional_without_schedule: "Profissional sem jornada semanal",
+  wall_clock_offset_adjusted: "Hora de parede preservada (Cuiabá)",
+  duration_clamped: "Duração ajustada ao limite",
+  legacy_command_referenced: "Comanda legada referenciada",
+  legacy_package_referenced: "Pacote legado referenciado",
 };
 
 export const ALLOWED_STATUS_TRANSITIONS: Record<
@@ -160,6 +175,12 @@ export type AppointmentDTO = {
   bookingSource: BookingSource;
   isSqueezeIn: boolean;
   isFirstVisit: boolean;
+  isLegacyImport?: boolean;
+  legacyAppointmentId?: string | null;
+  legacyCommandCode?: string | null;
+  legacyCommandItemId?: string | null;
+  legacyPackageRef?: string | null;
+  legacyExceptionFlags?: LegacyAppointmentExceptionFlag[];
   notes: string | null;
   cancellationReason: string | null;
   cancelledAt: string | null;
@@ -177,6 +198,7 @@ export type AgendaProfessionalColumnDTO = {
   displayName: string;
   specialty: string | null;
   colorToken: ProfessionalColorToken;
+  acceptsBookings?: boolean;
   workingIntervals: MinuteInterval[];
   blockedIntervals: Array<MinuteInterval & { reason: string | null }>;
   dayOffReason: string | null;

@@ -302,12 +302,104 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         ),
       ).rejects.toThrow(/legacy_fiscal_docs_org_src_key_uidx/);
 
+      // Valida constraints da Fatia 05C (migration 0019):
+      // 1) Agendamento operacional novo (is_legacy_import=false) não pode carregar legacy_appointment_id/legacy_command_code
+      const custA = await pool.query<{ id: string }>(
+        `INSERT INTO customer_profiles (organization_id, person_id) VALUES ($1, $2) RETURNING id;`,
+        [orgA.rows[0]!.id, personA.rows[0]!.id],
+      );
+      const staffA = await pool.query<{ id: string }>(
+        `INSERT INTO staff_members (organization_id, person_id, job_title) VALUES ($1, $2, 'Profissional') RETURNING id;`,
+        [orgA.rows[0]!.id, personA.rows[0]!.id],
+      );
+      const profA = await pool.query<{ id: string }>(
+        `INSERT INTO professional_profiles (organization_id, person_id, staff_member_id, display_name) VALUES ($1, $2, $3, 'Prof A') RETURNING id;`,
+        [orgA.rows[0]!.id, personA.rows[0]!.id, staffA.rows[0]!.id],
+      );
+      const svcA = await pool.query<{ id: string }>(
+        `INSERT INTO services (organization_id, name, name_normalized, duration_minutes, price_cents) VALUES ($1, 'Escova', 'escova', 60, 8000) RETURNING id;`,
+        [orgA.rows[0]!.id],
+      );
+
+      await expect(
+        pool.query(
+          `INSERT INTO appointments (organization_id, location_id, customer_profile_id, professional_profile_id, service_id, starts_at, ends_at, timezone, service_name_snapshot, duration_minutes_snapshot, is_legacy_import, legacy_appointment_id) VALUES ($1, $2, $3, $4, $5, '2026-12-31T13:00:00Z', '2026-12-31T14:00:00Z', 'America/Cuiaba', 'Escova', 60, false, 'age-999');`,
+          [
+            orgA.rows[0]!.id,
+            locA.rows[0]!.id,
+            custA.rows[0]!.id,
+            profA.rows[0]!.id,
+            svcA.rows[0]!.id,
+          ],
+        ),
+      ).rejects.toThrow(/appointments_legacy_consistency_chk/);
+
+      // 2) Agendamento legado 05C impõe unicidade por (organization_id, legacy_appointment_id)
+      await pool.query(
+        `INSERT INTO appointments (organization_id, location_id, customer_profile_id, professional_profile_id, service_id, starts_at, ends_at, timezone, service_name_snapshot, duration_minutes_snapshot, is_legacy_import, legacy_appointment_id, legacy_command_code, legacy_exception_flags) VALUES ($1, $2, $3, $4, $5, '2026-12-31T13:00:00Z', '2026-12-31T14:00:00Z', 'America/Cuiaba', 'Escova', 60, true, 'age-1001', '1700999', '["outside_weekly_schedule"]'::jsonb);`,
+        [
+          orgA.rows[0]!.id,
+          locA.rows[0]!.id,
+          custA.rows[0]!.id,
+          profA.rows[0]!.id,
+          svcA.rows[0]!.id,
+        ],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO appointments (organization_id, location_id, customer_profile_id, professional_profile_id, service_id, starts_at, ends_at, timezone, service_name_snapshot, duration_minutes_snapshot, is_legacy_import, legacy_appointment_id) VALUES ($1, $2, $3, $4, $5, '2026-12-31T14:00:00Z', '2026-12-31T15:00:00Z', 'America/Cuiaba', 'Escova', 60, true, 'age-1001');`,
+          [
+            orgA.rows[0]!.id,
+            locA.rows[0]!.id,
+            custA.rows[0]!.id,
+            profA.rows[0]!.id,
+            svcA.rows[0]!.id,
+          ],
+        ),
+      ).rejects.toThrow(/appointments_org_legacy_id_uidx/);
+
+      // 3) Bloqueio legado 05C exige is_legacy_import=true quando legacy_exception_id presente e impõe unicidade
+      await expect(
+        pool.query(
+          `INSERT INTO professional_schedule_exceptions (organization_id, location_id, professional_profile_id, exception_date, kind, start_minute, end_minute, is_legacy_import, legacy_exception_id) VALUES ($1, $2, $3, '2026-12-31', 'block', 720, 780, false, 'blk-1');`,
+          [orgA.rows[0]!.id, locA.rows[0]!.id, profA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/prof_exceptions_legacy_consistency_chk/);
+
+      await pool.query(
+        `INSERT INTO professional_schedule_exceptions (organization_id, location_id, professional_profile_id, exception_date, kind, start_minute, end_minute, reason, is_legacy_import, legacy_exception_id) VALUES ($1, $2, $3, '2026-12-31', 'block', 720, 780, 'Almoço', true, 'blk-1');`,
+        [orgA.rows[0]!.id, locA.rows[0]!.id, profA.rows[0]!.id],
+      );
+      await expect(
+        pool.query(
+          `INSERT INTO professional_schedule_exceptions (organization_id, location_id, professional_profile_id, exception_date, kind, start_minute, end_minute, is_legacy_import, legacy_exception_id) VALUES ($1, $2, $3, '2026-12-31', 'block', 840, 900, true, 'blk-1');`,
+          [orgA.rows[0]!.id, locA.rows[0]!.id, profA.rows[0]!.id],
+        ),
+      ).rejects.toThrow(/prof_exceptions_org_legacy_id_uidx/);
+
+      // 4) Novos tipos/datasets 05C aceitos em legacy_migration_batches e legacy_entity_mappings
+      await pool.query(
+        `INSERT INTO legacy_migration_batches (organization_id, location_id, batch_kind, parser_version, manifest_checksum) VALUES ($1, $2, 'operational_05c', '05c-v1', 'chk05c');`,
+        [orgA.rows[0]!.id, locA.rows[0]!.id],
+      );
+      await pool.query(
+        `INSERT INTO legacy_entity_mappings (organization_id, entity_type, legacy_id, id_kind, source_dataset, row_fingerprint) VALUES ($1, 'appointment', 'age-1001', 'official_id', 'agenda_appointments_05c', 'fp05c');`,
+        [orgA.rows[0]!.id],
+      );
+
       // Remove dados de teste para validar rollback limpo
       await pool.query(
         "DELETE FROM legacy_fiscal_documents; DELETE FROM person_registration_pendings; DELETE FROM legacy_staging_records; DELETE FROM legacy_entity_mappings; DELETE FROM legacy_migration_batches; DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0018 -> ... -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0019 -> ... -> 0000)
+      const down0019 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0019_virada_operacional_05c_down.sql",
+        ),
+        "utf8",
+      );
       const down0018 = await readFile(
         path.resolve(
           process.cwd(),
@@ -442,6 +534,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0019);
       await pool.query(down0018);
       await pool.query(down0017);
       await pool.query(down0016);
