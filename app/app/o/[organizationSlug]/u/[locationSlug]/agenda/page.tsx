@@ -1,3 +1,5 @@
+import { OwnBooking } from "@/components/professional/own-booking";
+import { listOwnBookingServices } from "@/modules/professional-portal/booking-scope";
 import { OwnAgenda } from "@/components/professional/own-agenda";
 import { getOwnAgenda } from "@/modules/professional-portal/service";
 import { createHash } from "node:crypto";
@@ -27,7 +29,7 @@ async function UnitAgendaContent({
   searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
-  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string }>;
+  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string; agendar?: string }>;
 }) {
   const [{ organizationSlug, locationSlug }, query] = await Promise.all([
     params,
@@ -65,12 +67,16 @@ async function UnitAgendaContent({
 
   if (!scope.permissions.includes("schedule:view") && scope.permissions.includes("schedule:view_own")) {
     let agenda: Awaited<ReturnType<typeof getOwnAgenda>> | null = null;
+    let bookServices: Awaited<ReturnType<typeof listOwnBookingServices>> | null = null;
+    const canBook = scope.permissions.includes("schedule:book_own");
     try {
       agenda = await getOwnAgenda({actor, organizationSlug, locationSlug, date: typeof query.data === "string" ? query.data : null});
+      if(agenda.professionalName && canBook && query.agendar==="1") bookServices=await listOwnBookingServices({actor,organizationSlug,locationSlug});
     } catch(error) {
       if (!isDomainError(error) || error.code !== "FORBIDDEN") throw error;
     }
-    return agenda ? <OwnAgenda agenda={agenda} baseHref={`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/agenda`} /> : <AccessDeniedView/>;
+    const baseHref=`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/agenda`;
+    return agenda ? bookServices ? <OwnBooking organizationSlug={organizationSlug} locationSlug={locationSlug} date={agenda.dateIso} today={agenda.todayIso} baseHref={baseHref} services={bookServices}/> : <OwnAgenda agenda={agenda} baseHref={baseHref} canBook={canBook}/> : <AccessDeniedView/>;
   }
 
   let board: DayAgendaBoardDTO | null = null;
@@ -125,7 +131,7 @@ export default function UnitAgendaPage({
   searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
-  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string }>;
+  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string; agendar?: string }>;
 }) {
   return (
     <Suspense

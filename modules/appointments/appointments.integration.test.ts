@@ -30,7 +30,9 @@ import {
   roleAssignments,
   user as userTable,
 } from "@/db/schema";
-import { listCustomerAppointments } from "@/modules/appointments/service";
+import { createOwnAppointment, suggestOwnAppointmentSlots, listCustomerAppointments } from "@/modules/appointments/service";
+import { searchOwnBookingCustomers, listOwnBookingServices } from "@/modules/professional-portal/booking-scope";
+import { addDaysToIsoDate, getTodayIsoInTimeZone, getWeekdayForIsoDate } from "@/lib/time-slots";
 import { getOwnAgenda } from "@/modules/professional-portal/service";
 import { requireAuthenticatedActor } from "@/modules/auth/session";
 import { signInWithEmailPassword } from "@/modules/auth/service";
@@ -1027,6 +1029,40 @@ describe("Plano 03B — Agenda de Recepção, Concorrência Transacional, Snapsh
       },
     );
     expect(crossTenantCancel.status).toBe(404);
+  });
+
+  it("permite criar somente reservas próprias, com busca mínima, horário livre e idempotência", async()=>{
+    const actor=await requireAuthenticatedActor(new Headers({cookie:profUserCookie}));
+    const params={actor,organizationSlug:orgA.slug,locationSlug:locA1.slug};
+    let date=addDaysToIsoDate(getTodayIsoInTimeZone("America/Cuiaba"),1);
+    while(getWeekdayForIsoDate(date)!==3)date=addDaysToIsoDate(date,1);
+    const matches=await searchOwnBookingCustomers({...params,query:"Mari"});
+    expect(matches).toEqual([{id:customer1Id,name:"Mariana Cliente"}]);
+    expect(await searchOwnBookingCustomers({...params,query:"(65) 99000-0101"})).toEqual(matches);
+    await expect(searchOwnBookingCustomers({...params,query:"Mar"})).rejects.toMatchObject({code:"VALIDATION_ERROR"});
+    const available=await listOwnBookingServices(params);
+    expect(available.some(s=>s.id===serviceEscovaId)).toBe(true);
+    const slots=await suggestOwnAppointmentSlots({...params,date,serviceId:serviceEscovaId});
+    expect(slots.slots).toContain("08:00");
+    const data={customerProfileId:customer1Id,serviceId:serviceEscovaId,date,startTime:"08:00",requestId:crypto.randomUUID()};
+    await expect(createOwnAppointment({...params,input:{...data,professionalProfileId:prof2Id}})).rejects.toMatchObject({code:"VALIDATION_ERROR"});
+    await expect(createOwnAppointment({...params,input:{...data,isSqueezeIn:true}})).rejects.toMatchObject({code:"VALIDATION_ERROR"});
+    await expect(createOwnAppointment({...params,input:{...data,date:"2020-01-01"}})).rejects.toMatchObject({code:"VALIDATION_ERROR"});
+    await expect(createOwnAppointment({...params,locationSlug:locA2.slug,input:data})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(createOwnAppointment({...params,organizationSlug:orgB.slug,locationSlug:locB1.slug,input:data})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const recep=await requireAuthenticatedActor(new Headers({cookie:recepCookie}));
+    await expect(createOwnAppointment({...params,actor:recep,input:data})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const first=await createOwnAppointment({...params,input:data});
+    expect(first).toEqual({date,deduplicated:false});
+    expect(await createOwnAppointment({...params,input:data})).toEqual({date,deduplicated:true});
+    await expect(createOwnAppointment({...params,input:{...data,customerProfileId:customer2Id}})).rejects.toMatchObject({code:"CONFLICT"});
+    await expect(createOwnAppointment({...params,input:{...data,requestId:crypto.randomUUID()}})).rejects.toMatchObject({code:"CONFLICT"});
+    expect((await suggestOwnAppointmentSlots({...params,date,serviceId:serviceEscovaId})).slots).not.toContain("08:00");
+    const rows=await getDb().select().from(appointments).where(eq(appointments.organizationId,orgA.id));
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({professionalProfileId:prof1Id,customerProfileId:customer1Id,bookingSource:"professional",status:"scheduled",isSqueezeIn:false});
+    await getDb().update(professionalProfiles).set({status:"inactive"}).where(eq(professionalProfiles.id,prof1Id));
+    await expect(createOwnAppointment({...params,input:{...data,startTime:"13:00",requestId:crypto.randomUUID()}})).rejects.toMatchObject({code:"FORBIDDEN"});
   });
 
   it("persiste origem do agendamento (bookingSource), estende/reduz duração com validação de conflito e permite mover entre profissionais", async () => {

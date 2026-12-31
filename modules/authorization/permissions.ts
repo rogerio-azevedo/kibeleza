@@ -28,6 +28,7 @@ export const PERMISSION_CODES = [
   "schedule:view",
   "schedule:manage",
   "schedule:view_own",
+  "schedule:book_own",
   "commands:view",
   "commands:view_own",
   "commands:manage",
@@ -220,7 +221,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "fiscal:emit",
     "profile:view_own",
   ],
-  profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
+  profissional: ["operations:view", "schedule:view_own", "schedule:book_own", "commissions:view_own", "profile:view_own"],
 };
 
 export const ORGANIZATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
@@ -258,6 +259,7 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "schedule:view",
     "schedule:manage",
     "schedule:view_own",
+    "schedule:book_own",
     "commands:view",
     "commands:view_own",
     "commands:manage",
@@ -382,6 +384,8 @@ export function canDelegateLocationRole(params: {
     (perm) =>
       LOCATION_SCOPE_PERMISSIONS.has(perm) &&
       perm !== "schedule:view_own" &&
+      !(perm === "schedule:book_own" && issuerPermissions.includes("schedule:manage")) &&
+      !(perm === "commissions:view_own" && issuerPermissions.includes("commissions:view_all")) &&
       perm !== "commands:view_own" &&
       perm !== "profile:view_own",
   );

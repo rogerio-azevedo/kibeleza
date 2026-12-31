@@ -1,4 +1,7 @@
 import "server-only";
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { requireOwnBookingContext, ownBookingCustomerConditions, type BookingContext } from "@/modules/professional-portal/booking-scope";
 import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { inspectLegacyCutoverGroup } from "@/modules/commands/legacy-cutover";
 import { listScopedPositivePackageCustomerIds } from "@/modules/package-balances/service";
@@ -957,12 +960,14 @@ export async function suggestAppointmentSlots(params: {
   organizationSlug: string;
   locationSlug: string;
   query: unknown;
-}): Promise<SuggestedSlotsDTO> {
+}): Promise<SuggestedSlotsDTO> { return suggestAppointmentSlotsInternal(params); }
+
+async function suggestAppointmentSlotsInternal(params: BookingContext & {query:unknown}, ownOnly=false): Promise<SuggestedSlotsDTO> {
   const scope = await requireLocationAccess({
     userId: params.actor.userId,
     organizationSlug: params.organizationSlug,
     locationSlug: params.locationSlug,
-    requiredPermission: "schedule:view",
+    requiredPermission: ownOnly ? "schedule:book_own" : "schedule:view",
   });
 
   const parsed = suggestSlotsQuerySchema.safeParse(params.query);
@@ -1008,6 +1013,14 @@ export async function suggestAppointmentSlots(params: {
   };
 }
 
+
+export async function suggestOwnAppointmentSlots(params: BookingContext & {date:unknown;serviceId:unknown}) {
+  const {scope,own}=await requireOwnBookingContext(params);
+  const parsed=z.object({date:z.string().refine(isValidIsoDateString),serviceId:z.string().uuid()}).safeParse({date:params.date,serviceId:params.serviceId});
+  if(!parsed.success||parsed.data.date<getTodayIsoInTimeZone(scope.locationTimezone)) throw new DomainError("VALIDATION_ERROR","Escolha uma data de hoje em diante e um serviço válido.");
+  const result=await suggestAppointmentSlotsInternal({...params,query:{...parsed.data,professionalProfileId:own.id}},true);
+  return {duration:result.effectiveDurationMinutes,slots:result.availableStartMinutes.filter(min=>zonedDateMinuteToUtc(parsed.data.date,min,scope.locationTimezone).getTime()>Date.now()).map(formatMinutesToHHMM),reason:result.unavailableReason};
+}
 /**
  * Cria um agendamento de forma atômica e segura contra concorrência.
  * - Lock pessimista `FOR UPDATE` na linha do profissional serializa reservas simultâneas
@@ -1023,12 +1036,14 @@ export async function createAppointment(params: {
   input: unknown;
   ipAddress?: string | null;
   userAgent?: string | null;
-}): Promise<{ appointment: AppointmentDTO; deduplicated: boolean }> {
+}): Promise<{ appointment: AppointmentDTO; deduplicated: boolean }> { return createAppointmentInternal(params); }
+
+async function createAppointmentInternal(params: BookingContext & {input:unknown;ipAddress?:string|null;userAgent?:string|null}, ownOnly=false): Promise<{ appointment: AppointmentDTO; deduplicated: boolean }> {
   const scope = await requireLocationAccess({
     userId: params.actor.userId,
     organizationSlug: params.organizationSlug,
     locationSlug: params.locationSlug,
-    requiredPermission: "schedule:manage",
+    requiredPermission: ownOnly ? "schedule:book_own" : "schedule:manage",
   });
 
   const parsed = createAppointmentInputSchema.safeParse(params.input);
@@ -1044,7 +1059,7 @@ export async function createAppointment(params: {
 
   return db.transaction(async (tx) => {
     // 1) Idempotência contra clique duplo / retry
-    if (data.idempotencyKey) {
+    if (!ownOnly && data.idempotencyKey) {
       const [existingByKey] = await tx
         .select({ id: appointments.id })
         .from(appointments)
@@ -1086,6 +1101,24 @@ export async function createAppointment(params: {
         "NOT_FOUND",
         "Profissional não encontrado neste salão.",
       );
+    }
+
+    if (ownOnly) {
+      const ownLocked=await resolveActiveOwnProfessional({organizationId:scope.organizationId,locationId:scope.locationId,userId:params.actor.userId,db:tx});
+      if(ownLocked?.id!==data.professionalProfileId||data.isSqueezeIn||data.bookingSource!=="professional") throw new DomainError("FORBIDDEN","Você só pode agendar na sua própria agenda.");
+      const [eligible]=await tx.select({id:customerProfiles.id}).from(customerProfiles)
+        .innerJoin(persons,and(eq(persons.id,customerProfiles.personId),eq(persons.organizationId,customerProfiles.organizationId)))
+        .where(and(ownBookingCustomerConditions(tx,scope.organizationId,scope.locationId),eq(customerProfiles.id,data.customerProfileId))).limit(1);
+      if(!eligible) throw new DomainError("NOT_FOUND","Cliente não encontrado nesta unidade.");
+      const [retry]=await tx.select({id:appointments.id,customerId:appointments.customerProfileId,serviceId:appointments.serviceId,startsAt:appointments.startsAt,professionalId:appointments.professionalProfileId,locationId:appointments.locationId,createdBy:appointments.createdByUserId}).from(appointments)
+        .where(and(eq(appointments.organizationId,scope.organizationId),eq(appointments.idempotencyKey,data.idempotencyKey!))).limit(1);
+      if(retry){
+        if(retry.customerId!==data.customerProfileId||retry.serviceId!==data.serviceId||retry.professionalId!==data.professionalProfileId||retry.locationId!==scope.locationId||retry.createdBy!==params.actor.userId||retry.startsAt.getTime()!==zonedDateMinuteToUtc(data.date,data.startTime,scope.locationTimezone).getTime()) throw new DomainError("CONFLICT","A solicitação já foi usada. Atualize a agenda.");
+        const dto=await loadAppointmentDtoById(tx,scope.organizationId,retry.id,false);
+        if(!dto) throw new DomainError("CONFLICT","Agendamento já registrado. Atualize a agenda.");
+        return {appointment:dto,deduplicated:true};
+      }
+      if(zonedDateMinuteToUtc(data.date,data.startTime,scope.locationTimezone).getTime()<=Date.now()) throw new DomainError("VALIDATION_ERROR","Escolha um horário futuro.");
     }
 
     // 3) Valida cliente ativo no mesmo salão
@@ -1168,7 +1201,7 @@ export async function createAppointment(params: {
         throw new DomainError(
           "CONFLICT",
           suggestions.length > 0
-            ? `Horário ${formatMinutesToHHMM(startMinute)} indisponível para ${avail.effectiveDurationMinutes} min (conflito de agenda, pausa ou fora do expediente). Escolha um horário livre ou use Encaixe.`
+            ? `Horário ${formatMinutesToHHMM(startMinute)} indisponível para ${avail.effectiveDurationMinutes} min (conflito de agenda, pausa ou fora do expediente). Escolha um horário livre.`
             : avail.unavailableReason ??
                 `Horário ${formatMinutesToHHMM(startMinute)} indisponível nesta data.`,
           409,
@@ -1197,7 +1230,7 @@ export async function createAppointment(params: {
       if (utcOverlap) {
         throw new DomainError(
           "CONFLICT",
-          "Este horário acabou de ser ocupado por outro agendamento. Selecione outro horário livre ou agende como Encaixe.",
+          "Este horário acabou de ser ocupado por outro agendamento. Selecione outro horário livre.",
           409,
           {
             suggestedStartMinutes: avail.availableStartMinutes.slice(0, 8),
@@ -1258,7 +1291,7 @@ export async function createAppointment(params: {
       tx,
       scope.organizationId,
       inserted!.id,
-      true,
+      !ownOnly,
     );
     if (!dto) {
       throw new DomainError(
@@ -1268,6 +1301,18 @@ export async function createAppointment(params: {
     }
     return { appointment: dto, deduplicated: false };
   });
+}
+
+
+/** Único escritor do portal; não aceita profissional, encaixe, preço ou status da entrada do navegador. */
+export async function createOwnAppointment(params:BookingContext & {input:unknown;ipAddress?:string|null;userAgent?:string|null}) {
+  const {scope,own}=await requireOwnBookingContext(params);
+  const parsed=z.object({customerProfileId:z.string().uuid(),serviceId:z.string().uuid(),date:z.string().refine(isValidIsoDateString),startTime:z.string(),requestId:z.string().uuid()}).strict().safeParse(params.input);
+  if(!parsed.success) throw new DomainError("VALIDATION_ERROR","Informe cliente, serviço, data e horário válidos.");
+  const {requestId,...fields}=parsed.data;
+  const key="own:"+createHash("sha256").update(JSON.stringify([params.actor.userId,scope.organizationId,scope.locationId,requestId])).digest("hex");
+  const result=await createAppointmentInternal({...params,input:{...fields,professionalProfileId:own.id,bookingSource:"professional",isSqueezeIn:false,idempotencyKey:key}},true);
+  return {date:result.appointment.dateIso,deduplicated:result.deduplicated};
 }
 
 /**

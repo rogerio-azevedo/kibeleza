@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
+import { CalendarDays, CalendarPlus, ChevronLeft, ChevronRight, Clock3 } from "lucide-react";
 import { Badge, type BadgeProps } from "@/components/ui/badge";
 import { buttonVariants } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -10,7 +10,7 @@ import type { OwnAgendaDTO } from "@/modules/professional-portal/service";
 const variants: Record<keyof typeof APPOINTMENT_STATUS_LABELS, BadgeProps["variant"]> = {
   scheduled: "warning", confirmed: "info", completed: "success", cancelled: "secondary", no_show: "destructive",
 };
-export function OwnAgenda({ agenda, baseHref }: {agenda: OwnAgendaDTO; baseHref: string}) {
+export function OwnAgenda({ agenda, baseHref, canBook=false }: {agenda: OwnAgendaDTO; baseHref: string; canBook?:boolean}) {
   const date = new Date(agenda.dateIso + "T12:00:00Z");
   const dayLabel = new Intl.DateTimeFormat("pt-BR", {timeZone:"UTC", weekday:"long", day:"numeric", month:"long"}).format(date);
   const isToday = agenda.dateIso === agenda.todayIso;
@@ -22,6 +22,7 @@ export function OwnAgenda({ agenda, baseHref }: {agenda: OwnAgendaDTO; baseHref:
       <h1 className="text-2xl font-semibold tracking-tight">Minha agenda</h1>
       {agenda.professionalName && <p className="text-sm text-muted-foreground">Olá, {agenda.professionalName}.</p>}
     </div>
+    {canBook && agenda.professionalName && <Link prefetch={false} href={baseHref+"?data="+agenda.dateIso+"&agendar=1"} className={buttonVariants({className:"w-full sm:w-auto"})}><CalendarPlus aria-hidden="true" className="size-4"/> Novo agendamento</Link>}
     {!agenda.professionalName ? <Card className="p-5 space-y-2"><h2 className="font-semibold">Cadastro profissional não vinculado</h2><p className="text-sm text-muted-foreground">Peça à gestão do salão para vincular seu cadastro profissional a esta conta e unidade. Nenhum atendimento foi exibido.</p></Card> : <>
       <Card className="p-3 space-y-3">
         <nav className="flex items-center justify-between gap-2" aria-label="Selecionar dia">
