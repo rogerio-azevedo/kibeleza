@@ -1556,6 +1556,138 @@ async function ensureDemoCommissionsSetup(
     }
   }
 
+  // 2B) Regras segmentadas demonstrativas (Plano 04E — precedência sem somar):
+  // - Patrícia + Corte feminino = 50% (enquanto Renata herda padrão 40% do Corte feminino)
+  // - Luciana = 35% padrão geral (usado apenas onde falta regra do serviço, ex.: Depilação meia perna)
+  // - Unidade Goiabeiras + Escova lisa = 38% (isolamento por unidade vs 35% na Matriz)
+  const existingOverride = await db
+    .select({ id: schema.commissionRules.id })
+    .from(schema.commissionRules)
+    .where(
+      and(
+        eq(schema.commissionRules.organizationId, organizationId),
+        eq(schema.commissionRules.scopeType, "professional_service"),
+      ),
+    )
+    .limit(1);
+
+  if (existingOverride.length === 0) {
+    const orgServices = await db
+      .select({
+        id: schema.services.id,
+        nameNormalized: schema.services.nameNormalized,
+      })
+      .from(schema.services)
+      .where(eq(schema.services.organizationId, organizationId));
+    const svcByNorm = new Map(orgServices.map((s) => [s.nameNormalized, s.id]));
+
+    const orgProfs = await db
+      .select({
+        id: schema.professionalProfiles.id,
+        displayName: schema.professionalProfiles.displayName,
+      })
+      .from(schema.professionalProfiles)
+      .where(eq(schema.professionalProfiles.organizationId, organizationId));
+    const profByNorm = new Map(
+      orgProfs.map((p) => [normalizeSearchText(p.displayName), p.id]),
+    );
+
+    const orgLocs = await db
+      .select({ id: schema.locations.id, slug: schema.locations.slug })
+      .from(schema.locations)
+      .where(eq(schema.locations.organizationId, organizationId));
+    const locGoiabeiras = orgLocs.find((l) => l.slug === "goiabeiras");
+
+    const patriciaId = profByNorm.get("patricia");
+    const lucianaId = profByNorm.get("luciana");
+    const corteId = svcByNorm.get("corte feminino");
+    const escovaLisaId = svcByNorm.get("escova lisa");
+
+    if (patriciaId && corteId) {
+      await db.insert(schema.commissionRules).values({
+        organizationId,
+        scopeType: "professional_service",
+        locationId: null,
+        serviceId: corteId,
+        professionalProfileId: patriciaId,
+        ruleKind: "percentage",
+        rateBps: 5000,
+        fixedCents: null,
+        effectiveFrom,
+        effectiveUntil: null,
+        status: "active",
+        notes:
+          "Exceção demonstrativa 04E: 50% no Corte feminino para Patrícia (substitui padrão 40%, sem somar).",
+        version: 1,
+      });
+    }
+
+    if (lucianaId) {
+      const existingProfDef = await db
+        .select({ id: schema.commissionRules.id })
+        .from(schema.commissionRules)
+        .where(
+          and(
+            eq(schema.commissionRules.organizationId, organizationId),
+            eq(schema.commissionRules.scopeType, "professional_default"),
+            eq(schema.commissionRules.professionalProfileId, lucianaId),
+          ),
+        )
+        .limit(1);
+      if (existingProfDef.length === 0) {
+        await db.insert(schema.commissionRules).values({
+          organizationId,
+          scopeType: "professional_default",
+          locationId: null,
+          serviceId: null,
+          professionalProfileId: lucianaId,
+          ruleKind: "percentage",
+          rateBps: 3500,
+          fixedCents: null,
+          effectiveFrom,
+          effectiveUntil: null,
+          status: "active",
+          notes:
+            "Padrão geral demonstrativo 04E: 35% apenas quando o serviço não possui regra própria.",
+          version: 1,
+        });
+      }
+    }
+
+    if (locGoiabeiras && escovaLisaId) {
+      const existingUnitRule = await db
+        .select({ id: schema.commissionRules.id })
+        .from(schema.commissionRules)
+        .where(
+          and(
+            eq(schema.commissionRules.organizationId, organizationId),
+            eq(schema.commissionRules.scopeType, "service_default"),
+            eq(schema.commissionRules.locationId, locGoiabeiras.id),
+            eq(schema.commissionRules.serviceId, escovaLisaId),
+          ),
+        )
+        .limit(1);
+      if (existingUnitRule.length === 0) {
+        await db.insert(schema.commissionRules).values({
+          organizationId,
+          scopeType: "service_default",
+          locationId: locGoiabeiras.id,
+          serviceId: escovaLisaId,
+          professionalProfileId: null,
+          ruleKind: "percentage",
+          rateBps: 3800,
+          fixedCents: null,
+          effectiveFrom,
+          effectiveUntil: null,
+          status: "active",
+          notes:
+            "Regra exclusiva da Unidade Goiabeiras (38% vs 35% na Matriz) para demonstrar isolamento entre unidades.",
+          version: 1,
+        });
+      }
+    }
+  }
+
   // 3) Perfil personalizado opcional que concede APENAS `commissions:view_own` para a conta demo profissional (Luciana Prado)
   let [ownCommProfile] = await db
     .select({ id: schema.tenantAccessProfiles.id })

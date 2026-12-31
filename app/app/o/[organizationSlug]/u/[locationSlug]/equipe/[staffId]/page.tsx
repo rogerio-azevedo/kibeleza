@@ -3,14 +3,21 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { ProfessionalCommissionsSection } from "@/components/commissions/professional-commissions-section";
 import { TeamDetailManager } from "@/components/team/team-detail-manager";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { buttonVariants } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Skeleton } from "@/components/ui/skeleton";
 import { isDomainError } from "@/lib/errors";
+import { getTodayIsoInTimeZone } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
+import {
+  getOrganizationCommissionSettings,
+  listCommissionRules,
+} from "@/modules/commissions/service";
+import { listLocationServicesCatalog } from "@/modules/services/service";
 import type { TeamMemberDetailDTO } from "@/modules/team/schemas";
 import { getTeamMemberDetail } from "@/modules/team/service";
 
@@ -97,14 +104,64 @@ async function TeamDetailContent({
     );
   }
 
+  const canViewCommissions =
+    Boolean(member.professional) &&
+    (scope.permissions.includes("commissions:rules_manage") ||
+      scope.permissions.includes("commissions:view_all"));
+
+  const [commissionSettings, commissionRules, servicesCatalog] =
+    canViewCommissions
+      ? await Promise.all([
+          getOrganizationCommissionSettings({
+            actor,
+            organizationSlug,
+            locationSlug,
+          }),
+          listCommissionRules({
+            actor,
+            organizationSlug,
+            locationSlug,
+            includeInactive: true,
+          }),
+          listLocationServicesCatalog({
+            actor,
+            organizationSlug,
+            locationSlug,
+            includeInactive: true,
+          }),
+        ])
+      : [null, [], null];
+
   return (
-    <TeamDetailManager
-      organizationSlug={scope.organizationSlug}
-      locationSlug={scope.locationSlug}
-      canManage={scope.permissions.includes("team:manage")}
-      canInviteAccess={scope.permissions.includes("invitations:manage")}
-      member={member}
-    />
+    <div className="space-y-6">
+      <TeamDetailManager
+        organizationSlug={scope.organizationSlug}
+        locationSlug={scope.locationSlug}
+        canManage={scope.permissions.includes("team:manage")}
+        canInviteAccess={scope.permissions.includes("invitations:manage")}
+        member={member}
+      />
+      {canViewCommissions &&
+      member.professional &&
+      commissionSettings &&
+      servicesCatalog ? (
+        <ProfessionalCommissionsSection
+          organizationSlug={scope.organizationSlug}
+          locationSlug={scope.locationSlug}
+          locationId={scope.locationId}
+          locationName={scope.locationName}
+          todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
+          professionalProfileId={member.professional.id}
+          professionalDisplayName={member.professional.displayName}
+          canManageRules={scope.permissions.includes(
+            "commissions:rules_manage",
+          )}
+          settings={commissionSettings}
+          rules={commissionRules}
+          catalog={servicesCatalog}
+        />
+      ) : null}
+    </div>
   );
 }
 

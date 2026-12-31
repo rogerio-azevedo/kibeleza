@@ -111,6 +111,7 @@ async function ServicesPageContent({
     <ServicesAndAvailabilityManager
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
+      locationId={scope.locationId}
       locationName={scope.locationName}
       locationTimezone={scope.locationTimezone}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}

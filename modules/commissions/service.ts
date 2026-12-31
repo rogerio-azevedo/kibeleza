@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, isNull, lte, or } from "drizzle-orm";
+import { and, asc, desc, eq, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
   commissionEntries,
@@ -423,6 +423,10 @@ export async function createCommissionRule(
       }
     }
 
+    // Serializa mutações concorrentes no mesmo escopo exato para impedir vigências sobrepostas em corrida
+    const lockKey = `comm-rule:${scope.organizationId}:${data.scopeType}:${targetLocationId ?? "all"}:${targetServiceId ?? "none"}:${targetProfId ?? "none"}`;
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
     // Trava e verifica conflito de vigência ativa no mesmo escopo exato
     const sameScopeConditions = [
       eq(commissionRules.organizationId, scope.organizationId),
@@ -600,6 +604,9 @@ export async function updateCommissionRule(
     }
 
     if (nextStatus === "active") {
+      const lockKey = `comm-rule:${scope.organizationId}:${existing.scopeType}:${existing.locationId ?? "all"}:${existing.serviceId ?? "none"}:${existing.professionalProfileId ?? "none"}`;
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`);
+
       const sameScopeConditions = [
         eq(commissionRules.organizationId, scope.organizationId),
         eq(commissionRules.scopeType, existing.scopeType),

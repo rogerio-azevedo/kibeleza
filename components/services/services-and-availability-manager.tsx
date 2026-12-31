@@ -104,6 +104,7 @@ const selectClassName =
 export function ServicesAndAvailabilityManager({
   organizationSlug,
   locationSlug,
+  locationId,
   locationName,
   locationTimezone,
   todayIso,
@@ -119,6 +120,7 @@ export function ServicesAndAvailabilityManager({
 }: {
   organizationSlug: string;
   locationSlug: string;
+  locationId: string;
   locationName: string;
   locationTimezone: string;
   todayIso: string;
@@ -1357,19 +1359,23 @@ export function ServicesAndAvailabilityManager({
         </Card>
       ) : null}
 
-      {/* ABA 4 (RESTRITA): COMISSÃO PADRÃO POR SERVIÇO */}
+      {/* ABA 4 (RESTRITA): COMISSÃO PADRÃO E EXCEÇÕES POR SERVIÇO */}
       {activeTab === "commissions" &&
       canViewCommissions &&
       commissionSettings ? (
         <ServiceDefaultCommissionsTab
           organizationSlug={organizationSlug}
           locationSlug={locationSlug}
+          locationId={locationId}
           locationName={locationName}
           todayIso={todayIso}
           canManageRules={canManageCommissionRules}
           settings={commissionSettings}
           rules={commissionRules}
           services={catalog.services}
+          categories={catalog.categories}
+          professionalLinks={catalog.professionalLinks}
+          professionals={professionals}
         />
       ) : null}
 
