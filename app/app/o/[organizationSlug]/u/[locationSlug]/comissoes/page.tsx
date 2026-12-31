@@ -32,6 +32,7 @@ async function CommissionsPageContent({
     tipPage?: string;
     pageSize?: string;
     tab?: string;
+    showInactive?: string;
   }>;
 }) {
   const [{ organizationSlug, locationSlug }, sp] = await Promise.all([
@@ -101,12 +102,13 @@ async function CommissionsPageContent({
 
   return (
     <CommissionsReportManager
-      key={JSON.stringify(report.filters)}
+      key={JSON.stringify([report.filters, sp.showInactive === "1"])}
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       locationName={scope.locationName}
       locationTimezone={scope.locationTimezone}
       report={report}
+      initialShowInactive={sp.showInactive === "1"}
       initialTab={sp.tab === "entries" || sp.tab === "tips" || sp.tab === "payouts" ? sp.tab : "summary"}
     />
   );
@@ -128,6 +130,7 @@ export default function UnitCommissionsPage({
     tipPage?: string;
     pageSize?: string;
     tab?: string;
+    showInactive?: string;
   }>;
 }) {
   return (

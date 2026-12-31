@@ -204,10 +204,21 @@ export const adjustCommissionEntrySchema = z.object({
     .max(300),
 });
 
+export const payoutExpectationSchema = z.object({
+  id: z.string().uuid(),
+  amountCents: z.number().int().min(-2_147_483_648).max(2_147_483_647),
+  version: z.string().regex(/^[a-f0-9]{64}$/),
+}).strict();
+export type PayoutExpectation = z.infer<typeof payoutExpectationSchema>;
+
 export const createCommissionPayoutSchema = z.object({
   professionalProfileId: z.string().uuid(),
-  entryIds: z.array(z.string().uuid()).default([]),
-  tipIds: z.array(z.string().uuid()).default([]),
+  entryIds: z.array(z.string().uuid()).max(1000).default([]),
+  tipIds: z.array(z.string().uuid()).max(1000).default([]),
+  // Opcionais apenas na decodificação para devolver 409 amigável a clientes antigos;
+  // o serviço exige expectativas completas antes de qualquer repasse.
+  expectedEntries: z.array(payoutExpectationSchema).max(1000).optional(),
+  expectedTips: z.array(payoutExpectationSchema).max(1000).optional(),
   paymentReference: z.string().trim().max(120).nullable().optional(),
   notes: z.string().trim().max(300).nullable().optional(),
 });
@@ -243,6 +254,7 @@ export type CommissionRuleDTO = {
 
 export type CommissionEntryDTO = {
   id: string;
+  payoutVersion: string;
   commandId: string;
   commandNumber: number;
   commandItemId: string;
@@ -280,6 +292,7 @@ export type CommissionEntryDTO = {
 
 export type TipPayoutEntryDTO = {
   id: string;
+  payoutVersion: string;
   commandId: string;
   commandNumber: number;
   commandItemId: string;
@@ -310,6 +323,7 @@ export type CommissionPayoutDTO = {
 
 export type CommissionProfessionalSummaryDTO = {
   professionalProfileId: string;
+  isActiveInUnit: boolean;
   professionalName: string;
   servicesCount: number;
   unconfiguredCount: number;
@@ -368,7 +382,7 @@ export type CommissionsReportDTO = {
   tips: TipPayoutEntryDTO[];
   payouts: CommissionPayoutDTO[];
   rules: CommissionRuleDTO[];
-  professionals: Array<{ id: string; displayName: string }>;
+  professionals: Array<{ id: string; displayName: string; isActiveInUnit: boolean }>;
   services: Array<{ id: string; name: string; priceCents: number | null }>;
 };
 
