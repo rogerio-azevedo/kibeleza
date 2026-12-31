@@ -889,17 +889,17 @@ export function TeamDirectory({
             <Table aria-label="Lista de equipe e profissionais">
               <TableHeader>
                 <TableRow className="hover:bg-transparent">
-                  <TableHead className="px-3">Membro</TableHead>
-                  <TableHead className="px-3">Atuação</TableHead>
-                  <TableHead className="px-3">Celular</TableHead>
-                  <TableHead className="hidden xl:table-cell px-3">
+                  <TableHead className="px-2.5">Membro</TableHead>
+                  <TableHead className="px-2.5">Atuação</TableHead>
+                  <TableHead className="px-2.5">Celular</TableHead>
+                  <TableHead className="hidden 2xl:table-cell px-2.5">
                     Unidades
                   </TableHead>
-                  <TableHead className="hidden xl:table-cell px-3">
+                  <TableHead className="hidden xl:table-cell px-2.5">
                     Acesso
                   </TableHead>
-                  <TableHead className="px-3">Situação</TableHead>
-                  <TableHead className="px-3 text-right">Ações</TableHead>
+                  <TableHead className="px-2.5">Situação</TableHead>
+                  <TableHead className="px-2.5 text-right">Ações</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -923,7 +923,7 @@ export function TeamDirectory({
 
                   return (
                     <TableRow key={member.id}>
-                      <TableCell className="px-3 py-1.5 max-w-[260px]">
+                      <TableCell className="px-2.5 py-1.5 max-w-[230px] 2xl:max-w-[270px]">
                         <div className="min-w-0">
                           <Link
                             href={`${unitBase}/equipe/${member.id}`}
@@ -940,13 +940,14 @@ export function TeamDirectory({
                               {subtitleParts.join(" · ")}
                             </p>
                           ) : null}
-                          <div className="xl:hidden flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                            {locationsLabel ? (
+                          <div className="2xl:hidden flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                            {locationsLabel &&
+                            initialLocationFilter === "all_org" ? (
                               <span className="truncate max-w-[180px]">
                                 {locationsLabel}
                               </span>
                             ) : null}
-                            <span className="whitespace-nowrap">
+                            <span className="xl:hidden whitespace-nowrap">
                               {member.hasLinkedUserAccount
                                 ? "Com acesso"
                                 : "Sem login"}
@@ -955,12 +956,12 @@ export function TeamDirectory({
                         </div>
                       </TableCell>
 
-                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                         {profActive && swatch ? (
                           <span
                             title={`Profissional na agenda: ${member.professional!.displayName}`}
                             className={cn(
-                              "inline-flex max-w-[165px] items-center gap-1.5 rounded-full border px-2 py-0 text-[11px] font-medium leading-5",
+                              "inline-flex max-w-[140px] items-center gap-1 rounded-full border px-2 py-0 text-[11px] font-medium leading-5",
                               swatch.badge,
                             )}
                           >
@@ -983,7 +984,7 @@ export function TeamDirectory({
                         )}
                       </TableCell>
 
-                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                         <span
                           className={cn(
                             "inline-flex items-center gap-1.5 text-sm tabular-nums",
@@ -1005,7 +1006,7 @@ export function TeamDirectory({
                         </span>
                       </TableCell>
 
-                      <TableCell className="hidden xl:table-cell px-3 py-1.5 max-w-[160px]">
+                      <TableCell className="hidden 2xl:table-cell px-2.5 py-1.5 max-w-[150px]">
                         {locationsLabel ? (
                           <span
                             className="block truncate text-xs text-muted-foreground"
@@ -1023,7 +1024,7 @@ export function TeamDirectory({
                         )}
                       </TableCell>
 
-                      <TableCell className="hidden xl:table-cell px-3 py-1.5 whitespace-nowrap">
+                      <TableCell className="hidden xl:table-cell px-2.5 py-1.5 whitespace-nowrap">
                         {member.hasLinkedUserAccount ? (
                           <Badge
                             variant="info"
@@ -1046,8 +1047,8 @@ export function TeamDirectory({
                         )}
                       </TableCell>
 
-                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
-                        <div className="inline-flex flex-wrap items-center gap-1.5">
+                      <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
+                        <div className="inline-flex flex-wrap items-center gap-1">
                           {member.status === "active" ? (
                             <Badge
                               variant="success"
@@ -1080,7 +1081,7 @@ export function TeamDirectory({
                         </div>
                       </TableCell>
 
-                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap w-[1%]">
+                      <TableCell className="px-2.5 py-1.5 text-right whitespace-nowrap w-[1%]">
                         <div className="inline-flex items-center justify-end gap-1">
                           <Link
                             href={`${unitBase}/equipe/${member.id}`}
@@ -1089,7 +1090,7 @@ export function TeamDirectory({
                                 variant: "outline",
                                 size: "sm",
                               }),
-                              "min-h-8 h-8 px-2.5",
+                              "min-h-8 h-8 px-2",
                             )}
                           >
                             <span>Abrir ficha</span>
@@ -1103,7 +1104,7 @@ export function TeamDirectory({
                             <Button
                               variant="ghost"
                               size="sm"
-                              className="min-h-8 h-8 px-2.5 text-muted-foreground hover:text-foreground"
+                              className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
                               aria-label={
                                 member.status === "active"
                                   ? `Inativar ${member.fullName}`

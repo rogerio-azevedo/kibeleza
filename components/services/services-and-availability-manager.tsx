@@ -911,17 +911,17 @@ export function ServicesAndAvailabilityManager({
                 <Table aria-label="Catálogo de serviços">
                   <TableHeader>
                     <TableRow className="hover:bg-transparent">
-                      <TableHead className="px-3">Serviço</TableHead>
-                      <TableHead className="hidden lg:table-cell px-3">
+                      <TableHead className="px-2.5">Serviço</TableHead>
+                      <TableHead className="hidden lg:table-cell px-2.5">
                         Categoria
                       </TableHead>
-                      <TableHead className="px-3">Duração</TableHead>
-                      <TableHead className="px-3 text-right">Preço</TableHead>
-                      <TableHead className="hidden xl:table-cell px-3">
+                      <TableHead className="px-2.5">Duração</TableHead>
+                      <TableHead className="px-2.5 text-right">Preço</TableHead>
+                      <TableHead className="hidden 2xl:table-cell px-2.5">
                         Profissionais
                       </TableHead>
-                      <TableHead className="px-3">Situação</TableHead>
-                      <TableHead className="px-3 text-right">Ações</TableHead>
+                      <TableHead className="px-2.5">Situação</TableHead>
+                      <TableHead className="px-2.5 text-right">Ações</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -932,7 +932,7 @@ export function ServicesAndAvailabilityManager({
                           <TableRow
                             data-state={isExpanded ? "selected" : undefined}
                           >
-                            <TableCell className="px-3 py-1.5 max-w-[300px]">
+                            <TableCell className="px-2.5 py-1.5 max-w-[360px]">
                               <div className="min-w-0">
                                 <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                                   <span
@@ -974,7 +974,7 @@ export function ServicesAndAvailabilityManager({
                               </div>
                             </TableCell>
 
-                            <TableCell className="hidden lg:table-cell px-3 py-1.5 whitespace-nowrap">
+                            <TableCell className="hidden lg:table-cell px-2.5 py-1.5 whitespace-nowrap">
                               {svc.categoryName ? (
                                 <Badge
                                   variant="secondary"
@@ -992,7 +992,7 @@ export function ServicesAndAvailabilityManager({
                               )}
                             </TableCell>
 
-                            <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                               <span className="inline-flex items-center gap-1 text-sm tabular-nums text-foreground/90">
                                 <Clock
                                   className="h-3.5 w-3.5 shrink-0 text-primary/80"
@@ -1002,17 +1002,17 @@ export function ServicesAndAvailabilityManager({
                               </span>
                             </TableCell>
 
-                            <TableCell className="px-3 py-1.5 whitespace-nowrap text-right font-medium tabular-nums">
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap text-right font-medium tabular-nums">
                               {formatPriceCentsPtBr(svc.priceCents)}
                             </TableCell>
 
-                            <TableCell className="hidden xl:table-cell px-3 py-1.5 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                            <TableCell className="hidden 2xl:table-cell px-2.5 py-1.5 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
                               {svc.enabledProfessionalsCount === 1
                                 ? "1 habilitado"
                                 : `${svc.enabledProfessionalsCount} habilitados`}
                             </TableCell>
 
-                            <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                            <TableCell className="px-2.5 py-1.5 whitespace-nowrap">
                               {svc.status === "active" ? (
                                 <Badge
                                   variant="success"
@@ -1038,13 +1038,13 @@ export function ServicesAndAvailabilityManager({
                               )}
                             </TableCell>
 
-                            <TableCell className="px-3 py-1.5 text-right whitespace-nowrap w-[1%]">
+                            <TableCell className="px-2.5 py-1.5 text-right whitespace-nowrap w-[1%]">
                               <div className="inline-flex items-center justify-end gap-1">
                                 <Button
                                   variant={isExpanded ? "secondary" : "outline"}
                                   size="sm"
                                   aria-expanded={isExpanded}
-                                  className="min-h-8 h-8 px-2.5"
+                                  className="min-h-8 h-8 px-2"
                                   onClick={() =>
                                     setExpandedServiceId(
                                       isExpanded ? null : svc.id,
@@ -1057,7 +1057,7 @@ export function ServicesAndAvailabilityManager({
                                   />
                                   <span>
                                     Profissionais
-                                    <span className="xl:hidden">
+                                    <span className="2xl:hidden">
                                       {" "}
                                       ({svc.enabledProfessionalsCount})
                                     </span>
@@ -1080,7 +1080,7 @@ export function ServicesAndAvailabilityManager({
                                     <Button
                                       variant="ghost"
                                       size="sm"
-                                      className="min-h-8 h-8 px-2.5 text-muted-foreground hover:text-foreground"
+                                      className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
                                       aria-label={`Editar ${svc.name}`}
                                       onClick={() => openEditService(svc)}
                                     >
@@ -1093,7 +1093,7 @@ export function ServicesAndAvailabilityManager({
                                     <Button
                                       variant="ghost"
                                       size="sm"
-                                      className="min-h-8 h-8 px-2.5 text-muted-foreground hover:text-foreground"
+                                      className="min-h-8 h-8 px-2 text-muted-foreground hover:text-foreground"
                                       aria-label={
                                         svc.status === "active"
                                           ? `Inativar ${svc.name}`
