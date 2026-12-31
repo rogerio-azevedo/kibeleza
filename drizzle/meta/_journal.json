@@ -99,6 +99,13 @@
       "when": 1798683099158,
       "tag": "0013_produtos_estoque",
       "breakpoints": true
+    },
+    {
+      "idx": 14,
+      "version": "7",
+      "when": 1798684021129,
+      "tag": "0014_emissores_faturamento_fiscal",
+      "breakpoints": true
     }
   ]
 }

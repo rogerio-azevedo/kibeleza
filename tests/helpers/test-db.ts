@@ -50,6 +50,19 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "fiscal_notifications",
+        "fiscal_artifacts",
+        "fiscal_events",
+        "fiscal_attempts",
+        "fiscal_jobs",
+        "fiscal_document_items",
+        "fiscal_documents",
+        "fiscal_sequences",
+        "fiscal_product_profiles",
+        "fiscal_service_profiles",
+        "fiscal_certificates",
+        "fiscal_issuer_locations",
+        "fiscal_issuers",
         "service_material_templates",
         "inventory_counts",
         "stock_movements",

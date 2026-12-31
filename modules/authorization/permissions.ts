@@ -56,6 +56,12 @@ export const PERMISSION_CODES = [
   "commissions:rules_manage",
   "commissions:payout_manage",
   "commissions:adjust",
+  "fiscal:view",
+  "fiscal:issuers_manage",
+  "fiscal:tax_config_manage",
+  "fiscal:emit",
+  "fiscal:reprocess",
+  "fiscal:cancel",
   "profile:view_own",
 ] as const;
 
@@ -134,6 +140,12 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commissions:rules_manage",
     "commissions:payout_manage",
     "commissions:adjust",
+    "fiscal:view",
+    "fiscal:issuers_manage",
+    "fiscal:tax_config_manage",
+    "fiscal:emit",
+    "fiscal:reprocess",
+    "fiscal:cancel",
     "profile:view_own",
   ],
   gestor: [
@@ -178,6 +190,11 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "commissions:rules_manage",
     "commissions:payout_manage",
     "commissions:adjust",
+    "fiscal:view",
+    "fiscal:tax_config_manage",
+    "fiscal:emit",
+    "fiscal:reprocess",
+    "fiscal:cancel",
     "profile:view_own",
   ],
   recepcionista: [
@@ -196,6 +213,7 @@ export const ROLE_PERMISSIONS: Record<RoleCode, readonly PermissionCode[]> = {
     "payments:record",
     "commands:close",
     "cash:operate",
+    "fiscal:emit",
     "profile:view_own",
   ],
   profissional: ["operations:view", "schedule:view_own", "profile:view_own"],
@@ -262,6 +280,12 @@ export const LOCATION_SCOPE_PERMISSIONS: ReadonlySet<PermissionCode> =
     "commissions:rules_manage",
     "commissions:payout_manage",
     "commissions:adjust",
+    "fiscal:view",
+    "fiscal:issuers_manage",
+    "fiscal:tax_config_manage",
+    "fiscal:emit",
+    "fiscal:reprocess",
+    "fiscal:cancel",
     "profile:view_own",
   ]);
 
@@ -674,6 +698,44 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           label: "Registrar ajustes compensatórios de comissão",
           description:
             "Permite lançar ajustes compensatórios com motivo obrigatório preservando o snapshot original.",
+        },
+      ],
+    },
+    {
+      id: "fiscal",
+      label: "Faturamento fiscal e notas",
+      description:
+        "Permissões granulares de consulta fiscal, tributação, solicitação de emissão, reprocessamento e cancelamento (certificado A1 restrito ao proprietário).",
+      permissions: [
+        {
+          code: "fiscal:view",
+          label: "Visualizar central fiscal, XML e PDF",
+          description:
+            "Permite consultar fila fiscal, documentos emitidos, pendências e baixar XML/DANFSe/DANFE da unidade.",
+        },
+        {
+          code: "fiscal:tax_config_manage",
+          label: "Configurar perfis tributários de serviços e produtos",
+          description:
+            "Permite configurar CNAE, cTribNac, NBS, ISS, IBS/CBS, NCM, CEST, CFOP e CSOSN.",
+        },
+        {
+          code: "fiscal:emit",
+          label: "Solicitar emissão fiscal no fechamento",
+          description:
+            "Permite disparar fila fiscal de NFS-e / NFC-e / NF-e na comanda quando habilitada no emissor.",
+        },
+        {
+          code: "fiscal:reprocess",
+          label: "Consultar autoridade e reprocessar pendências fiscais",
+          description:
+            "Permite consultar situação, corrigir dados tratáveis e reenviar documentos rejeitados sem duplicar venda.",
+        },
+        {
+          code: "fiscal:cancel",
+          label: "Solicitar cancelamento de documentos fiscais",
+          description:
+            "Permite solicitar cancelamento formal com motivo obrigatório junto à autoridade fiscal.",
         },
       ],
     },

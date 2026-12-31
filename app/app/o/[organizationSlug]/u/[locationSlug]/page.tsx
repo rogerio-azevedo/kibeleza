@@ -95,6 +95,12 @@ const permissionFriendlyLabels: Record<PermissionCode, string> = {
   "commissions:rules_manage": "Configurar regras e política de comissionamento",
   "commissions:payout_manage": "Registrar repasses e baixas manuais de comissão",
   "commissions:adjust": "Registrar ajustes compensatórios de comissão",
+  "fiscal:view": "Consultar central fiscal, notas autorizadas, XML e PDF",
+  "fiscal:issuers_manage": "Configurar estabelecimentos emissores e certificado digital A1",
+  "fiscal:tax_config_manage": "Configurar perfis tributários de serviços e mercadorias",
+  "fiscal:emit": "Solicitar emissão fiscal no fechamento de comanda",
+  "fiscal:reprocess": "Consultar autoridade, corrigir pendências e reprocessar notas",
+  "fiscal:cancel": "Solicitar cancelamento formal de documentos fiscais",
   "profile:view_own": "Próprio perfil operacional",
 };
 

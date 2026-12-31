@@ -67,6 +67,20 @@ export const AUDIT_ACTIONS = [
   "inventory.count_resolved",
   "inventory.minimum_updated",
   "inventory.service_material_updated",
+  "fiscal.issuer_created",
+  "fiscal.issuer_updated",
+  "fiscal.issuer_location_bound",
+  "fiscal.certificate_uploaded",
+  "fiscal.certificate_tested",
+  "fiscal.service_profile_saved",
+  "fiscal.product_profile_saved",
+  "fiscal.document_enqueued",
+  "fiscal.document_authorized",
+  "fiscal.document_rejected",
+  "fiscal.document_reconciled",
+  "fiscal.document_reprocessed",
+  "fiscal.document_cancelled",
+  "fiscal.artifact_downloaded",
   "command.opened",
   "command.appointment_linked",
   "command.item_added",
@@ -114,7 +128,7 @@ export const AUDIT_ACTIONS = [
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];
 
 const FORBIDDEN_METADATA_KEY_PATTERN =
-  /(password|senha|secret|segredo|token|cookie|authorization|cpf|rg|phone|telefone|celular|email)/i;
+  /(password|senha|passphrase|secret|segredo|token|cookie|authorization|cpf|rg|phone|telefone|celular|email|pfx|privatekey|keypem|csc|ciphertext)/i;
 
 export function sanitizeAuditMetadata(
   raw?: Record<string, unknown>,
