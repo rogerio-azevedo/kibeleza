@@ -1,3 +1,6 @@
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { analyzeMigrationSources } from "./analyzer";
 import { formatAggregatedReportHuman, parseCliArgs } from "./cli-runner";
@@ -14,6 +17,10 @@ import {
   parseLegacyCalendarDate,
 } from "./normalizers";
 import { loadSourceBuffer } from "./reader";
+import {
+  escapeExcelCsvCell,
+  exportLocalDecisionReviewFiles,
+} from "./review-exporter";
 import {
   buildSyntheticXlsxBuffer,
   makeSyntheticValidCpf,
@@ -824,5 +831,112 @@ describe("05A.5 — Validação de argumentos e travas de segurança da CLI", ()
         "fake.json",
       ]),
     ).toThrow(/--offline/i);
+  });
+
+  it("separa pendências em CSVs locais prontos para Excel (BOM + anti-fórmula) e segura removidos com --hold-removed", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "kibeleza-05a-rev-"));
+    try {
+      const plan = analyzeMigrationSources({
+        holdRemoved: true,
+        sources: {
+          customers_active: {
+            primary: loadSourceBuffer({
+              dataset: "customers_active",
+              filename: "ca.json",
+              buffer: Buffer.from(
+                JSON.stringify([
+                  { Codigo: "1", Nome: "Cliente Normal", DDI: "55", Celular: "(65) 99000-0001" },
+                  { Codigo: "2", Nome: "=ClienteFormula", DDI: "55", Celular: "990000002" },
+                  { Codigo: "3", Nome: "Duplicado A", DDI: "55", Celular: "(65) 99000-0003" },
+                  { Codigo: "4", Nome: "Duplicado A", DDI: "55", Celular: "(65) 99000-0003" },
+                ]),
+                "utf8",
+              ),
+            }),
+          },
+          customers_removed: {
+            primary: loadSourceBuffer({
+              dataset: "customers_removed",
+              filename: "cr.json",
+              buffer: Buffer.from(
+                JSON.stringify([
+                  { Pes_Codigo: "99", Nome: "Cliente Removido", DDI: "55", Celular: "(65) 99000-0099" },
+                ]),
+                "utf8",
+              ),
+            }),
+          },
+          professionals_active: {
+            primary: loadSourceBuffer({
+              dataset: "professionals_active",
+              filename: "pa.json",
+              buffer: Buffer.from(
+                JSON.stringify([
+                  { Pes_Codigo: "201", Nome: "Prof Gestor", Apelido: "Gest", Celular: "(65) 99000-0201", Gestor: "Sim" },
+                ]),
+                "utf8",
+              ),
+            }),
+          },
+          services: {
+            primary: loadSourceBuffer({
+              dataset: "services",
+              filename: "sv.json",
+              buffer: Buffer.from(
+                JSON.stringify([
+                  { Ser_Codigo: "301", Descricao: "Escova 60", Valor: "80,00", Tempo: "45", Comissao: "60" },
+                  { Ser_Codigo: "302", Descricao: "Servico 100", Valor: "120,00", Tempo: "60", Comissao: "100" },
+                  { Ser_Codigo: "303", Descricao: "Servico Sem Comissao", Valor: "50,00", Tempo: "30", Comissao: "" },
+                ]),
+                "utf8",
+              ),
+            }),
+          },
+        },
+      });
+
+      // Com holdRemoved=true, o cliente removido fica retido em conflict_requires_review
+      expect(
+        plan.report.reasonCodeHistogram[
+          REASON_CODES.REMOVED_HELD_FOR_LATER_DECISION
+        ],
+      ).toBe(1);
+
+      const summary = await exportLocalDecisionReviewFiles({
+        plan,
+        outputDir: tmpDir,
+      });
+
+      // Resumo agregado retornado para stdout não contém PII
+      const summaryJson = JSON.stringify(summary);
+      expect(summaryJson).not.toContain("ClienteFormula");
+      expect(summaryJson).not.toContain("Duplicado A");
+      expect(summaryJson).not.toContain("Prof Gestor");
+      expect(summary.counts.customersInvalidPhoneOrCpf).toBe(1);
+      expect(summary.counts.customersDuplicateTupleDistinctId).toBe(2);
+      expect(summary.counts.customersOtherConflicts).toBe(1); // o removido segurado
+      expect(summary.counts.professionalsForReview).toBe(1);
+      expect(summary.counts.servicesForReview).toBe(2); // 100% + vazia
+
+      // CSV tem BOM UTF-8 e neutralização contra injeção de fórmula
+      const custCsv = await readFile(
+        path.join(tmpDir, "clientes_decisao_pendente.csv"),
+        "utf8",
+      );
+      expect(custCsv.startsWith("\uFEFF")).toBe(true);
+      expect(custCsv).toContain("'=ClienteFormula");
+      expect(custCsv).not.toContain("Cliente Normal"); // cliente sem pendência não polui a lista!
+      expect(escapeExcelCsvCell("+SUM(A1:A2)")).toBe("'+SUM(A1:A2)");
+
+      const svcCsv = await readFile(
+        path.join(tmpDir, "servicos_comissao_revisao.csv"),
+        "utf8",
+      );
+      expect(svcCsv).toContain("Servico 100");
+      expect(svcCsv).toContain("Servico Sem Comissao");
+      expect(svcCsv).not.toContain("Escova 60");
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
   });
 });

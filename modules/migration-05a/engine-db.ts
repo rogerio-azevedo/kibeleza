@@ -74,6 +74,7 @@ export type MigrationScope = {
 export type ApplyMigrationOptions = {
   approveUpdates?: boolean;
   allowDemoOrganization?: boolean;
+  holdRemoved?: boolean;
   confirmedCommissionPolicy?: {
     createServiceDefaultRules: boolean;
     effectiveFrom: string;
@@ -399,6 +400,7 @@ export async function executePreviewForScope(
     scope: MigrationScope;
     sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
     referenceDate?: Date;
+    holdRemoved?: boolean;
   },
 ): Promise<AnalyzedMigrationPlan> {
   const snapshot = await loadExistingTenantSnapshot(
@@ -410,6 +412,7 @@ export async function executePreviewForScope(
     existingTenant: snapshot,
     timezone: params.scope.locationTimezone,
     referenceDate: params.referenceDate,
+    holdRemoved: params.holdRemoved,
   });
 }
 
@@ -419,6 +422,7 @@ export async function executeStageForScope(
     scope: MigrationScope;
     sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
     referenceDate?: Date;
+    holdRemoved?: boolean;
   },
 ): Promise<{ batchId: string; plan: AnalyzedMigrationPlan }> {
   return db.transaction(async (tx) => {
@@ -432,6 +436,7 @@ export async function executeStageForScope(
       existingTenant: snapshot,
       timezone: params.scope.locationTimezone,
       referenceDate: params.referenceDate,
+      holdRemoved: params.holdRemoved,
     });
 
     const [batch] = await tx
@@ -1607,6 +1612,7 @@ export async function executeApplyForScope(
       existingTenant: snapshot,
       timezone: params.scope.locationTimezone,
       referenceDate: params.referenceDate,
+      holdRemoved: params.options?.holdRemoved,
     });
 
     const [alreadyAppliedBatch] = await tx

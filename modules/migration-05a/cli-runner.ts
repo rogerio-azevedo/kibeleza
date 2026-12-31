@@ -10,6 +10,7 @@ import { formatCurrencyCentsPtBr } from "@/lib/money";
 import {
   analyzeMigrationSources,
   type AggregatedPreviewReport,
+  type AnalyzedMigrationPlan,
   type DatasetSourcePair,
 } from "./analyzer";
 import { DEFAULT_LEGACY_TIMEZONE } from "./constants";
@@ -23,6 +24,10 @@ import {
   type RollbackMigrationResultDTO,
 } from "./engine-db";
 import { loadSourceFileFromDisk } from "./reader";
+import {
+  exportLocalDecisionReviewFiles,
+  type LocalReviewExportSummary,
+} from "./review-exporter";
 
 export type CliMode = "dry_run" | "stage" | "apply" | "rollback";
 
@@ -36,6 +41,8 @@ export type ParsedCliArgs = {
   databaseUrl: string;
   json: boolean;
   outputReportPath: string | null;
+  exportReviewDir: string | null;
+  holdRemoved: boolean;
   confirmLocalWrite: boolean;
   allowDemoOrg: boolean;
   approveUpdates: boolean;
@@ -51,6 +58,7 @@ export type CliExecutionOutput = {
   locationSlug: string;
   wroteToDatabase: boolean;
   report?: AggregatedPreviewReport;
+  reviewExport?: LocalReviewExportSummary;
   batchId?: string;
   alreadyApplied?: boolean;
   executionCounts?: ApplyMigrationResultDTO["executionCounts"];
@@ -91,6 +99,8 @@ OPÇÕES ADICIONAIS:
   --database-url <url>           Sobrescreve DATABASE_URL (somente localhost/127.0.0.1)
   --json                         Imprime relatório estritamente agregado em JSON (zero PII)
   --output-report <path>         Salva relatório agregado JSON em arquivo local
+  --export-review-dir <dir>      Salva CSVs privados locais (ex.: data/reports/revisao_05a) com itens para decisão humana (zero PII no stdout)
+  --hold-removed                 Segura clientes/profissionais removidos para decisão posterior (não importa)
   --approve-updates              Permite atualizar registros já mapeados cujo conteúdo mudou
   --allow-demo-org               Permite inspecionar/executar em slug demo local (bloqueado por padrão)
   --help, -h                     Exibe esta ajuda
@@ -117,6 +127,8 @@ export function parseCliArgs(
   let databaseUrl = env.DATABASE_URL ?? "";
   let json = false;
   let outputReportPath: string | null = null;
+  let exportReviewDir: string | null = null;
+  let holdRemoved = false;
   let confirmLocalWrite = false;
   let allowDemoOrg = false;
   let approveUpdates = false;
@@ -187,6 +199,13 @@ export function parseCliArgs(
       case "--output-report":
         outputReportPath = requireNextValue(argv, i, arg).trim();
         i += 1;
+        break;
+      case "--export-review-dir":
+        exportReviewDir = requireNextValue(argv, i, arg).trim();
+        i += 1;
+        break;
+      case "--hold-removed":
+        holdRemoved = true;
         break;
       case "--confirm-local-write":
         confirmLocalWrite = true;
@@ -265,6 +284,8 @@ export function parseCliArgs(
       databaseUrl,
       json,
       outputReportPath,
+      exportReviewDir,
+      holdRemoved,
       confirmLocalWrite,
       allowDemoOrg,
       approveUpdates,
@@ -330,6 +351,8 @@ export function parseCliArgs(
     databaseUrl,
     json,
     outputReportPath,
+    exportReviewDir,
+    holdRemoved,
     confirmLocalWrite,
     allowDemoOrg,
     approveUpdates,
@@ -525,6 +548,14 @@ export function formatAggregatedReportHuman(output: CliExecutionOutput): string 
     }
   }
 
+  if (output.reviewExport) {
+    lines.push("");
+    lines.push("--- Planilhas Locais Separadas para Decisão (pasta privada local, ZERO PII no terminal) ---");
+    for (const f of output.reviewExport.filesWritten) {
+      lines.push(`  • ${f.filename}: ${f.rowCount} linha(s) — ${f.purpose}`);
+    }
+  }
+
   if (r.gapsAndBlockers.length > 0) {
     lines.push("");
     lines.push("--- Lacunas e Bloqueadores Identificados ---");
@@ -569,13 +600,16 @@ export async function runMigration05ACli(
   }
 
   let output: CliExecutionOutput;
+  let analyzedPlanForReview: AnalyzedMigrationPlan | null = null;
 
   if (parsed.offline) {
     const sources = await loadAllSourcesFromArgs(parsed);
     const analyzed = analyzeMigrationSources({
       sources,
       timezone: parsed.timezone,
+      holdRemoved: parsed.holdRemoved,
     });
+    analyzedPlanForReview = analyzed;
     output = {
       mode: "dry_run",
       offline: true,
@@ -624,7 +658,9 @@ export async function runMigration05ACli(
           const analyzed = await executePreviewForScope(db, {
             scope,
             sources,
+            holdRemoved: parsed.holdRemoved,
           });
+          analyzedPlanForReview = analyzed;
           output = {
             mode: "dry_run",
             offline: false,
@@ -637,7 +673,9 @@ export async function runMigration05ACli(
           const staged = await executeStageForScope(db, {
             scope,
             sources,
+            holdRemoved: parsed.holdRemoved,
           });
+          analyzedPlanForReview = staged.plan;
           output = {
             mode: "stage",
             offline: false,
@@ -654,6 +692,7 @@ export async function runMigration05ACli(
             options: {
               approveUpdates: parsed.approveUpdates,
               allowDemoOrganization: parsed.allowDemoOrg,
+              holdRemoved: parsed.holdRemoved,
             },
           });
           output = {
@@ -672,6 +711,13 @@ export async function runMigration05ACli(
     } finally {
       await pool.end();
     }
+  }
+
+  if (parsed.exportReviewDir && analyzedPlanForReview) {
+    output.reviewExport = await exportLocalDecisionReviewFiles({
+      plan: analyzedPlanForReview,
+      outputDir: parsed.exportReviewDir,
+    });
   }
 
   if (parsed.outputReportPath) {

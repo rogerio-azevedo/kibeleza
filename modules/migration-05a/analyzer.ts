@@ -749,10 +749,12 @@ export function analyzeMigrationSources(params: {
   existingTenant?: ExistingTenantSnapshot;
   timezone?: string;
   referenceDate?: Date;
+  holdRemoved?: boolean;
 }): AnalyzedMigrationPlan {
   const timezone = params.timezone ?? DEFAULT_LEGACY_TIMEZONE;
   const referenceDate = params.referenceDate ?? new Date();
   const existing = params.existingTenant ?? createEmptyTenantSnapshot();
+  const holdRemoved = Boolean(params.holdRemoved);
 
   const presentDatasets = (
     Object.keys(params.sources) as LegacyDataset[]
@@ -1141,6 +1143,9 @@ export function analyzeMigrationSources(params: {
 
       if (isRemoved) {
         addReason(reasons, REASON_CODES.REMOVED_CUSTOMER_PRESERVED_INACTIVE);
+        if (holdRemoved) {
+          addReason(reasons, REASON_CODES.REMOVED_HELD_FOR_LATER_DECISION);
+        }
       }
 
       const normalizedPayload: NormalizedCustomerPayload = {
@@ -1225,6 +1230,8 @@ export function analyzeMigrationSources(params: {
         classification = "duplicate_in_batch";
       } else if (hasHardDataError) {
         classification = "invalid_data";
+      } else if (isRemoved && holdRemoved) {
+        classification = "conflict_requires_review";
       } else if (existingMapping && existingMapping.targetEntityId) {
         existingTargetEntityId = existingMapping.targetEntityId;
         if (existingMapping.rowFingerprint === rowFingerprint) {
@@ -1635,6 +1642,9 @@ export function analyzeMigrationSources(params: {
       addReason(reasons, REASON_CODES.SCHEDULE_AND_SERVICES_PENDING_CONFIRMATION);
       if (isRemoved) {
         addReason(reasons, REASON_CODES.REMOVED_PROFESSIONAL_PRESERVED_INACTIVE);
+        if (holdRemoved) {
+          addReason(reasons, REASON_CODES.REMOVED_HELD_FOR_LATER_DECISION);
+        }
       }
 
       let matchedPersonId: string | null = null;
@@ -1698,6 +1708,8 @@ export function analyzeMigrationSources(params: {
         classification = "duplicate_in_batch";
       } else if (hasHardDataError) {
         classification = "invalid_data";
+      } else if (isRemoved && holdRemoved) {
+        classification = "conflict_requires_review";
       } else if (existingMapping && existingMapping.targetEntityId) {
         existingTargetEntityId = existingMapping.targetEntityId;
         if (existingMapping.rowFingerprint === rowFingerprint) {

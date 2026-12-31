@@ -17,6 +17,25 @@ Este guia documenta o uso local e seguro da CLI `migrate:05a` (Plano 05A, etapas
 
 ## Comandos de dry-run offline para execução local (saída agregada, zero PII)
 
+### 0) Rodada 1 focada (decisão de 31/12): somente Clientes Ativos, Profissionais Ativos e Serviços + planilhas locais de pendências para decisão
+
+```bash
+npm run migrate:05a -- \
+  --offline \
+  --org escovato \
+  --location matriz \
+  --customers-active data/raw/clientes_ativos_2026-12-30_2253.xlsx \
+  --customers-active-ids data/staging/clientes_ativos_ids_completo_2026-12-30.json \
+  --professionals-active data/raw/profissionais_ativos_2026-12-30_2253.xlsx \
+  --professionals-active-ids data/staging/profissionais_ativos_ids_2026-12-30.json \
+  --services data/raw/servicos_2026-12-30_2254.xlsx \
+  --services-ids data/staging/servicos_ids_2026-12-30.json \
+  --export-review-dir data/reports/revisao_05a \
+  --output-report data/reports/dry_run_05a_rodada1_agregado.json
+```
+
+> Os arquivos CSV separados (`clientes_decisao_pendente.csv`, `profissionais_revisao.csv` e `servicos_comissao_revisao.csv`) são salvos **exclusivamente** em `data/reports/revisao_05a/` (pasta privada ignorada pelo Git e empacotamento), prontos para abrir no Excel sem exibir nenhum dado pessoal no terminal. Removidos, pacotes, combos e vendas de pacotes ficam segurados para a Rodada 2 (e também podem ser retidos explicitamente com `--hold-removed`).
+
 ### 1) Dry-run offline completo (planilhas `data/raw/` + IDs conciliados `data/staging/` + prévia de pacotes/combos/vendas)
 
 ```bash
