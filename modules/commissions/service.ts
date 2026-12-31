@@ -1,4 +1,5 @@
 import "server-only";
+import { resolveActiveOwnProfessional } from "@/modules/professional-portal/service";
 import { and, asc, desc, eq, exists, gte, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import {
@@ -51,32 +52,6 @@ type AuditRequestContext = {
 
 function isUuidValid(id: string): boolean {
   return uuidParamSchema.safeParse(id).success;
-}
-
-async function resolveActorOwnProfessionalProfileId(params: {
-  organizationId: string;
-  userId: string;
-}): Promise<string | null> {
-  const db = getDb();
-  const [row] = await db
-    .select({ id: professionalProfiles.id })
-    .from(professionalProfiles)
-    .innerJoin(
-      persons,
-      and(
-        eq(persons.organizationId, professionalProfiles.organizationId),
-        eq(persons.id, professionalProfiles.personId),
-      ),
-    )
-    .where(
-      and(
-        eq(professionalProfiles.organizationId, params.organizationId),
-        eq(persons.userId, params.userId),
-      ),
-    )
-    .limit(1);
-
-  return row?.id ?? null;
 }
 
 export async function getOrganizationCommissionSettings(params: {
@@ -755,10 +730,7 @@ export async function getCommissionsReport(params: {
 
   let forcedProfId: string | null = null;
   if (!canViewAll) {
-    forcedProfId = await resolveActorOwnProfessionalProfileId({
-      organizationId: scope.organizationId,
-      userId: params.actor.userId,
-    });
+    forcedProfId = (await resolveActiveOwnProfessional({organizationId:scope.organizationId, locationId:scope.locationId, userId:params.actor.userId}))?.id ?? null;
   }
 
   const filterProfId = canViewAll

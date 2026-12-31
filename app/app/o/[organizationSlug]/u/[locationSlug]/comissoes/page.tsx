@@ -1,3 +1,5 @@
+import { OwnCommissions } from "@/components/professional/own-commissions";
+import { getOwnCommissions } from "@/modules/professional-portal/commissions";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
@@ -67,6 +69,13 @@ async function CommissionsPageContent({
         description="Seu perfil nesta unidade não possui permissão para consultar comissões ou repasses. A recepção não tem acesso à remuneração da equipe."
       />
     );
+  }
+
+  if (!scope.permissions.includes("commissions:view_all") && scope.permissions.includes("commissions:view_own")) {
+    let ownReport: Awaited<ReturnType<typeof getOwnCommissions>> | null = null;
+    try { ownReport = await getOwnCommissions({actor,organizationSlug,locationSlug,period:sp.period,page:Number(sp.entryPage??"1")}); }
+    catch(error) { if (!isDomainError(error) || error.code!=="FORBIDDEN") throw error; }
+    return ownReport ? <OwnCommissions report={ownReport} baseHref={`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/comissoes`}/> : <AccessDeniedView/>;
   }
 
   let report: CommissionsReportDTO | null = null;

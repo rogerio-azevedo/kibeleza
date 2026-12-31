@@ -1,4 +1,6 @@
 import crypto from "node:crypto";
+import { getOwnCommissions } from "@/modules/professional-portal/commissions";
+import { requireAuthenticatedActor } from "@/modules/auth/session";
 import { hashPassword } from "better-auth/crypto";
 import { and, eq } from "drizzle-orm";
 import { commissionSummaryVisibility } from "./summary-visibility";
@@ -1343,11 +1345,24 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(own.totals).toMatchObject({totalLegacyPendingCents:285000,totalSettledCents:0,totalTipsDueCents:35000});
     expect(own.byProfessional).toHaveLength(1);
     expect(own.entries.every((e:{professionalProfileId:string})=>e.professionalProfileId===f.profAId)).toBe(true);
+    const actor = await requireAuthenticatedActor(new Headers({cookie:f.profACookie}));
+    const ownParams={actor,...f.unitParams,now:new Date("2026-12-31T12:00:00Z")};
+    const mobileReport = await getOwnCommissions(ownParams);
+    expect(mobileReport).toMatchObject({startDate:"2026-12-16",endDate:"2026-12-31",due:9000,settled:0,legacy:60000,tipsDue:35000,total:110,page:1,pages:5});
+    expect(mobileReport.items).toHaveLength(25);
+    expect(mobileReport.items.every(item=>item.amount===900||item.amount===600)).toBe(true);
+    expect(await getOwnCommissions({...ownParams,period:"previous"})).toMatchObject({legacy:225000,due:0,settled:0,total:450,pages:18});
+    expect(await getOwnCommissions({...ownParams,page:100})).toMatchObject({page:5,total:110,due:9000});
+    await expect(getOwnCommissions({...ownParams,organizationSlug:other.org.slug,locationSlug:other.loc1.slug})).rejects.toMatchObject({code:"FORBIDDEN"});
+    const deniedActor=await requireAuthenticatedActor(new Headers({cookie:f.recepCookie}));
+    await expect(getOwnCommissions({...ownParams,actor:deniedActor})).rejects.toMatchObject({code:"FORBIDDEN"});
+
     // Inativar o profissional com dívida e legado apenas muda a apresentação:
     // histórico, totais gerais, repasse e acesso por ID permanecem preservados.
     expect(full.professionals.find((p: { id: string }) => p.id === f.profBId)).toMatchObject({ isActiveInUnit: false });
     await db.update(staffLocationLinks).set({status:"active"}).where(and(eq(staffLocationLinks.staffMemberId,profB.staffId),eq(staffLocationLinks.locationId,f.loc1.id)));
     await db.update(professionalProfiles).set({ status: "inactive" }).where(eq(professionalProfiles.id, f.profAId));
+    expect(await getOwnCommissions(ownParams)).toMatchObject({professionalName:null,total:0,due:0,legacy:0});
     const withInactive = await query("pageSize=25");
     expect(withInactive.totals).toEqual(full.totals);
     expect(withInactive.pagination.entries.total).toBe(full.pagination.entries.total);
