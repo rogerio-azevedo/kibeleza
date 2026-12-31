@@ -14,7 +14,7 @@ export type MirrorRepairCandidate = {
   expectedDate: string;
 };
 
-/** Narrow UI discovery only; the transactional repair endpoint revalidates everything. */
+/** Internal diagnostic only; no UI or HTTP exposure. The administrative repair service revalidates everything. */
 export async function getMissingMirrorRepairCandidate(
   scope: AuthorizedLocationScope,
   command: CommandDetailDTO,
