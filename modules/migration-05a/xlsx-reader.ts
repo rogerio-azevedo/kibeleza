@@ -1,5 +1,9 @@
 import zlib from "node:zlib";
-import { DOMParser } from "@xmldom/xmldom";
+import {
+  DOMParser,
+  type Document as XmlDocument,
+  type Element as XmlElement,
+} from "@xmldom/xmldom";
 import { DomainError } from "@/lib/errors";
 import {
   MAX_ROWS_PER_DATASET,
@@ -211,7 +215,7 @@ function parseZipEntries(buffer: Buffer): Map<string, Buffer> {
   return files;
 }
 
-function parseSafeXml(xmlBuffer: Buffer): Document {
+function parseSafeXml(xmlBuffer: Buffer): XmlDocument {
   const xmlText = xmlBuffer.toString("utf8");
   if (/<!(?:DOCTYPE|ENTITY)\b/i.test(xmlText)) {
     throw new DomainError(
@@ -226,11 +230,11 @@ function parseSafeXml(xmlBuffer: Buffer): Document {
 }
 
 function getElementsByLocalName(
-  parent: Document | Element,
+  parent: XmlDocument | XmlElement,
   localName: string,
-): Element[] {
+): XmlElement[] {
   const all = parent.getElementsByTagName("*");
-  const result: Element[] = [];
+  const result: XmlElement[] = [];
   for (let i = 0; i < all.length; i++) {
     const el = all.item(i);
     if (!el) continue;
@@ -243,13 +247,13 @@ function getElementsByLocalName(
 }
 
 function getDirectChildrenByLocalName(
-  parent: Element,
+  parent: XmlElement,
   localName: string,
-): Element[] {
-  const result: Element[] = [];
+): XmlElement[] {
+  const result: XmlElement[] = [];
   for (let node = parent.firstChild; node; node = node.nextSibling) {
     if (node.nodeType === 1) {
-      const el = node as Element;
+      const el = node as XmlElement;
       const ln = el.localName || el.nodeName.replace(/^.*:/, "");
       if (ln === localName) {
         result.push(el);

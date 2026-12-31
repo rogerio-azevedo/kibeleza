@@ -168,76 +168,67 @@ export async function loadExistingTenantSnapshot(
   db: DbOrTx,
   organizationId: string,
 ): Promise<ExistingTenantSnapshot> {
-  const [
-    mappingRows,
-    personRows,
-    customerRows,
-    staffRows,
-    profRows,
-    serviceRows,
-  ] = await Promise.all([
-    db
-      .select({
-        id: legacyEntityMappings.id,
-        entityType: legacyEntityMappings.entityType,
-        legacyId: legacyEntityMappings.legacyId,
-        idKind: legacyEntityMappings.idKind,
-        sourceDataset: legacyEntityMappings.sourceDataset,
-        targetEntityId: legacyEntityMappings.targetEntityId,
-        rowFingerprint: legacyEntityMappings.rowFingerprint,
-        resolutionStatus: legacyEntityMappings.resolutionStatus,
-      })
-      .from(legacyEntityMappings)
-      .where(
-        and(
-          eq(legacyEntityMappings.organizationId, organizationId),
-          eq(legacyEntityMappings.sourceSystem, MIGRATION_05A_SOURCE_SYSTEM),
-          ne(legacyEntityMappings.resolutionStatus, "rolled_back"),
-        ),
+  const mappingRows = await db
+    .select({
+      id: legacyEntityMappings.id,
+      entityType: legacyEntityMappings.entityType,
+      legacyId: legacyEntityMappings.legacyId,
+      idKind: legacyEntityMappings.idKind,
+      sourceDataset: legacyEntityMappings.sourceDataset,
+      targetEntityId: legacyEntityMappings.targetEntityId,
+      rowFingerprint: legacyEntityMappings.rowFingerprint,
+      resolutionStatus: legacyEntityMappings.resolutionStatus,
+    })
+    .from(legacyEntityMappings)
+    .where(
+      and(
+        eq(legacyEntityMappings.organizationId, organizationId),
+        eq(legacyEntityMappings.sourceSystem, MIGRATION_05A_SOURCE_SYSTEM),
+        ne(legacyEntityMappings.resolutionStatus, "rolled_back"),
       ),
-    db
-      .select({
-        id: persons.id,
-        fullNameNormalized: persons.fullNameNormalized,
-        phoneE164: persons.phoneE164,
-        email: persons.email,
-        cpf: persons.cpf,
-        status: persons.status,
-      })
-      .from(persons)
-      .where(eq(persons.organizationId, organizationId)),
-    db
-      .select({
-        id: customerProfiles.id,
-        personId: customerProfiles.personId,
-      })
-      .from(customerProfiles)
-      .where(eq(customerProfiles.organizationId, organizationId)),
-    db
-      .select({
-        id: staffMembers.id,
-        personId: staffMembers.personId,
-      })
-      .from(staffMembers)
-      .where(eq(staffMembers.organizationId, organizationId)),
-    db
-      .select({
-        id: professionalProfiles.id,
-        personId: professionalProfiles.personId,
-      })
-      .from(professionalProfiles)
-      .where(eq(professionalProfiles.organizationId, organizationId)),
-    db
-      .select({
-        id: services.id,
-        nameNormalized: services.nameNormalized,
-        priceCents: services.priceCents,
-        durationMinutes: services.durationMinutes,
-        status: services.status,
-      })
-      .from(services)
-      .where(eq(services.organizationId, organizationId)),
-  ]);
+    );
+  const personRows = await db
+    .select({
+      id: persons.id,
+      fullNameNormalized: persons.fullNameNormalized,
+      phoneE164: persons.phoneE164,
+      email: persons.email,
+      cpf: persons.cpf,
+      status: persons.status,
+    })
+    .from(persons)
+    .where(eq(persons.organizationId, organizationId));
+  const customerRows = await db
+    .select({
+      id: customerProfiles.id,
+      personId: customerProfiles.personId,
+    })
+    .from(customerProfiles)
+    .where(eq(customerProfiles.organizationId, organizationId));
+  const staffRows = await db
+    .select({
+      id: staffMembers.id,
+      personId: staffMembers.personId,
+    })
+    .from(staffMembers)
+    .where(eq(staffMembers.organizationId, organizationId));
+  const profRows = await db
+    .select({
+      id: professionalProfiles.id,
+      personId: professionalProfiles.personId,
+    })
+    .from(professionalProfiles)
+    .where(eq(professionalProfiles.organizationId, organizationId));
+  const serviceRows = await db
+    .select({
+      id: services.id,
+      nameNormalized: services.nameNormalized,
+      priceCents: services.priceCents,
+      durationMinutes: services.durationMinutes,
+      status: services.status,
+    })
+    .from(services)
+    .where(eq(services.organizationId, organizationId));
 
   const customerByPerson = new Map(customerRows.map((c) => [c.personId, c.id]));
   const staffByPerson = new Map(staffRows.map((s) => [s.personId, s.id]));
@@ -2030,79 +2021,69 @@ export async function executeRollbackForScope(
     }
 
     if (createdServiceIds.length > 0) {
-      const [
-        svcAppts,
-        svcItems,
-        svcProfLinks,
-        svcRules,
-        svcCommEntries,
-        svcMaterials,
-        svcFiscal,
-      ] = await Promise.all([
-        tx
-          .select({ id: appointments.serviceId })
-          .from(appointments)
-          .where(
-            and(
-              eq(appointments.organizationId, orgId),
-              inArray(appointments.serviceId, createdServiceIds),
-            ),
+      const svcAppts = await tx
+        .select({ id: appointments.serviceId })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, orgId),
+            inArray(appointments.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: commandItems.serviceId })
-          .from(commandItems)
-          .where(
-            and(
-              eq(commandItems.organizationId, orgId),
-              inArray(commandItems.serviceId, createdServiceIds),
-            ),
+        );
+      const svcItems = await tx
+        .select({ id: commandItems.serviceId })
+        .from(commandItems)
+        .where(
+          and(
+            eq(commandItems.organizationId, orgId),
+            inArray(commandItems.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: professionalServices.serviceId })
-          .from(professionalServices)
-          .where(
-            and(
-              eq(professionalServices.organizationId, orgId),
-              inArray(professionalServices.serviceId, createdServiceIds),
-            ),
+        );
+      const svcProfLinks = await tx
+        .select({ id: professionalServices.serviceId })
+        .from(professionalServices)
+        .where(
+          and(
+            eq(professionalServices.organizationId, orgId),
+            inArray(professionalServices.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: commissionRules.serviceId })
-          .from(commissionRules)
-          .where(
-            and(
-              eq(commissionRules.organizationId, orgId),
-              inArray(commissionRules.serviceId, createdServiceIds),
-            ),
+        );
+      const svcRules = await tx
+        .select({ id: commissionRules.serviceId })
+        .from(commissionRules)
+        .where(
+          and(
+            eq(commissionRules.organizationId, orgId),
+            inArray(commissionRules.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: commissionEntries.serviceId })
-          .from(commissionEntries)
-          .where(
-            and(
-              eq(commissionEntries.organizationId, orgId),
-              inArray(commissionEntries.serviceId, createdServiceIds),
-            ),
+        );
+      const svcCommEntries = await tx
+        .select({ id: commissionEntries.serviceId })
+        .from(commissionEntries)
+        .where(
+          and(
+            eq(commissionEntries.organizationId, orgId),
+            inArray(commissionEntries.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: serviceMaterialTemplates.serviceId })
-          .from(serviceMaterialTemplates)
-          .where(
-            and(
-              eq(serviceMaterialTemplates.organizationId, orgId),
-              inArray(serviceMaterialTemplates.serviceId, createdServiceIds),
-            ),
+        );
+      const svcMaterials = await tx
+        .select({ id: serviceMaterialTemplates.serviceId })
+        .from(serviceMaterialTemplates)
+        .where(
+          and(
+            eq(serviceMaterialTemplates.organizationId, orgId),
+            inArray(serviceMaterialTemplates.serviceId, createdServiceIds),
           ),
-        tx
-          .select({ id: fiscalServiceProfiles.serviceId })
-          .from(fiscalServiceProfiles)
-          .where(
-            and(
-              eq(fiscalServiceProfiles.organizationId, orgId),
-              inArray(fiscalServiceProfiles.serviceId, createdServiceIds),
-            ),
+        );
+      const svcFiscal = await tx
+        .select({ id: fiscalServiceProfiles.serviceId })
+        .from(fiscalServiceProfiles)
+        .where(
+          and(
+            eq(fiscalServiceProfiles.organizationId, orgId),
+            inArray(fiscalServiceProfiles.serviceId, createdServiceIds),
           ),
-      ]);
+        );
 
       const usedSvcSet = new Set<string>();
       for (const list of [
@@ -2140,108 +2121,93 @@ export async function executeRollbackForScope(
 
     const preservedStaffIds = new Set<string>();
     if (createdProfIds.length > 0) {
-      const [
-        pAppts,
-        pItems,
-        pSvcs,
-        pWeekly,
-        pExceptions,
-        pRules,
-        pEntries,
-        pPayouts,
-        pTips,
-      ] = await Promise.all([
-        tx
-          .select({ id: appointments.professionalProfileId })
-          .from(appointments)
-          .where(
-            and(
-              eq(appointments.organizationId, orgId),
-              inArray(appointments.professionalProfileId, createdProfIds),
+      const pAppts = await tx
+        .select({ id: appointments.professionalProfileId })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, orgId),
+            inArray(appointments.professionalProfileId, createdProfIds),
+          ),
+        );
+      const pItems = await tx
+        .select({ id: commandItems.professionalProfileId })
+        .from(commandItems)
+        .where(
+          and(
+            eq(commandItems.organizationId, orgId),
+            inArray(commandItems.professionalProfileId, createdProfIds),
+          ),
+        );
+      const pSvcs = await tx
+        .select({ id: professionalServices.professionalProfileId })
+        .from(professionalServices)
+        .where(
+          and(
+            eq(professionalServices.organizationId, orgId),
+            inArray(professionalServices.professionalProfileId, createdProfIds),
+          ),
+        );
+      const pWeekly = await tx
+        .select({ id: professionalWeeklySchedules.professionalProfileId })
+        .from(professionalWeeklySchedules)
+        .where(
+          and(
+            eq(professionalWeeklySchedules.organizationId, orgId),
+            inArray(
+              professionalWeeklySchedules.professionalProfileId,
+              createdProfIds,
             ),
           ),
-        tx
-          .select({ id: commandItems.professionalProfileId })
-          .from(commandItems)
-          .where(
-            and(
-              eq(commandItems.organizationId, orgId),
-              inArray(commandItems.professionalProfileId, createdProfIds),
+        );
+      const pExceptions = await tx
+        .select({ id: professionalScheduleExceptions.professionalProfileId })
+        .from(professionalScheduleExceptions)
+        .where(
+          and(
+            eq(professionalScheduleExceptions.organizationId, orgId),
+            inArray(
+              professionalScheduleExceptions.professionalProfileId,
+              createdProfIds,
             ),
           ),
-        tx
-          .select({ id: professionalServices.professionalProfileId })
-          .from(professionalServices)
-          .where(
-            and(
-              eq(professionalServices.organizationId, orgId),
-              inArray(
-                professionalServices.professionalProfileId,
-                createdProfIds,
-              ),
-            ),
+        );
+      const pRules = await tx
+        .select({ id: commissionRules.professionalProfileId })
+        .from(commissionRules)
+        .where(
+          and(
+            eq(commissionRules.organizationId, orgId),
+            inArray(commissionRules.professionalProfileId, createdProfIds),
           ),
-        tx
-          .select({ id: professionalWeeklySchedules.professionalProfileId })
-          .from(professionalWeeklySchedules)
-          .where(
-            and(
-              eq(professionalWeeklySchedules.organizationId, orgId),
-              inArray(
-                professionalWeeklySchedules.professionalProfileId,
-                createdProfIds,
-              ),
-            ),
+        );
+      const pEntries = await tx
+        .select({ id: commissionEntries.professionalProfileId })
+        .from(commissionEntries)
+        .where(
+          and(
+            eq(commissionEntries.organizationId, orgId),
+            inArray(commissionEntries.professionalProfileId, createdProfIds),
           ),
-        tx
-          .select({ id: professionalScheduleExceptions.professionalProfileId })
-          .from(professionalScheduleExceptions)
-          .where(
-            and(
-              eq(professionalScheduleExceptions.organizationId, orgId),
-              inArray(
-                professionalScheduleExceptions.professionalProfileId,
-                createdProfIds,
-              ),
-            ),
+        );
+      const pPayouts = await tx
+        .select({ id: commissionPayouts.professionalProfileId })
+        .from(commissionPayouts)
+        .where(
+          and(
+            eq(commissionPayouts.organizationId, orgId),
+            inArray(commissionPayouts.professionalProfileId, createdProfIds),
           ),
-        tx
-          .select({ id: commissionRules.professionalProfileId })
-          .from(commissionRules)
-          .where(
-            and(
-              eq(commissionRules.organizationId, orgId),
-              inArray(commissionRules.professionalProfileId, createdProfIds),
-            ),
+        );
+      const pTips = await tx
+        .select({ id: tipPayoutEntries.professionalProfileId })
+        .from(tipPayoutEntries)
+        .where(
+          and(
+            eq(tipPayoutEntries.organizationId, orgId),
+            inArray(tipPayoutEntries.professionalProfileId, createdProfIds),
           ),
-        tx
-          .select({ id: commissionEntries.professionalProfileId })
-          .from(commissionEntries)
-          .where(
-            and(
-              eq(commissionEntries.organizationId, orgId),
-              inArray(commissionEntries.professionalProfileId, createdProfIds),
-            ),
-          ),
-        tx
-          .select({ id: commissionPayouts.professionalProfileId })
-          .from(commissionPayouts)
-          .where(
-            and(
-              eq(commissionPayouts.organizationId, orgId),
-              inArray(commissionPayouts.professionalProfileId, createdProfIds),
-            ),
-          ),
-        tx
-          .select({ id: tipPayoutEntries.professionalProfileId })
-          .from(tipPayoutEntries)
-          .where(
-            and(
-              eq(tipPayoutEntries.organizationId, orgId),
-              inArray(tipPayoutEntries.professionalProfileId, createdProfIds),
-            ),
-          ),
-      ]);
+        );
 
       const usedProfSet = new Set<string>();
       for (const list of [
@@ -2325,35 +2291,33 @@ export async function executeRollbackForScope(
     }
 
     if (createdCustomerIds.length > 0) {
-      const [cAppts, cCmds, cRecv] = await Promise.all([
-        tx
-          .select({ id: appointments.customerProfileId })
-          .from(appointments)
-          .where(
-            and(
-              eq(appointments.organizationId, orgId),
-              inArray(appointments.customerProfileId, createdCustomerIds),
-            ),
+      const cAppts = await tx
+        .select({ id: appointments.customerProfileId })
+        .from(appointments)
+        .where(
+          and(
+            eq(appointments.organizationId, orgId),
+            inArray(appointments.customerProfileId, createdCustomerIds),
           ),
-        tx
-          .select({ id: commands.customerProfileId })
-          .from(commands)
-          .where(
-            and(
-              eq(commands.organizationId, orgId),
-              inArray(commands.customerProfileId, createdCustomerIds),
-            ),
+        );
+      const cCmds = await tx
+        .select({ id: commands.customerProfileId })
+        .from(commands)
+        .where(
+          and(
+            eq(commands.organizationId, orgId),
+            inArray(commands.customerProfileId, createdCustomerIds),
           ),
-        tx
-          .select({ id: receivables.customerProfileId })
-          .from(receivables)
-          .where(
-            and(
-              eq(receivables.organizationId, orgId),
-              inArray(receivables.customerProfileId, createdCustomerIds),
-            ),
+        );
+      const cRecv = await tx
+        .select({ id: receivables.customerProfileId })
+        .from(receivables)
+        .where(
+          and(
+            eq(receivables.organizationId, orgId),
+            inArray(receivables.customerProfileId, createdCustomerIds),
           ),
-      ]);
+        );
 
       const usedCustSet = new Set<string>();
       for (const list of [cAppts, cCmds, cRecv]) {
@@ -2390,35 +2354,33 @@ export async function executeRollbackForScope(
     }
 
     if (createdPersonIds.length > 0) {
-      const [stillCustomer, stillStaff, withUser] = await Promise.all([
-        tx
-          .select({ personId: customerProfiles.personId })
-          .from(customerProfiles)
-          .where(
-            and(
-              eq(customerProfiles.organizationId, orgId),
-              inArray(customerProfiles.personId, createdPersonIds),
-            ),
+      const stillCustomer = await tx
+        .select({ personId: customerProfiles.personId })
+        .from(customerProfiles)
+        .where(
+          and(
+            eq(customerProfiles.organizationId, orgId),
+            inArray(customerProfiles.personId, createdPersonIds),
           ),
-        tx
-          .select({ personId: staffMembers.personId })
-          .from(staffMembers)
-          .where(
-            and(
-              eq(staffMembers.organizationId, orgId),
-              inArray(staffMembers.personId, createdPersonIds),
-            ),
+        );
+      const stillStaff = await tx
+        .select({ personId: staffMembers.personId })
+        .from(staffMembers)
+        .where(
+          and(
+            eq(staffMembers.organizationId, orgId),
+            inArray(staffMembers.personId, createdPersonIds),
           ),
-        tx
-          .select({ id: persons.id, userId: persons.userId })
-          .from(persons)
-          .where(
-            and(
-              eq(persons.organizationId, orgId),
-              inArray(persons.id, createdPersonIds),
-            ),
+        );
+      const withUser = await tx
+        .select({ id: persons.id, userId: persons.userId })
+        .from(persons)
+        .where(
+          and(
+            eq(persons.organizationId, orgId),
+            inArray(persons.id, createdPersonIds),
           ),
-      ]);
+        );
 
       const blockedPersonSet = new Set<string>();
       for (const c of stillCustomer) blockedPersonSet.add(c.personId);

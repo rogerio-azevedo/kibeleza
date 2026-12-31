@@ -106,7 +106,7 @@ function requireNextValue(argv: readonly string[], index: number, flag: string):
 
 export function parseCliArgs(
   argv: readonly string[],
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
 ): ParsedCliArgs {
   let help = false;
   let mode: CliMode = "dry_run";
@@ -560,7 +560,7 @@ async function loadAllSourcesFromArgs(
 
 export async function runMigration05ACli(
   argv: readonly string[],
-  env: NodeJS.ProcessEnv = process.env,
+  env: Record<string, string | undefined> = process.env,
 ): Promise<{ exitCode: number; stdout: string; output?: CliExecutionOutput }> {
   const parsed = parseCliArgs(argv, env);
 
