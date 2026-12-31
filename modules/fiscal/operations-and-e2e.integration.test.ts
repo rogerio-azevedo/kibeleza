@@ -474,11 +474,19 @@ describe("Plano 04G.5 — E2E Central Fiscal, Toast Persistente/Dedupe, Correç�
     );
     expect(pollRes1.status).toBe(200);
     const poll1 = (await pollRes1.json()) as {
-      notifications: Array<{ id: string; toastDisplayedAt: string | null }>;
+      notifications: Array<{
+        id: string;
+        toastDisplayedAt: string | null;
+        actionHref: string;
+      }>;
       commandDocuments: Array<{ id: string; documentType: string }>;
     };
     expect(poll1.notifications.length).toBeGreaterThanOrEqual(2);
     expect(poll1.commandDocuments).toHaveLength(2);
+    // Recepção sem acesso à Central Fiscal recebe links direcionados para a comanda (nunca /fiscal)!
+    expect(
+      poll1.notifications.every((n) => n.actionHref.includes(`/comandas/${cmd.id}`)),
+    ).toBe(true);
 
     const ackRes = await ackNotifsRoute(
       jsonReq("http://localhost/api/fiscal/notifications", "PATCH", recepA.cookie, {

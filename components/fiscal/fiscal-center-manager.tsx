@@ -1070,7 +1070,7 @@ export function FiscalCenterManager({
                         </span>
                         <span className="font-semibold text-foreground">
                           {issuer.nfseEnabled
-                            ? `Ativa (${issuer.nfseLayoutVersion.toUpperCase()} · ${FISCAL_ENVIRONMENT_LABELS[issuer.nfseEnvironment]})`
+                            ? `Ativa · ${issuer.nfseLayoutVersion.toUpperCase()} · ${FISCAL_ENVIRONMENT_LABELS[issuer.nfseEnvironment]}`
                             : "Desativada"}
                         </span>
                       </div>
@@ -1141,8 +1141,12 @@ export function FiscalCenterManager({
                       {issuer.activeCertificate ? (
                         <div className="space-y-0.5 text-muted-foreground">
                           <p>
-                            Titular: {issuer.activeCertificate.subjectCnMasked} (
-                            {issuer.activeCertificate.holderCnpjMasked})
+                            Titular: {issuer.activeCertificate.subjectCnMasked}
+                            {!issuer.activeCertificate.subjectCnMasked.includes(
+                              issuer.activeCertificate.holderCnpjMasked,
+                            )
+                              ? ` (${issuer.activeCertificate.holderCnpjMasked})`
+                              : ""}
                           </p>
                           <p>
                             Validade:{" "}
@@ -1303,7 +1307,7 @@ export function FiscalCenterManager({
                   Classificação fiscal de mercadorias (NFC-e 65 / NF-e 55)
                 </CardTitle>
                 <CardDescription>
-                  Vinculada diretamente ao catálogo unificado de produtos 04F sem
+                  Vinculada diretamente ao catálogo unificado de produtos sem
                   duplicar cadastros.
                 </CardDescription>
               </div>
@@ -1831,7 +1835,7 @@ export function FiscalCenterManager({
         description="Aplica-se a vendas de revenda (NFC-e 65 / NF-e 55). Produtos de consumo interno nunca entram em nota de venda."
       >
         <div className="space-y-3">
-          <Field label="Produto do catálogo 04F" htmlFor="pp-prod" required>
+          <Field label="Produto do catálogo" htmlFor="pp-prod" required>
             <select
               id="pp-prod"
               value={ppProductId}
