@@ -91,7 +91,7 @@ export async function listUnitCustomerPackageBalances(params:Context & {search?:
       .innerJoin(persons,and(eq(persons.organizationId,customerProfiles.organizationId),eq(persons.id,customerProfiles.personId))).where(conditions);
     const total=count?.n??0, pageSize=50, totalPages=Math.max(1,Math.ceil(total/pageSize));
     const page=Math.min(totalPages,Math.max(1,Number.isFinite(params.page)?Math.floor(params.page!):1));
-    const rows=await tx.select({...packageBalanceColumns,customerId:customerProfiles.id,customerName:persons.fullName})
+    const rows=await tx.select({...packageBalanceColumns,customerId:customerProfiles.id,customerName:persons.fullName,legacySaleId:legacyPackageBalances.legacySaleId,soldAtRaw:legacyPackageBalances.soldAtRaw})
       .from(legacyPackageBalances)
       .innerJoin(customerProfiles,and(eq(customerProfiles.organizationId,legacyPackageBalances.organizationId),eq(customerProfiles.id,legacyPackageBalances.customerProfileId)))
       .innerJoin(persons,and(eq(persons.organizationId,customerProfiles.organizationId),eq(persons.id,customerProfiles.personId))).where(conditions)

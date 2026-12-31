@@ -11,6 +11,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
+import {packageSaleReference} from "@/modules/package-balances/operational-contract";
 import {PackageSetupManager} from "@/components/packages/package-setup-manager";
 import {getPackageSetupData} from "@/modules/package-balances/operational-service";
 import {packageRedemptionPilotEnabled} from "@/modules/package-balances/redemption-core";
@@ -76,7 +77,7 @@ async function Catalog({params,searchParams}:Props){
           <TableHead className="hidden md:table-cell">Validade / status</TableHead>
         </TableRow></TableHeader>
           <TableBody>{balances.rows.map(row=><TableRow key={row.id}>
-            <TableCell className="align-top break-words"><Link className="inline-block min-h-8 font-medium text-primary hover:underline" href={`${base}/clientes/${row.customerId}`}>{row.customerName}</Link><p className="text-xs text-muted-foreground break-words">{row.description}</p>{canConfigure?<Link className={buttonVariants({variant:"outline",size:"sm",className:"mt-1"})} href={base+`/pacotes?tab=vendidos&config=${row.id}`}>Configurar</Link>:null}</TableCell>
+            <TableCell className="align-top break-words"><Link className="inline-block min-h-8 font-medium text-primary hover:underline" href={`${base}/clientes/${row.customerId}`}>{row.customerName}</Link><p className="text-xs text-muted-foreground break-words">{row.description}</p>{canConfigure?<p className="text-xs text-muted-foreground">{packageSaleReference(row)}</p>:null}{canConfigure?<Link className={buttonVariants({variant:"outline",size:"sm",className:"mt-1"})} href={base+`/pacotes?tab=vendidos&config=${row.id}`}>Configurar</Link>:null}</TableCell>
             <TableCell className="md:hidden align-top text-xs">
               <p className="font-semibold tabular-nums">{row.remainingSessions} disponíveis</p>
               <p className="tabular-nums text-muted-foreground">{row.usedSessions}/{row.totalSessions} usadas</p>

@@ -10,7 +10,7 @@ import {formatCurrencyCentsPtBr,parseMoneyReaisToCents} from "@/lib/money";
 import {configurePackageSaleAction,previewPackageContractAction} from "@/app/actions/packages";
 import type {PackageSetupInput} from "@/modules/package-balances/operational-contract";
 
-type SetupData={id:string;description:string;totalSessions:number;usedSessions:number;remainingSessions:number;saleValueCents:number|null;creditCents:number|null;expiryStatus:string;expiryDate:string|null;services:{id:string;name:string}[];allocation:{version:number;mode:string;netPaidCents:number;lines:Array<{serviceId:string;totalSessions:number;historicalUsedSessions:number;netPaidCents:number;commissionRateBps:number|null}>}|null};
+type SetupData={id:string;description:string;saleReference:string;totalSessions:number;usedSessions:number;remainingSessions:number;saleValueCents:number|null;creditCents:number|null;expiryStatus:string;expiryDate:string|null;services:{id:string;name:string}[];allocation:{version:number;mode:string;netPaidCents:number;lines:Array<{serviceId:string;totalSessions:number;historicalUsedSessions:number;netPaidCents:number;commissionRateBps:number|null}>}|null};
 type Line={serviceId:string;serviceUnits:string;sessionsPerRedemption:string;totalSessions:string;historicalUsedSessions:string;netPaid:string;rate:string};
 const blank=():Line=>({serviceId:"",serviceUnits:"",sessionsPerRedemption:"",totalSessions:"",historicalUsedSessions:"",netPaid:"",rate:""});
 const selectClass="min-h-10 w-full rounded-md border border-input bg-card px-2 text-sm";
@@ -35,7 +35,7 @@ export function PackageSetupManager({organizationSlug,locationSlug,data}:{organi
     });
   }
   return <Card className="max-w-5xl">
-    <CardHeader className="p-3"><CardTitle className="text-sm">Aprovar composição e valor pago · {data.description}</CardTitle></CardHeader>
+    <CardHeader className="p-3"><CardTitle className="text-sm">Aprovar composição e valor pago · {data.description} · {data.saleReference}</CardTitle></CardHeader>
     <CardContent className="space-y-3 p-3 pt-0">
       <div className="flex flex-wrap gap-2 text-xs"><Badge>Contratadas {data.totalSessions}</Badge><Badge>Usadas {data.usedSessions}</Badge><Badge>Restantes {data.remainingSessions}</Badge><Badge variant="secondary">Venda: {money(data.saleValueCents)}</Badge><Badge variant="secondary">Crédito fonte: {money(data.creditCents)}</Badge></div>
       {data.allocation?<Alert variant="info">Versão {data.allocation.version} aprovada. {data.allocation.lines.map(l=>`${data.services.find(s=>s.id===l.serviceId)?.name??"Serviço"}: ${l.totalSessions} sessões · ${money(l.netPaidCents)} · ${l.commissionRateBps===null?"Comissão pendente":l.commissionRateBps/100+"%"}`).join("; ")}. Nova versão exige revisão e ausência de consumo.</Alert>:null}

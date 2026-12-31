@@ -149,8 +149,8 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Gestão e agenda pacote até ch
     expect(paidOptions.find(v=>v.balanceId===saleB!.id)).toMatchObject({availableServiceSessions:2});
     const giftOptions=(await getAppointmentOperationalPackage({...mg,appointmentId:nextGift.id})).options;
     const optionA=giftOptions.find(v=>v.balanceId===saleA!.id)!;
-    expect(optionA).toMatchObject({availableServiceSessions:1});
-    expect(giftOptions.find(v=>v.balanceId===saleB!.id)).toMatchObject({availableServiceSessions:1});
+    expect(optionA).toMatchObject({availableServiceSessions:1,saleReference:"Venda #61"});
+    expect(giftOptions.find(v=>v.balanceId===saleB!.id)).toMatchObject({availableServiceSessions:1,saleReference:"Venda #62"});
     const okA=await approvePackageAppointment({...mg,appointmentId:nextGift.id,eligibilityId:optionA.eligibilityId,confirmPendingAttendance:true});
     const openA=await openCommand({...mg,input:{appointmentIds:[nextGift.id],packageAppointmentApprovalId:okA.approvalId}});
     const itemA=openA.command.items[0]!;

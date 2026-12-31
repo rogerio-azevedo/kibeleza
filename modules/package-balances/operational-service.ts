@@ -10,7 +10,7 @@ import {requireLocationAccess} from "@/modules/authorization/service";
 import type {AuthenticatedActor} from "@/modules/auth/session";
 import {approvePackageEligibilityTx,assertPackagePilot,packageRedemptionPilotEnabled,requirePackageActorTx,type PackageScope,type PackageTx} from "./redemption-core";
 import {approvePackagePaidAllocationTx,assertCurrentAllocation,readContractOpening,contractOpeningPreview} from "./paid-allocation";
-import type {PackageUseOption,PackageAppointmentOperational,PackageCommandContext,PackageSetupInput} from "./operational-contract";
+import {packageSaleReference,type PackageUseOption,type PackageAppointmentOperational,type PackageCommandContext,type PackageSetupInput} from "./operational-contract";
 type ReadDb=Pick<Database,"select"|"execute">;
 type Scope=Pick<PackageScope,"organizationId"|"locationId"> & {locationTimezone:string};
 type Context={actor:AuthenticatedActor;organizationSlug:string;locationSlug:string};
@@ -35,7 +35,7 @@ export async function eligibleOptions(db:ReadDb,scope:Scope,customerId:string,se
     const usedSlots=await db.execute<{n:number}>(sql`select coalesce(sum(jsonb_array_length(v.ordinals)),0)::int n from package_session_value_snapshots v where v.organization_id=${scope.organizationId} and v.location_id=${scope.locationId} and v.allocation_id=${a.id} and v.service_id=${e.serviceId} and not exists(select 1 from package_session_ledger r where r.organization_id=v.organization_id and r.reversal_of_id=v.redemption_id)`);
     const availableSessions=position.remainingSessions-(used?.n??0),availableServiceSessions=line.totalSessions-line.historicalUsedSessions-(usedSlots.rows[0]?.n??0);
     if(availableSessions<c.sessionsPerRedemption||availableServiceSessions<c.sessionsPerRedemption)continue;
-    out.push({eligibilityId:e.id,balanceId:b.id,description:b.description,serviceId:e.serviceId,serviceUnits:c.serviceUnits,sessionsPerRedemption:c.sessionsPerRedemption,availableSessions,availableServiceSessions});
+    out.push({eligibilityId:e.id,balanceId:b.id,description:b.description,saleReference:packageSaleReference(b),serviceId:e.serviceId,serviceUnits:c.serviceUnits,sessionsPerRedemption:c.sessionsPerRedemption,availableSessions,availableServiceSessions});
   }
   return out;
 }
@@ -156,9 +156,10 @@ export async function configurePackageSale(params:Context&{input:PackageSetupInp
 export async function getPackageSetupData(params:Context&{balanceId:string}){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"services:manage"});
   if(!packageRedemptionPilotEnabled(scope)||!scope.roles.some(r=>r==="gestor"||r==="proprietario"))return null;
-  const db=getDb(),[b]=await db.select({id:s.legacyPackageBalances.id,description:s.legacyPackageBalances.description,totalSessions:s.legacyPackageBalances.totalSessions,usedSessions:s.legacyPackageBalances.usedSessions,remainingSessions:s.legacyPackageBalances.remainingSessions,saleValueCents:s.legacyPackageBalances.saleValueCents,creditCents:s.legacyPackageBalances.creditCents,expiryStatus:s.legacyPackageBalances.expiryStatus,expiryDate:s.legacyPackageBalances.expiryDate}).from(s.legacyPackageBalances).where(and(eq(s.legacyPackageBalances.organizationId,scope.organizationId),eq(s.legacyPackageBalances.locationId,scope.locationId),eq(s.legacyPackageBalances.id,z.uuid().parse(params.balanceId))));
+  const db=getDb(),[b]=await db.select({id:s.legacyPackageBalances.id,description:s.legacyPackageBalances.description,legacySaleId:s.legacyPackageBalances.legacySaleId,soldAtRaw:s.legacyPackageBalances.soldAtRaw,totalSessions:s.legacyPackageBalances.totalSessions,usedSessions:s.legacyPackageBalances.usedSessions,remainingSessions:s.legacyPackageBalances.remainingSessions,saleValueCents:s.legacyPackageBalances.saleValueCents,creditCents:s.legacyPackageBalances.creditCents,expiryStatus:s.legacyPackageBalances.expiryStatus,expiryDate:s.legacyPackageBalances.expiryDate}).from(s.legacyPackageBalances).where(and(eq(s.legacyPackageBalances.organizationId,scope.organizationId),eq(s.legacyPackageBalances.locationId,scope.locationId),eq(s.legacyPackageBalances.id,z.uuid().parse(params.balanceId))));
   if(!b)return null;
   const services=await db.select({id:s.services.id,name:s.services.name}).from(s.services).where(and(eq(s.services.organizationId,scope.organizationId),eq(s.services.status,"active"))).orderBy(s.services.name);
   const [allocation]=await db.select().from(s.packagePaidAllocations).where(and(eq(s.packagePaidAllocations.organizationId,scope.organizationId),eq(s.packagePaidAllocations.locationId,scope.locationId),eq(s.packagePaidAllocations.balanceId,b.id))).orderBy(desc(s.packagePaidAllocations.version)).limit(1);
-  return {...b,services,allocation:allocation?{version:allocation.version,mode:allocation.mode,netPaidCents:allocation.netPaidCents,lines:allocation.lines}:null};
+  const {legacySaleId,soldAtRaw,...view}=b;
+  return {...view,saleReference:packageSaleReference({id:b.id,legacySaleId,soldAtRaw}),services,allocation:allocation?{version:allocation.version,mode:allocation.mode,netPaidCents:allocation.netPaidCents,lines:allocation.lines}:null};
 }

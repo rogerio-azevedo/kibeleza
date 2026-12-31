@@ -1393,7 +1393,7 @@ export function CommandDetailManager({
                 <p className="text-xs font-semibold">{i.descriptionSnapshot} · {i.professionalNameSnapshot}</p>
                 <select className="min-h-10 w-full rounded-md border bg-card px-2 text-sm" aria-label={`Pacote para ${i.descriptionSnapshot}`} value={packageChoices[i.id]??""} disabled={pending||!i.servicePerformed||i.discountCents>0} onChange={e=>setPackageChoices(p=>({...p,[i.id]:e.target.value}))}>
                   <option value="">{initialPackageContext.required[i.id]?"Confirme a sessão autorizada":"Avulso (sem pacote)"}</option>
-                  {initialPackageContext.options[i.id]!.map(o=><option key={o.eligibilityId} value={o.eligibilityId}>{o.description} · {Math.min(o.availableSessions,o.availableServiceSessions)} disponíveis</option>)}
+                  {initialPackageContext.options[i.id]!.map(o=><option key={o.eligibilityId} value={o.eligibilityId}>{o.description} · {o.saleReference} · {Math.min(o.availableSessions,o.availableServiceSessions)} disponíveis</option>)}
                 </select>
                 {!i.servicePerformed?<p className="text-xs text-muted-foreground">Marque o serviço realizado para usar sessão.</p>:null}
                 {selectedItems.has(i.id)?<Badge variant="secondary">Coberto sem cobrança</Badge>:null}
