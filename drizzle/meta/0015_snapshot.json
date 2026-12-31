@@ -1,6 +1,6 @@
 {
-  "id": "3deb77d1-1c9f-4aa9-860d-bbca723a03a2",
-  "prevId": "0cece4c4-9f23-46ef-8a48-2e769429ea60",
+  "id": "ef894073-9d29-482e-b774-dc693cece59f",
+  "prevId": "3deb77d1-1c9f-4aa9-860d-bbca723a03a2",
   "version": "7",
   "dialect": "postgresql",
   "tables": {
@@ -11952,6 +11952,3115 @@
         "stock_movements_reason_chk": {
           "name": "stock_movements_reason_chk",
           "value": "length(btrim(\"stock_movements\".\"reason\")) >= 3"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_artifacts": {
+      "name": "fiscal_artifacts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "artifact_kind": {
+          "name": "artifact_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_type": {
+          "name": "content_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "filename": {
+          "name": "filename",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sha256_hash": {
+          "name": "sha256_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "byte_size": {
+          "name": "byte_size",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "storage_key": {
+          "name": "storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "content_base64": {
+          "name": "content_base64",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_simulation": {
+          "name": "is_simulation",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_artifacts_doc_idx": {
+          "name": "fiscal_artifacts_doc_idx",
+          "columns": [
+            {
+              "expression": "fiscal_document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_artifacts_organization_id_organizations_id_fk": {
+          "name": "fiscal_artifacts_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_artifacts",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_artifacts_doc_fk": {
+          "name": "fiscal_artifacts_doc_fk",
+          "tableFrom": "fiscal_artifacts",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_artifacts_doc_kind_uq": {
+          "name": "fiscal_artifacts_doc_kind_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "fiscal_document_id",
+            "artifact_kind"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_artifacts_kind_chk": {
+          "name": "fiscal_artifacts_kind_chk",
+          "value": "\"fiscal_artifacts\".\"artifact_kind\" IN ('dps_xml', 'signed_xml', 'authorized_xml', 'cancel_xml', 'danfse_pdf', 'danfe_55_pdf', 'danfe_nfce_65_pdf')"
+        },
+        "fiscal_artifacts_size_chk": {
+          "name": "fiscal_artifacts_size_chk",
+          "value": "\"fiscal_artifacts\".\"byte_size\" > 0"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_attempts": {
+      "name": "fiscal_attempts",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_job_id": {
+          "name": "fiscal_job_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "attempt_number": {
+          "name": "attempt_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "operation": {
+          "name": "operation",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_mode": {
+          "name": "provider_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "outcome": {
+          "name": "outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "http_status": {
+          "name": "http_status",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "authority_code": {
+          "name": "authority_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "authority_message": {
+          "name": "authority_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "request_hash": {
+          "name": "request_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "response_hash": {
+          "name": "response_hash",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "latency_ms": {
+          "name": "latency_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_attempts_doc_created_idx": {
+          "name": "fiscal_attempts_doc_created_idx",
+          "columns": [
+            {
+              "expression": "fiscal_document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_attempts_organization_id_organizations_id_fk": {
+          "name": "fiscal_attempts_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_attempts",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_attempts_doc_fk": {
+          "name": "fiscal_attempts_doc_fk",
+          "tableFrom": "fiscal_attempts",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fiscal_attempts_job_fk": {
+          "name": "fiscal_attempts_job_fk",
+          "tableFrom": "fiscal_attempts",
+          "tableTo": "fiscal_jobs",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_job_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.fiscal_certificates": {
+      "name": "fiscal_certificates",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_id": {
+          "name": "issuer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "storage_key": {
+          "name": "storage_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "pfx_ciphertext_base64": {
+          "name": "pfx_ciphertext_base64",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "password_ciphertext": {
+          "name": "password_ciphertext",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "encryption_key_version": {
+          "name": "encryption_key_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "sha256_fingerprint": {
+          "name": "sha256_fingerprint",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "subject_cn_masked": {
+          "name": "subject_cn_masked",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "holder_cnpj": {
+          "name": "holder_cnpj",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_authority": {
+          "name": "issuer_authority",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "serial_number": {
+          "name": "serial_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "valid_from": {
+          "name": "valid_from",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "valid_until": {
+          "name": "valid_until",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_synthetic": {
+          "name": "is_synthetic",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "last_tested_at": {
+          "name": "last_tested_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_test_outcome": {
+          "name": "last_test_outcome",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_test_message": {
+          "name": "last_test_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "uploaded_by_user_id": {
+          "name": "uploaded_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "replaced_at": {
+          "name": "replaced_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        }
+      },
+      "indexes": {
+        "fiscal_certs_one_active_per_issuer_uidx": {
+          "name": "fiscal_certs_one_active_per_issuer_uidx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issuer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"fiscal_certificates\".\"status\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fiscal_certs_org_issuer_created_idx": {
+          "name": "fiscal_certs_org_issuer_created_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issuer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_certificates_organization_id_organizations_id_fk": {
+          "name": "fiscal_certificates_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_certificates",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_certificates_uploaded_by_user_id_user_id_fk": {
+          "name": "fiscal_certificates_uploaded_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_certificates",
+          "tableTo": "user",
+          "columnsFrom": [
+            "uploaded_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_certs_issuer_fk": {
+          "name": "fiscal_certs_issuer_fk",
+          "tableFrom": "fiscal_certificates",
+          "tableTo": "fiscal_issuers",
+          "columnsFrom": [
+            "organization_id",
+            "issuer_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_certs_org_id_uq": {
+          "name": "fiscal_certs_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_certs_status_chk": {
+          "name": "fiscal_certs_status_chk",
+          "value": "\"fiscal_certificates\".\"status\" IN ('active', 'replaced', 'expired', 'revoked')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_document_items": {
+      "name": "fiscal_document_items",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "command_item_id": {
+          "name": "command_item_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "line_number": {
+          "name": "line_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "item_kind": {
+          "name": "item_kind",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "description": {
+          "name": "description",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "quantity_milli": {
+          "name": "quantity_milli",
+          "type": "bigint",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit": {
+          "name": "unit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "unit_price_cents": {
+          "name": "unit_price_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "gross_cents": {
+          "name": "gross_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "item_discount_cents": {
+          "name": "item_discount_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "global_discount_share_cents": {
+          "name": "global_discount_share_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "net_cents": {
+          "name": "net_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_classification_snapshot": {
+          "name": "fiscal_classification_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_doc_items_doc_line_idx": {
+          "name": "fiscal_doc_items_doc_line_idx",
+          "columns": [
+            {
+              "expression": "fiscal_document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "line_number",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_document_items_organization_id_organizations_id_fk": {
+          "name": "fiscal_document_items_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_document_items",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_doc_items_doc_fk": {
+          "name": "fiscal_doc_items_doc_fk",
+          "tableFrom": "fiscal_document_items",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fiscal_doc_items_cmd_item_fk": {
+          "name": "fiscal_doc_items_cmd_item_fk",
+          "tableFrom": "fiscal_document_items",
+          "tableTo": "command_items",
+          "columnsFrom": [
+            "organization_id",
+            "command_item_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_doc_items_kind_chk": {
+          "name": "fiscal_doc_items_kind_chk",
+          "value": "\"fiscal_document_items\".\"item_kind\" IN ('service', 'product')"
+        },
+        "fiscal_doc_items_amounts_chk": {
+          "name": "fiscal_doc_items_amounts_chk",
+          "value": "\"fiscal_document_items\".\"quantity_milli\" > 0 AND \"fiscal_document_items\".\"unit_price_cents\" >= 0 AND \"fiscal_document_items\".\"gross_cents\" >= 0 AND \"fiscal_document_items\".\"item_discount_cents\" >= 0 AND \"fiscal_document_items\".\"global_discount_share_cents\" >= 0 AND \"fiscal_document_items\".\"net_cents\" >= 0 AND \"fiscal_document_items\".\"net_cents\" = \"fiscal_document_items\".\"gross_cents\" - \"fiscal_document_items\".\"item_discount_cents\" - \"fiscal_document_items\".\"global_discount_share_cents\""
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_documents": {
+      "name": "fiscal_documents",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "command_id": {
+          "name": "command_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_id": {
+          "name": "issuer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "certificate_id": {
+          "name": "certificate_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "document_type": {
+          "name": "document_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "environment": {
+          "name": "environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "provider_mode": {
+          "name": "provider_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "layout_version": {
+          "name": "layout_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_group_key": {
+          "name": "fiscal_group_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "processing_status": {
+          "name": "processing_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "official_status": {
+          "name": "official_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "series": {
+          "name": "series",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "document_number": {
+          "name": "document_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dps_number": {
+          "name": "dps_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "access_key": {
+          "name": "access_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "protocol_number": {
+          "name": "protocol_number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "verification_code": {
+          "name": "verification_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "authorized_at": {
+          "name": "authorized_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancelled_at": {
+          "name": "cancelled_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancellation_reason": {
+          "name": "cancellation_reason",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cancellation_protocol": {
+          "name": "cancellation_protocol",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_code": {
+          "name": "rejection_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "rejection_message": {
+          "name": "rejection_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pdf_status": {
+          "name": "pdf_status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'pending'"
+        },
+        "gross_cents": {
+          "name": "gross_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "discount_cents": {
+          "name": "discount_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "net_cents": {
+          "name": "net_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tax_total_cents": {
+          "name": "tax_total_cents",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "issuer_snapshot": {
+          "name": "issuer_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "recipient_snapshot": {
+          "name": "recipient_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "payments_snapshot": {
+          "name": "payments_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tax_summary_snapshot": {
+          "name": "tax_summary_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "command_snapshot": {
+          "name": "command_snapshot",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "qr_code_url": {
+          "name": "qr_code_url",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "is_simulation": {
+          "name": "is_simulation",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": true
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_docs_org_loc_created_idx": {
+          "name": "fiscal_docs_org_loc_created_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "location_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fiscal_docs_org_cmd_idx": {
+          "name": "fiscal_docs_org_cmd_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "command_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fiscal_docs_org_status_idx": {
+          "name": "fiscal_docs_org_status_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "location_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "official_status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "processing_status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_documents_organization_id_organizations_id_fk": {
+          "name": "fiscal_documents_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_documents_created_by_user_id_user_id_fk": {
+          "name": "fiscal_documents_created_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "user",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_docs_org_loc_fk": {
+          "name": "fiscal_docs_org_loc_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "locations",
+          "columnsFrom": [
+            "organization_id",
+            "location_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_docs_org_loc_cmd_fk": {
+          "name": "fiscal_docs_org_loc_cmd_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "commands",
+          "columnsFrom": [
+            "organization_id",
+            "location_id",
+            "command_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "location_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_docs_issuer_fk": {
+          "name": "fiscal_docs_issuer_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "fiscal_issuers",
+          "columnsFrom": [
+            "organization_id",
+            "issuer_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_docs_cert_fk": {
+          "name": "fiscal_docs_cert_fk",
+          "tableFrom": "fiscal_documents",
+          "tableTo": "fiscal_certificates",
+          "columnsFrom": [
+            "organization_id",
+            "certificate_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_docs_org_id_uq": {
+          "name": "fiscal_docs_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "fiscal_docs_org_idem_uq": {
+          "name": "fiscal_docs_org_idem_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "idempotency_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_docs_type_chk": {
+          "name": "fiscal_docs_type_chk",
+          "value": "\"fiscal_documents\".\"document_type\" IN ('nfse', 'nfe_55', 'nfce_65')"
+        },
+        "fiscal_docs_env_chk": {
+          "name": "fiscal_docs_env_chk",
+          "value": "\"fiscal_documents\".\"environment\" IN ('homologacao', 'producao')"
+        },
+        "fiscal_docs_proc_status_chk": {
+          "name": "fiscal_docs_proc_status_chk",
+          "value": "\"fiscal_documents\".\"processing_status\" IN ('queued', 'processing', 'awaiting_authority', 'completed', 'retry_scheduled', 'reconciliation_required', 'manual_review', 'failed')"
+        },
+        "fiscal_docs_official_status_chk": {
+          "name": "fiscal_docs_official_status_chk",
+          "value": "\"fiscal_documents\".\"official_status\" IN ('draft', 'pending', 'authorized', 'rejected_fixable', 'rejected_final', 'cancellation_requested', 'cancelled')"
+        },
+        "fiscal_docs_pdf_status_chk": {
+          "name": "fiscal_docs_pdf_status_chk",
+          "value": "\"fiscal_documents\".\"pdf_status\" IN ('pending', 'ready', 'failed')"
+        },
+        "fiscal_docs_amounts_chk": {
+          "name": "fiscal_docs_amounts_chk",
+          "value": "\"fiscal_documents\".\"gross_cents\" >= 0 AND \"fiscal_documents\".\"discount_cents\" >= 0 AND \"fiscal_documents\".\"net_cents\" >= 0 AND \"fiscal_documents\".\"net_cents\" = \"fiscal_documents\".\"gross_cents\" - \"fiscal_documents\".\"discount_cents\" AND \"fiscal_documents\".\"tax_total_cents\" >= 0"
+        },
+        "fiscal_docs_version_chk": {
+          "name": "fiscal_docs_version_chk",
+          "value": "\"fiscal_documents\".\"version\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_events": {
+      "name": "fiscal_events",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "event_type": {
+          "name": "event_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_user_id": {
+          "name": "actor_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "summary": {
+          "name": "summary",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "metadata": {
+          "name": "metadata",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_events_doc_created_idx": {
+          "name": "fiscal_events_doc_created_idx",
+          "columns": [
+            {
+              "expression": "fiscal_document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_events_organization_id_organizations_id_fk": {
+          "name": "fiscal_events_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_events",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_events_actor_user_id_user_id_fk": {
+          "name": "fiscal_events_actor_user_id_user_id_fk",
+          "tableFrom": "fiscal_events",
+          "tableTo": "user",
+          "columnsFrom": [
+            "actor_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_events_doc_fk": {
+          "name": "fiscal_events_doc_fk",
+          "tableFrom": "fiscal_events",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
+      "isRLSEnabled": false
+    },
+    "public.fiscal_issuer_locations": {
+      "name": "fiscal_issuer_locations",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_id": {
+          "name": "issuer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "is_default_for_services": {
+          "name": "is_default_for_services",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "is_default_for_merchandise": {
+          "name": "is_default_for_merchandise",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "fiscal_issuer_locations_organization_id_organizations_id_fk": {
+          "name": "fiscal_issuer_locations_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_issuer_locations",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_issuer_locs_issuer_fk": {
+          "name": "fiscal_issuer_locs_issuer_fk",
+          "tableFrom": "fiscal_issuer_locations",
+          "tableTo": "fiscal_issuers",
+          "columnsFrom": [
+            "organization_id",
+            "issuer_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fiscal_issuer_locs_location_fk": {
+          "name": "fiscal_issuer_locs_location_fk",
+          "tableFrom": "fiscal_issuer_locations",
+          "tableTo": "locations",
+          "columnsFrom": [
+            "organization_id",
+            "location_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_issuer_locs_org_issuer_loc_uq": {
+          "name": "fiscal_issuer_locs_org_issuer_loc_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "issuer_id",
+            "location_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_issuer_locs_status_chk": {
+          "name": "fiscal_issuer_locs_status_chk",
+          "value": "\"fiscal_issuer_locations\".\"status\" IN ('active', 'inactive')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_issuers": {
+      "name": "fiscal_issuers",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cnpj": {
+          "name": "cnpj",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "legal_name": {
+          "name": "legal_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "trade_name": {
+          "name": "trade_name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "email": {
+          "name": "email",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "phone": {
+          "name": "phone",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "postal_code": {
+          "name": "postal_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "street": {
+          "name": "street",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "number": {
+          "name": "number",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "complement": {
+          "name": "complement",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "neighborhood": {
+          "name": "neighborhood",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "city": {
+          "name": "city",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "uf": {
+          "name": "uf",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ibge_municipality_code": {
+          "name": "ibge_municipality_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "municipal_registration": {
+          "name": "municipal_registration",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "state_registration": {
+          "name": "state_registration",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cnae": {
+          "name": "cnae",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "tax_regime": {
+          "name": "tax_regime",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'simples_nacional'"
+        },
+        "crt": {
+          "name": "crt",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "emission_enabled": {
+          "name": "emission_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "nfse_enabled": {
+          "name": "nfse_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "nfse_environment": {
+          "name": "nfse_environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'homologacao'"
+        },
+        "nfse_layout_version": {
+          "name": "nfse_layout_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'nt009'"
+        },
+        "nfse_provider_mode": {
+          "name": "nfse_provider_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'simulator'"
+        },
+        "merchandise_model": {
+          "name": "merchandise_model",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'none'"
+        },
+        "nfe55_enabled": {
+          "name": "nfe55_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "nfce65_enabled": {
+          "name": "nfce65_enabled",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "nfce65_homologated": {
+          "name": "nfce65_homologated",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "merchandise_environment": {
+          "name": "merchandise_environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'homologacao'"
+        },
+        "merchandise_provider_mode": {
+          "name": "merchandise_provider_mode",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'simulator'"
+        },
+        "nfce_csc_id": {
+          "name": "nfce_csc_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "nfce_csc_token_encrypted": {
+          "name": "nfce_csc_token_encrypted",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "nfce_csc_key_version": {
+          "name": "nfce_csc_key_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "default_nfse_series": {
+          "name": "default_nfse_series",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'1'"
+        },
+        "default_nfe55_series": {
+          "name": "default_nfe55_series",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "default_nfce65_series": {
+          "name": "default_nfce65_series",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "updated_by_user_id": {
+          "name": "updated_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_issuers_org_status_idx": {
+          "name": "fiscal_issuers_org_status_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_issuers_organization_id_organizations_id_fk": {
+          "name": "fiscal_issuers_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_issuers",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_issuers_created_by_user_id_user_id_fk": {
+          "name": "fiscal_issuers_created_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_issuers",
+          "tableTo": "user",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_issuers_updated_by_user_id_user_id_fk": {
+          "name": "fiscal_issuers_updated_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_issuers",
+          "tableTo": "user",
+          "columnsFrom": [
+            "updated_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_issuers_org_id_uq": {
+          "name": "fiscal_issuers_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "fiscal_issuers_org_cnpj_uq": {
+          "name": "fiscal_issuers_org_cnpj_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "cnpj"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_issuers_cnpj_chk": {
+          "name": "fiscal_issuers_cnpj_chk",
+          "value": "\"fiscal_issuers\".\"cnpj\" ~ '^[0-9A-Z]{12}[0-9]{2}$'"
+        },
+        "fiscal_issuers_uf_chk": {
+          "name": "fiscal_issuers_uf_chk",
+          "value": "\"fiscal_issuers\".\"uf\" ~ '^[A-Z]{2}$'"
+        },
+        "fiscal_issuers_ibge_chk": {
+          "name": "fiscal_issuers_ibge_chk",
+          "value": "\"fiscal_issuers\".\"ibge_municipality_code\" ~ '^[0-9]{7}$'"
+        },
+        "fiscal_issuers_tax_regime_chk": {
+          "name": "fiscal_issuers_tax_regime_chk",
+          "value": "\"fiscal_issuers\".\"tax_regime\" IN ('simples_nacional', 'mei', 'lucro_presumido', 'lucro_real')"
+        },
+        "fiscal_issuers_crt_chk": {
+          "name": "fiscal_issuers_crt_chk",
+          "value": "\"fiscal_issuers\".\"crt\" IN (1, 2, 3, 4)"
+        },
+        "fiscal_issuers_nfse_env_chk": {
+          "name": "fiscal_issuers_nfse_env_chk",
+          "value": "\"fiscal_issuers\".\"nfse_environment\" IN ('homologacao', 'producao')"
+        },
+        "fiscal_issuers_nfse_layout_chk": {
+          "name": "fiscal_issuers_nfse_layout_chk",
+          "value": "\"fiscal_issuers\".\"nfse_layout_version\" IN ('nt004', 'nt009')"
+        },
+        "fiscal_issuers_merch_model_chk": {
+          "name": "fiscal_issuers_merch_model_chk",
+          "value": "\"fiscal_issuers\".\"merchandise_model\" IN ('none', '65', '55')"
+        },
+        "fiscal_issuers_merch_env_chk": {
+          "name": "fiscal_issuers_merch_env_chk",
+          "value": "\"fiscal_issuers\".\"merchandise_environment\" IN ('homologacao', 'producao')"
+        },
+        "fiscal_issuers_status_chk": {
+          "name": "fiscal_issuers_status_chk",
+          "value": "\"fiscal_issuers\".\"status\" IN ('active', 'inactive')"
+        },
+        "fiscal_issuers_version_chk": {
+          "name": "fiscal_issuers_version_chk",
+          "value": "\"fiscal_issuers\".\"version\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_jobs": {
+      "name": "fiscal_jobs",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "command_id": {
+          "name": "command_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "job_type": {
+          "name": "job_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'emit'"
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'queued'"
+        },
+        "idempotency_key": {
+          "name": "idempotency_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "attempts": {
+          "name": "attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "max_attempts": {
+          "name": "max_attempts",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 5
+        },
+        "available_at": {
+          "name": "available_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "claimed_by": {
+          "name": "claimed_by",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "claimed_at": {
+          "name": "claimed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "lease_expires_at": {
+          "name": "lease_expires_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "started_at": {
+          "name": "started_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "finished_at": {
+          "name": "finished_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "latency_ms": {
+          "name": "latency_ms",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error_code": {
+          "name": "last_error_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "last_error_message": {
+          "name": "last_error_message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_jobs_claim_idx": {
+          "name": "fiscal_jobs_claim_idx",
+          "columns": [
+            {
+              "expression": "status",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "available_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "lease_expires_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fiscal_jobs_org_doc_idx": {
+          "name": "fiscal_jobs_org_doc_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "fiscal_document_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_jobs_organization_id_organizations_id_fk": {
+          "name": "fiscal_jobs_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_jobs",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_jobs_doc_fk": {
+          "name": "fiscal_jobs_doc_fk",
+          "tableFrom": "fiscal_jobs",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_jobs_org_loc_fk": {
+          "name": "fiscal_jobs_org_loc_fk",
+          "tableFrom": "fiscal_jobs",
+          "tableTo": "locations",
+          "columnsFrom": [
+            "organization_id",
+            "location_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_jobs_org_id_uq": {
+          "name": "fiscal_jobs_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        },
+        "fiscal_jobs_org_idem_uq": {
+          "name": "fiscal_jobs_org_idem_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "idempotency_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_jobs_type_chk": {
+          "name": "fiscal_jobs_type_chk",
+          "value": "\"fiscal_jobs\".\"job_type\" IN ('emit', 'reconcile', 'cancel', 'regenerate_pdf')"
+        },
+        "fiscal_jobs_status_chk": {
+          "name": "fiscal_jobs_status_chk",
+          "value": "\"fiscal_jobs\".\"status\" IN ('queued', 'claimed', 'completed', 'retry_scheduled', 'dead_letter')"
+        },
+        "fiscal_jobs_attempts_chk": {
+          "name": "fiscal_jobs_attempts_chk",
+          "value": "\"fiscal_jobs\".\"attempts\" >= 0 AND \"fiscal_jobs\".\"max_attempts\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_notifications": {
+      "name": "fiscal_notifications",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "location_id": {
+          "name": "location_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "user_id": {
+          "name": "user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "command_id": {
+          "name": "command_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "fiscal_document_id": {
+          "name": "fiscal_document_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "dedupe_key": {
+          "name": "dedupe_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "severity": {
+          "name": "severity",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'info'"
+        },
+        "title": {
+          "name": "title",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "message": {
+          "name": "message",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action_href": {
+          "name": "action_href",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "action_label": {
+          "name": "action_label",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "read_at": {
+          "name": "read_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "toast_displayed_at": {
+          "name": "toast_displayed_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_notif_user_unread_idx": {
+          "name": "fiscal_notif_user_unread_idx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "location_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "user_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "read_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "created_at",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_notifications_organization_id_organizations_id_fk": {
+          "name": "fiscal_notifications_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_notifications",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_notifications_user_id_user_id_fk": {
+          "name": "fiscal_notifications_user_id_user_id_fk",
+          "tableFrom": "fiscal_notifications",
+          "tableTo": "user",
+          "columnsFrom": [
+            "user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        },
+        "fiscal_notif_org_loc_fk": {
+          "name": "fiscal_notif_org_loc_fk",
+          "tableFrom": "fiscal_notifications",
+          "tableTo": "locations",
+          "columnsFrom": [
+            "organization_id",
+            "location_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_notif_doc_fk": {
+          "name": "fiscal_notif_doc_fk",
+          "tableFrom": "fiscal_notifications",
+          "tableTo": "fiscal_documents",
+          "columnsFrom": [
+            "organization_id",
+            "fiscal_document_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_notif_org_user_dedupe_uq": {
+          "name": "fiscal_notif_org_user_dedupe_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "user_id",
+            "dedupe_key"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_notif_severity_chk": {
+          "name": "fiscal_notif_severity_chk",
+          "value": "\"fiscal_notifications\".\"severity\" IN ('info', 'success', 'warning', 'destructive')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_product_profiles": {
+      "name": "fiscal_product_profiles",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "product_id": {
+          "name": "product_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "ncm": {
+          "name": "ncm",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "cest": {
+          "name": "cest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "gtin": {
+          "name": "gtin",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "origin": {
+          "name": "origin",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "commercial_unit": {
+          "name": "commercial_unit",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'UN'"
+        },
+        "cfop_internal": {
+          "name": "cfop_internal",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'5102'"
+        },
+        "cfop_interstate": {
+          "name": "cfop_interstate",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'6102'"
+        },
+        "csosn": {
+          "name": "csosn",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'102'"
+        },
+        "icms_cst": {
+          "name": "icms_cst",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "pis_cst": {
+          "name": "pis_cst",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'49'"
+        },
+        "cofins_cst": {
+          "name": "cofins_cst",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'49'"
+        },
+        "catalog_version": {
+          "name": "catalog_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effective_from": {
+          "name": "effective_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "updated_by_user_id": {
+          "name": "updated_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "fiscal_product_profiles_organization_id_organizations_id_fk": {
+          "name": "fiscal_product_profiles_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_product_profiles",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_product_profiles_updated_by_user_id_user_id_fk": {
+          "name": "fiscal_product_profiles_updated_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_product_profiles",
+          "tableTo": "user",
+          "columnsFrom": [
+            "updated_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_prod_profiles_prod_fk": {
+          "name": "fiscal_prod_profiles_prod_fk",
+          "tableFrom": "fiscal_product_profiles",
+          "tableTo": "products",
+          "columnsFrom": [
+            "organization_id",
+            "product_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_prod_profiles_org_prod_uq": {
+          "name": "fiscal_prod_profiles_org_prod_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "product_id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_prod_profiles_ncm_chk": {
+          "name": "fiscal_prod_profiles_ncm_chk",
+          "value": "\"fiscal_product_profiles\".\"ncm\" ~ '^[0-9]{8}$'"
+        },
+        "fiscal_prod_profiles_cest_chk": {
+          "name": "fiscal_prod_profiles_cest_chk",
+          "value": "\"fiscal_product_profiles\".\"cest\" IS NULL OR \"fiscal_product_profiles\".\"cest\" ~ '^[0-9]{7}$'"
+        },
+        "fiscal_prod_profiles_origin_chk": {
+          "name": "fiscal_prod_profiles_origin_chk",
+          "value": "\"fiscal_product_profiles\".\"origin\" >= 0 AND \"fiscal_product_profiles\".\"origin\" <= 8"
+        },
+        "fiscal_prod_profiles_cfop_chk": {
+          "name": "fiscal_prod_profiles_cfop_chk",
+          "value": "\"fiscal_product_profiles\".\"cfop_internal\" ~ '^[0-9]{4}$' AND \"fiscal_product_profiles\".\"cfop_interstate\" ~ '^[0-9]{4}$'"
+        },
+        "fiscal_prod_profiles_status_chk": {
+          "name": "fiscal_prod_profiles_status_chk",
+          "value": "\"fiscal_product_profiles\".\"status\" IN ('active', 'inactive')"
+        },
+        "fiscal_prod_profiles_version_chk": {
+          "name": "fiscal_prod_profiles_version_chk",
+          "value": "\"fiscal_product_profiles\".\"version\" >= 1"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_sequences": {
+      "name": "fiscal_sequences",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_id": {
+          "name": "issuer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "environment": {
+          "name": "environment",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "document_type": {
+          "name": "document_type",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "series": {
+          "name": "series",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "last_number": {
+          "name": "last_number",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "fiscal_sequences_organization_id_organizations_id_fk": {
+          "name": "fiscal_sequences_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_sequences",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_seq_issuer_fk": {
+          "name": "fiscal_seq_issuer_fk",
+          "tableFrom": "fiscal_sequences",
+          "tableTo": "fiscal_issuers",
+          "columnsFrom": [
+            "organization_id",
+            "issuer_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_seq_scope_uq": {
+          "name": "fiscal_seq_scope_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "issuer_id",
+            "environment",
+            "document_type",
+            "series"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_seq_last_num_chk": {
+          "name": "fiscal_seq_last_num_chk",
+          "value": "\"fiscal_sequences\".\"last_number\" >= 0"
+        },
+        "fiscal_seq_env_chk": {
+          "name": "fiscal_seq_env_chk",
+          "value": "\"fiscal_sequences\".\"environment\" IN ('homologacao', 'producao')"
+        },
+        "fiscal_seq_doc_type_chk": {
+          "name": "fiscal_seq_doc_type_chk",
+          "value": "\"fiscal_sequences\".\"document_type\" IN ('nfse', 'nfe_55', 'nfce_65')"
+        }
+      },
+      "isRLSEnabled": false
+    },
+    "public.fiscal_service_profiles": {
+      "name": "fiscal_service_profiles",
+      "schema": "",
+      "columns": {
+        "id": {
+          "name": "id",
+          "type": "uuid",
+          "primaryKey": true,
+          "notNull": true,
+          "default": "gen_random_uuid()"
+        },
+        "organization_id": {
+          "name": "organization_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "issuer_id": {
+          "name": "issuer_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "service_id": {
+          "name": "service_id",
+          "type": "uuid",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "name": {
+          "name": "name",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "catalog_version": {
+          "name": "catalog_version",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "catalog_source": {
+          "name": "catalog_source",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effective_from": {
+          "name": "effective_from",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "effective_until": {
+          "name": "effective_until",
+          "type": "date",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "cnae": {
+          "name": "cnae",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "c_trib_nac": {
+          "name": "c_trib_nac",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "c_trib_mun": {
+          "name": "c_trib_mun",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "nbs_code": {
+          "name": "nbs_code",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "service_description_template": {
+          "name": "service_description_template",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "iss_rate_bps": {
+          "name": "iss_rate_bps",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 0
+        },
+        "iss_retained": {
+          "name": "iss_retained",
+          "type": "boolean",
+          "primaryKey": false,
+          "notNull": true,
+          "default": false
+        },
+        "iss_exigibility": {
+          "name": "iss_exigibility",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'1'"
+        },
+        "ibs_cbs_cst": {
+          "name": "ibs_cbs_cst",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'000'"
+        },
+        "ibs_cbs_class_trib": {
+          "name": "ibs_cbs_class_trib",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'000001'"
+        },
+        "c_ind_op": {
+          "name": "c_ind_op",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'050101'"
+        },
+        "fin_nfse": {
+          "name": "fin_nfse",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'0'"
+        },
+        "ind_final": {
+          "name": "ind_final",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'1'"
+        },
+        "ind_dest": {
+          "name": "ind_dest",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'0'"
+        },
+        "grouping_key": {
+          "name": "grouping_key",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "status": {
+          "name": "status",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'active'"
+        },
+        "version": {
+          "name": "version",
+          "type": "integer",
+          "primaryKey": false,
+          "notNull": true,
+          "default": 1
+        },
+        "created_by_user_id": {
+          "name": "created_by_user_id",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "created_at": {
+          "name": "created_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {
+        "fiscal_svc_profiles_issuer_service_uidx": {
+          "name": "fiscal_svc_profiles_issuer_service_uidx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issuer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "service_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"fiscal_service_profiles\".\"service_id\" IS NOT NULL AND \"fiscal_service_profiles\".\"status\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "fiscal_svc_profiles_issuer_default_uidx": {
+          "name": "fiscal_svc_profiles_issuer_default_uidx",
+          "columns": [
+            {
+              "expression": "organization_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "issuer_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": true,
+          "where": "\"fiscal_service_profiles\".\"service_id\" IS NULL AND \"fiscal_service_profiles\".\"status\" = 'active'",
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        }
+      },
+      "foreignKeys": {
+        "fiscal_service_profiles_organization_id_organizations_id_fk": {
+          "name": "fiscal_service_profiles_organization_id_organizations_id_fk",
+          "tableFrom": "fiscal_service_profiles",
+          "tableTo": "organizations",
+          "columnsFrom": [
+            "organization_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_service_profiles_created_by_user_id_user_id_fk": {
+          "name": "fiscal_service_profiles_created_by_user_id_user_id_fk",
+          "tableFrom": "fiscal_service_profiles",
+          "tableTo": "user",
+          "columnsFrom": [
+            "created_by_user_id"
+          ],
+          "columnsTo": [
+            "id"
+          ],
+          "onDelete": "set null",
+          "onUpdate": "no action"
+        },
+        "fiscal_svc_profiles_issuer_fk": {
+          "name": "fiscal_svc_profiles_issuer_fk",
+          "tableFrom": "fiscal_service_profiles",
+          "tableTo": "fiscal_issuers",
+          "columnsFrom": [
+            "organization_id",
+            "issuer_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        },
+        "fiscal_svc_profiles_service_fk": {
+          "name": "fiscal_svc_profiles_service_fk",
+          "tableFrom": "fiscal_service_profiles",
+          "tableTo": "services",
+          "columnsFrom": [
+            "organization_id",
+            "service_id"
+          ],
+          "columnsTo": [
+            "organization_id",
+            "id"
+          ],
+          "onDelete": "restrict",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {
+        "fiscal_svc_profiles_org_id_uq": {
+          "name": "fiscal_svc_profiles_org_id_uq",
+          "nullsNotDistinct": false,
+          "columns": [
+            "organization_id",
+            "id"
+          ]
+        }
+      },
+      "policies": {},
+      "checkConstraints": {
+        "fiscal_svc_profiles_iss_rate_chk": {
+          "name": "fiscal_svc_profiles_iss_rate_chk",
+          "value": "\"fiscal_service_profiles\".\"iss_rate_bps\" >= 0 AND \"fiscal_service_profiles\".\"iss_rate_bps\" <= 5000"
+        },
+        "fiscal_svc_profiles_status_chk": {
+          "name": "fiscal_svc_profiles_status_chk",
+          "value": "\"fiscal_service_profiles\".\"status\" IN ('active', 'inactive')"
+        },
+        "fiscal_svc_profiles_version_chk": {
+          "name": "fiscal_svc_profiles_version_chk",
+          "value": "\"fiscal_service_profiles\".\"version\" >= 1"
         }
       },
       "isRLSEnabled": false
