@@ -256,44 +256,60 @@ async function callGeminiZeroPii(prompt: string): Promise<{
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) return null;
 
-  const model = (
-    process.env.GEMINI_MODEL?.trim() || "gemini-2.5-flash-lite"
-  ).replace(/^models\//, "");
-  const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+  const configuredModel = process.env.GEMINI_MODEL?.trim().replace(
+    /^models\//,
+    "",
+  );
+  const candidateModels = configuredModel
+    ? [configuredModel]
+    : ["gemini-3.5-flash-lite", "gemini-flash-lite-latest"];
 
-  try {
-    const res = await fetch(endpoint, {
-      method: "POST",
-      headers: {
-        "content-type": "application/json",
-        "x-goog-api-key": apiKey,
-      },
-      body: JSON.stringify({
-        contents: [{ role: "user", parts: [{ text: prompt }] }],
-        generationConfig: {
-          temperature: 0.85,
-          maxOutputTokens: 160,
+  for (const model of candidateModels) {
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+
+    try {
+      const res = await fetch(endpoint, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-goog-api-key": apiKey,
         },
-      }),
-      signal: AbortSignal.timeout(7000),
-    });
+        body: JSON.stringify({
+          contents: [{ role: "user", parts: [{ text: prompt }] }],
+          generationConfig: {
+            temperature: 0.85,
+            maxOutputTokens: 260,
+          },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
 
-    if (!res.ok) return null;
-    const json = (await res.json()) as {
-      candidates?: Array<{
-        content?: { parts?: Array<{ text?: string }> };
-      }>;
-    };
-    const rawText = json.candidates?.[0]?.content?.parts
-      ?.map((p) => p.text ?? "")
-      .join("")
-      .trim();
+      if (res.status === 404 && candidateModels.length > 1) {
+        continue;
+      }
+      if (!res.ok) return null;
 
-    if (!rawText || rawText.length < 15) return null;
-    return { text: rawText.slice(0, 420), model };
-  } catch {
-    return null;
+      const json = (await res.json()) as {
+        candidates?: Array<{
+          content?: {
+            parts?: Array<{ text?: string; thought?: boolean }>;
+          };
+        }>;
+      };
+      const rawText = json.candidates?.[0]?.content?.parts
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text ?? "")
+        .join("")
+        .trim();
+
+      if (!rawText || rawText.length < 15) return null;
+      return { text: rawText.slice(0, 420), model };
+    } catch {
+      return null;
+    }
   }
+
+  return null;
 }
 
 export async function generatePersonalizedCustomerMessage(params: {

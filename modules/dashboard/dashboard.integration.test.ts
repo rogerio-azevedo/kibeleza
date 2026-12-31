@@ -1,6 +1,15 @@
 import crypto from "node:crypto";
 import { hashPassword } from "better-auth/crypto";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { GET as getDashboardRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/dashboard/route";
 import { POST as postMessageSuggestionRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/dashboard/message-suggestion/route";
 import { POST as createServiceRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/services/route";
@@ -81,7 +90,12 @@ describe("Painel Pós-Login Comercial & Operacional (Recepção, Gestão e Profi
   });
 
   beforeEach(async () => {
+    vi.stubEnv("GEMINI_API_KEY", "");
     await truncateOperationalTables();
+  });
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
   });
 
   it("calcula aniversariantes, retornos vencidos (excluindo já agendados), comandas de ontem, radar 30/60/90+, novos 10d e respeita RBAC estrito", async () => {
