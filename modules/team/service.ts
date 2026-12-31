@@ -228,6 +228,8 @@ export async function listEligibleProfessionalsForLocation(params: {
   organizationId: string;
   locationId: string;
   dbClient?: DbOrTx;
+  /** Atendimento já prestado não requer habilitação para agenda futura. */
+  includeNonBookable?: boolean;
 }): Promise<EligibleProfessionalDTO[]> {
   const db = params.dbClient ?? getDb();
   const rows = await db
@@ -270,7 +272,7 @@ export async function listEligibleProfessionalsForLocation(params: {
       and(
         eq(professionalProfiles.organizationId, params.organizationId),
         eq(professionalProfiles.status, "active"),
-        eq(professionalProfiles.acceptsBookings, true),
+        params.includeNonBookable ? undefined : eq(professionalProfiles.acceptsBookings, true),
       ),
     )
     .orderBy(asc(professionalProfiles.displayName));

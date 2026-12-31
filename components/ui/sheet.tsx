@@ -10,6 +10,7 @@ export function Sheet({
   open,
   onOpenChange,
   side = "right",
+  notifyOnUnmount = true,
   size = "sm",
   title,
   description,
@@ -17,8 +18,9 @@ export function Sheet({
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  side?: "left" | "right";
-  size?: "sm" | "md";
+  side?: "left" | "right" | "center";
+  notifyOnUnmount?: boolean;
+  size?: "sm" | "md" | "lg" | "xl";
   title: string;
   description?: string;
   children: ReactNode;
@@ -30,9 +32,9 @@ export function Sheet({
 
   useLayoutEffect(() => {
     return () => {
-      onOpenChangeRef.current(false);
+      if (notifyOnUnmount) onOpenChangeRef.current(false);
     };
-  }, []);
+  }, [notifyOnUnmount]);
 
   return (
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
@@ -40,9 +42,10 @@ export function Sheet({
         <Dialog.Backdrop className="fixed inset-0 z-50 bg-foreground/40 backdrop-blur-[1px] transition-opacity" />
         <Dialog.Popup
           className={cn(
-            "fixed inset-y-0 z-50 flex flex-col border-border bg-card text-foreground shadow-xl outline-none",
-            size === "md" ? "w-[min(94vw,30rem)]" : "w-[min(92vw,24rem)]",
-            side === "right" ? "right-0 border-l" : "left-0 border-r",
+            "fixed z-50 flex flex-col border-border bg-card text-foreground shadow-xl outline-none",
+            side === "center"
+              ? cn("inset-0 w-full h-dvh sm:inset-auto sm:top-1/2 sm:left-1/2 sm:-translate-x-1/2 sm:-translate-y-1/2 sm:h-auto sm:max-h-[92dvh] sm:rounded-[10px] sm:border", size === "xl" ? "sm:w-[min(96vw,76rem)]" : "sm:w-[min(94vw,56rem)]")
+              : cn("inset-y-0", size === "md" ? "w-[min(94vw,30rem)]" : "w-[min(92vw,24rem)]", side === "right" ? "right-0 border-l" : "left-0 border-r"),
           )}
         >
           <div className="flex items-start justify-between gap-3 border-b border-border px-5 py-4">
@@ -61,7 +64,7 @@ export function Sheet({
                 <Button
                   variant="ghost"
                   size="icon"
-                  aria-label="Fechar painel"
+                  aria-label={side === "center" ? "Fechar janela" : "Fechar painel"}
                   className="-mr-2 -mt-1 shrink-0"
                 />
               }
@@ -69,7 +72,7 @@ export function Sheet({
               <X className="h-4 w-4" aria-hidden="true" />
             </Dialog.Close>
           </div>
-          <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
+          <div className={cn("flex-1 min-h-0 overflow-y-auto", side === "center" ? "px-3 py-3 sm:px-4" : "px-5 py-4")}>{children}</div>
         </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>

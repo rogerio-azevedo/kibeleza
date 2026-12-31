@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { Suspense } from "react";
+import { AgendaCommandModal } from "@/components/commands/agenda-command-modal";
+import { CommandDetailContent } from "@/components/commands/command-detail-content";
 import { AgendaBoard } from "@/components/schedule/agenda-board";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -22,7 +24,7 @@ async function UnitAgendaContent({
   searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
-  searchParams: Promise<{ data?: string }>;
+  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string }>;
 }) {
   const [{ organizationSlug, locationSlug }, query] = await Promise.all([
     params,
@@ -82,12 +84,23 @@ async function UnitAgendaContent({
   }
 
   return (
+    <>
     <AgendaBoard
       organizationSlug={scope.organizationSlug}
       locationSlug={scope.locationSlug}
       todayIso={getTodayIsoInTimeZone(scope.locationTimezone)}
       board={board}
     />
+    {typeof query.comanda === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(query.comanda) &&
+      scope.permissions.includes("commands:view") ? (
+      <AgendaCommandModal returnHref={`/app/o/${scope.organizationSlug}/u/${scope.locationSlug}/agenda?data=${board.dateIso}`}>
+        <Suspense fallback={<Skeleton className="h-60 w-full" />}>
+          <CommandDetailContent embedded initialAddMode={query.adicionar === "service" || query.adicionar === "product" ? query.adicionar : null} params={Promise.resolve({ organizationSlug, locationSlug, commandId: query.comanda })} />
+        </Suspense>
+      </AgendaCommandModal>
+    ) : null}
+    </>
   );
 }
 
@@ -96,7 +109,7 @@ export default function UnitAgendaPage({
   searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
-  searchParams: Promise<{ data?: string }>;
+  searchParams: Promise<{ data?: string; comanda?: string; adicionar?: string }>;
 }) {
   return (
     <Suspense

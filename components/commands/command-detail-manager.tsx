@@ -106,7 +106,8 @@ function centsToInputReais(cents: number | null): string {
 export function CommandDetailManager({
   organizationSlug,
   locationSlug,
-  todayIso,
+  embedded = false,
+  initialAddMode = null,
   initialCommand,
   initialPaymentsSummary,
   paymentMethods,
@@ -118,7 +119,8 @@ export function CommandDetailManager({
 }: {
   organizationSlug: string;
   locationSlug: string;
-  todayIso: string;
+  embedded?: boolean;
+  initialAddMode?: "service" | "product" | null;
   initialCommand: CommandDetailDTO;
   initialPaymentsSummary: CommandPaymentsSummaryDTO;
   paymentMethods: PaymentMethodDTO[];
@@ -174,10 +176,12 @@ export function CommandDetailManager({
 
   // Add item sheet
   const [addMode, setAddMode] = useState<"service" | "product" | "tip" | null>(
-    null,
+    initialAddMode && initialCommand.permissions.canManage &&
+      (initialCommand.status === "open" || initialCommand.status === "ready_for_payment") ? initialAddMode : null,
   );
   const [addError, setAddError] = useState<string | null>(null);
   const [selectedServiceId, setSelectedServiceId] = useState("");
+  const [serviceSearch, setServiceSearch] = useState("");
   const [selectedProductId, setSelectedProductId] = useState("");
   const [productSearch, setProductSearch] = useState("");
   const [selectedProfId, setSelectedProfId] = useState("");
@@ -230,7 +234,7 @@ export function CommandDetailManager({
   const [refundDialogOpen, setRefundDialogOpen] = useState(false);
   const [refundReason, setRefundReason] = useState("");
   const [refundError, setRefundError] = useState<string | null>(null);
-  const [checkoutKey, setCheckoutKey] = useState(() =>
+  const [checkoutKey] = useState(() =>
     typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
       ? `chk-${crypto.randomUUID()}`
       : `chk-${Date.now()}`,
@@ -238,6 +242,7 @@ export function CommandDetailManager({
 
   // Form field IDs
   const addSvcId = useId();
+  const addSvcSearchId = useId();
   const addProdSearchId = useId();
   const addProdId = useId();
   const addProfId = useId();
@@ -271,9 +276,9 @@ export function CommandDetailManager({
   const activeServices = useMemo(
     () =>
       servicesCatalog.services.filter(
-        (s) => s.status === "active" && s.enabledProfessionalsCount > 0,
+        (s) => s.status === "active" && servicesCatalog.professionalLinks.some(link => link.serviceId === s.id && link.status === "active"),
       ),
-    [servicesCatalog.services],
+    [servicesCatalog.services, servicesCatalog.professionalLinks],
   );
 
   const activeProducts = useMemo(
@@ -289,11 +294,12 @@ export function CommandDetailManager({
     if (!q) return activeProducts;
     return activeProducts.filter(
       (p) =>
+        p.id === selectedProductId ||
         p.name.toLowerCase().includes(q) ||
         (p.sku?.toLowerCase().includes(q) ?? false) ||
         (p.barcode?.toLowerCase().includes(q) ?? false),
     );
-  }, [activeProducts, productSearch]);
+  }, [activeProducts, productSearch, selectedProductId]);
 
   const selectedAddProduct = useMemo(
     () => activeProducts.find((p) => p.id === selectedProductId) ?? null,
@@ -328,29 +334,17 @@ export function CommandDetailManager({
     setAddNotes("");
 
     if (mode === "service") {
-      const firstSvc = activeServices[0];
-      const firstSvcId = firstSvc?.id ?? "";
-      setSelectedServiceId(firstSvcId);
-      const links = servicesCatalog.professionalLinks.filter(
-        (l) => l.serviceId === firstSvcId && l.status === "active",
-      );
-      const firstLink = links[0];
-      setSelectedProfId(firstLink?.professionalProfileId ?? "");
-      setAddUnitPrice(
-        centsToInputReais(
-          firstLink?.effectivePriceCents ?? firstSvc?.priceCents ?? null,
-        ),
-      );
+      setServiceSearch("");
+      setSelectedServiceId("");
+      setSelectedProfId("");
+      setAddUnitPrice("");
     } else if (mode === "product") {
       setProductSearch("");
-      const firstProd = activeProducts[0];
-      setSelectedProductId(firstProd?.id ?? "");
+      setSelectedProductId("");
       setSelectedProfId("");
-      setAddUnitPrice(
-        firstProd ? centsToInputReais(firstProd.priceCents) : "",
-      );
+      setAddUnitPrice("");
     } else {
-      setSelectedProfId(professionals[0]?.professionalProfileId ?? "");
+      setSelectedProfId("");
       setAddUnitPrice("");
     }
   }
@@ -361,13 +355,9 @@ export function CommandDetailManager({
     const links = servicesCatalog.professionalLinks.filter(
       (l) => l.serviceId === serviceId && l.status === "active",
     );
-    const firstLink = links[0];
-    setSelectedProfId(firstLink?.professionalProfileId ?? "");
-    setAddUnitPrice(
-      centsToInputReais(
-        firstLink?.effectivePriceCents ?? svc?.priceCents ?? null,
-      ),
-    );
+    const onlyLink = links.length === 1 ? links[0] : undefined;
+    setSelectedProfId(onlyLink?.professionalProfileId ?? "");
+    setAddUnitPrice(centsToInputReais(onlyLink?.effectivePriceCents ?? svc?.priceCents ?? null));
   }
 
   function handleSelectAddServiceProf(profId: string) {
@@ -375,9 +365,7 @@ export function CommandDetailManager({
     const link = enabledProfsForSelectedService.find(
       (l) => l.professionalProfileId === profId,
     );
-    if (link) {
-      setAddUnitPrice(centsToInputReais(link.effectivePriceCents));
-    }
+    setAddUnitPrice(centsToInputReais(link?.effectivePriceCents ?? null));
   }
 
   function handleSelectAddProduct(productId: string) {
@@ -387,8 +375,14 @@ export function CommandDetailManager({
   }
 
   function handleSubmitAddItem() {
-    if (!addMode) return;
+    if (!addMode || pending) return;
     setAddError(null);
+    if ((addMode === "service" && (!selectedServiceId || !enabledProfsForSelectedService.some(l=>l.professionalProfileId===selectedProfId))) ||
+        (addMode === "product" && !selectedProductId) ||
+        (addMode === "tip" && !selectedProfId)) {
+      setAddError("Selecione o item e o profissional responsável.");
+      return;
+    }
 
     let input: Record<string, unknown>;
     if (addMode === "service") {
@@ -706,43 +700,41 @@ export function CommandDetailManager({
     });
   }
 
-  function handleCloseCommandCheckout() {
+  async function handleCloseCommandCheckout(
+    nextSummary: CommandPaymentsSummaryDTO,
+    nextVersion: number,
+  ): Promise<string | null> {
     setFeedback(null);
-    startTransition(async () => {
-      const res = await closeCommandCheckoutAction({
-        organizationSlug,
-        locationSlug,
-        commandId: command.id,
-        expectedCommandVersion: command.version,
-        checkoutIdempotencyKey: checkoutKey,
-      });
-      if (!res.ok || !res.data) {
-        setFeedback({
-          type: "error",
-          message:
-            res.error ?? "Não foi possível concluir o fechamento da comanda.",
-        });
-        setCheckoutKey(
-          typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-            ? `chk-${crypto.randomUUID()}`
-            : `chk-${Date.now()}`,
-        );
-        return;
-      }
-      setCommand(res.data);
-      setPaymentsSummary({
-        ...paymentsSummary,
-        payments: paymentsSummary.payments.map((p) =>
-          p.status === "staged" ? { ...p, status: "confirmed" as const } : p,
-        ),
-      });
-      setFeedback({
-        type: "success",
-        message: res.data.fiscalCutoverHold ? `Comanda #${res.data.commandNumber} encerrada! Caixa e estoque atualizados. Emissão fiscal suspensa para conciliar a origem legada.` : `Comanda #${res.data.commandNumber} encerrada! Caixa, baixa de estoque e fila fiscal enfileirados — acompanhe o retorno dos documentos fiscais abaixo e pelos avisos.`,
-      });
-      triggerFiscalNotificationsPoll();
-      router.refresh();
+    const res = await closeCommandCheckoutAction({
+      organizationSlug,
+      locationSlug,
+      commandId: command.id,
+      expectedCommandVersion: nextVersion,
+      checkoutIdempotencyKey: checkoutKey,
     });
+    if (!res.ok || !res.data) {
+      setFeedback({
+        type: "error",
+        message: res.error ?? "Não foi possível concluir o fechamento da comanda.",
+      });
+      return res.error ?? "Não foi possível concluir o fechamento da comanda.";
+    }
+    setCommand(res.data);
+    setPaymentsSummary({
+      ...nextSummary,
+      payments: nextSummary.payments.map((p) =>
+        p.status === "staged" ? { ...p, status: "confirmed" as const } : p,
+      ),
+    });
+    setFeedback({
+      type: "success",
+      message: res.data.fiscalCutoverHold
+        ? `Comanda #${res.data.commandNumber} encerrada. Emissão fiscal suspensa até conciliar o legado.`
+        : `Comanda #${res.data.commandNumber} encerrada. Caixa e estoque atualizados; acompanhe o retorno fiscal nos avisos.`,
+    });
+    triggerFiscalNotificationsPoll();
+    router.refresh();
+    return null;
   }
 
   function handleConfirmRefundCommand() {
@@ -944,46 +936,20 @@ export function CommandDetailManager({
         ) : null}
 
         <div className="space-y-2 pt-1">
-          {isMutable && command.permissions.canClose ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="md"
-              className="w-full"
-              disabled={pending || !effectivePaymentsSummary.isFullyAllocated}
-              onClick={handleCloseCommandCheckout}
-            >
-              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-              {pending ? "Finalizando..." : "Finalizar comanda (fechar)"}
-            </Button>
-          ) : null}
-
-          {canEdit && command.status === "open" ? (
-            <Button
-              type="button"
-              variant="secondary"
-              size="md"
-              className="w-full"
-              disabled={pending || command.items.length === 0}
-              onClick={() => handleStatusTransition("ready_for_payment")}
-            >
-              <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
-              Marcar pronta para receber
-            </Button>
-          ) : null}
-
-          {canEdit && command.status === "ready_for_payment" ? (
-            <Button
-              type="button"
-              variant="outline"
-              size="md"
-              className="w-full"
-              disabled={pending}
-              onClick={() => handleStatusTransition("open")}
-            >
-              <RotateCcw className="h-4 w-4" aria-hidden="true" />
-              Reabrir para ajustes
-            </Button>
+          {canEdit ? (
+            <details className="text-xs">
+              <summary className="cursor-pointer text-muted-foreground">Outras ações de atendimento</summary>
+              <div className="mt-2">
+                {command.status === "open" ? (
+                  <Button type="button" variant="outline" size="sm" className="w-full"
+                    disabled={pending || command.items.length === 0}
+                    onClick={() => handleStatusTransition("ready_for_payment")}>Marcar pronta para receber (opcional)</Button>
+                ) : (
+                  <Button type="button" variant="outline" size="sm" className="w-full"
+                    disabled={pending} onClick={() => handleStatusTransition("open")}>Reabrir para ajustes</Button>
+                )}
+              </div>
+            </details>
           ) : null}
 
           {command.status === "closed" &&
@@ -1041,21 +1007,21 @@ export function CommandDetailManager({
   }
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-3">
       {/* Navegação e cabeçalho */}
-      <div className="space-y-3">
-        <Link
+      <div className="space-y-1.5">
+        {!embedded ? <Link
           href={`${unitBase}/comandas`}
           className="inline-flex min-h-9 items-center gap-1.5 text-sm font-medium text-muted-foreground hover:text-foreground"
         >
           <ArrowLeft className="h-4 w-4" aria-hidden="true" />
           Voltar para comandas
-        </Link>
+        </Link> : null}
 
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5">
             <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
+              <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-foreground">
                 Comanda #{command.commandNumber}
               </h1>
               <Badge variant={statusVariant(command.status)}>
@@ -1114,7 +1080,7 @@ export function CommandDetailManager({
         </Alert>
       ) : null}
 
-      {command.fiscalCutoverHold ? <Alert variant="info">Comanda de virada {command.legacyCommandCode ? `vinculada ao código AppBeleza #${command.legacyCommandCode}` : "vinculada à agenda espelhada"}. Registre o recebimento real uma única vez neste sistema. A emissão fiscal está suspensa até conciliar o sistema anterior.</Alert> : null}
+      {command.fiscalCutoverHold ? <Alert variant="info">Comanda de virada {command.legacyCommandCode ? `vinculada ao código AppBeleza #${command.legacyCommandCode}` : "vinculada à agenda espelhada"}. Apenas espelhe o recebimento real, sem cobrar novamente. Emissão fiscal suspensa.</Alert> : null}
 
       {command.status === "cancelled" && command.cancellationReason ? (
         <Alert variant="destructive" title="Comanda cancelada">
@@ -1168,8 +1134,8 @@ export function CommandDetailManager({
       </div>
 
       {/* Layout responsivo amplo: itens à esquerda + resumo persistente à direita no desktop */}
-      <div className="grid gap-6 lg:grid-cols-3 lg:items-start">
-        <div className="space-y-6 lg:col-span-2">
+      <div className="grid gap-3 lg:grid-cols-5 lg:items-start">
+        <div className="space-y-3 lg:col-span-3">
           {/* Atalhos rápidos de inclusão */}
           {canEdit ? (
             <div className="flex flex-wrap gap-2">
@@ -1201,6 +1167,12 @@ export function CommandDetailManager({
                 <HeartHandshake className="h-4 w-4" aria-hidden="true" />+
                 Gorjeta
               </Button>
+              {canDiscount ? (
+                <Button type="button" variant="outline" size="sm" disabled={pending} onClick={openGlobalDiscountSheet}>
+                  <Percent className="h-4 w-4" aria-hidden="true" />
+                  Desconto{command.globalDiscountCents > 0 ? ` (${formatCurrencyCentsPtBr(command.globalDiscountCents)})` : ""}
+                </Button>
+              ) : null}
               {command.groupableAppointments.length > 0 ? (
                 <Button
                   type="button"
@@ -1224,14 +1196,11 @@ export function CommandDetailManager({
 
           {/* Lista de itens ativos */}
           <Card>
-            <CardHeader>
+            <CardHeader className="px-3 py-3 sm:px-4">
               <CardTitle className="text-base">
                 Itens da comanda ({command.items.length})
               </CardTitle>
-              <CardDescription>
-                Preços e descrições preservam o snapshot do atendimento. Itens
-                não realizados ficam destacados para conferência da recepção.
-              </CardDescription>
+
             </CardHeader>
             <CardContent className="divide-y divide-border p-0">
               {command.items.length === 0 ? (
@@ -1244,7 +1213,7 @@ export function CommandDetailManager({
                   <div
                     key={item.id}
                     className={cn(
-                      "px-5 py-4 space-y-2",
+                      "px-3 py-2 space-y-1",
                       item.itemType === "service" &&
                         !item.servicePerformed &&
                         "bg-warning-surface/50",
@@ -1402,6 +1371,9 @@ export function CommandDetailManager({
             </CardContent>
           </Card>
 
+        </div>
+
+        <aside className="space-y-3 lg:col-span-2">
           {/* Painel de pagamentos divididos, troco e parcelas (04B) */}
           <CommandPaymentsPanel
             organizationSlug={organizationSlug}
@@ -1409,7 +1381,11 @@ export function CommandDetailManager({
             commandId={command.id}
             commandStatus={command.status}
             commandVersion={command.version}
-            todayIso={todayIso}
+            canClose={command.permissions.canClose}
+            parentPending={pending}
+            isLegacyCutover={!!command.fiscalCutoverHold}
+            unperformedCount={command.unperformedServicesCount}
+            onCheckout={handleCloseCommandCheckout}
             summary={effectivePaymentsSummary}
             methods={paymentMethods}
             onPaymentsUpdated={(nextSummary, nextVersion) => {
@@ -1418,21 +1394,37 @@ export function CommandDetailManager({
             }}
           />
 
+
+          <div className="hidden lg:block">
+            <Card>
+              <CardHeader className="px-3 py-2.5 sm:px-4">
+                <CardTitle className="text-sm">Resumo e ações da comanda</CardTitle>
+              </CardHeader>
+              <CardContent className="px-3 pb-3 sm:px-4">{renderSummaryBody()}</CardContent>
+            </Card>
+          </div>
+        </aside>
+
+        <div className="space-y-3 lg:col-span-5">
           {/* Painel 04G: documentos fiscais vinculados (NFS-e, NFC-e 65, NF-e 55) */}
           {fiscalStatus ? (
-            <CommandFiscalPanel
+            <details open={!isMutable} className="rounded-md border border-border p-2">
+              <summary className="cursor-pointer text-sm font-medium">Documentos fiscais</summary>
+            <div className="mt-2"><CommandFiscalPanel
               organizationSlug={organizationSlug}
               locationSlug={locationSlug}
               commandId={command.id}
               commandStatus={command.status}
               financialStatus={command.financialStatus}
               initialFiscalStatus={fiscalStatus}
-            />
+            /></div></details>
           ) : null}
 
           {/* Painel 04F: consumo interno não faturável + reconciliação/devolução física */}
           {inventoryContext ? (
-            <CommandInventoryPanel
+            <details className="rounded-md border border-border p-2">
+              <summary className="cursor-pointer text-sm font-medium">Estoque e consumo interno</summary>
+            <div className="mt-2"><CommandInventoryPanel
               organizationSlug={organizationSlug}
               locationSlug={locationSlug}
               locationTimezone={command.locationTimezone}
@@ -1441,7 +1433,7 @@ export function CommandDetailManager({
               commandItems={command.items}
               professionals={professionals}
               inventoryContext={inventoryContext}
-            />
+            /></div></details>
           ) : null}
 
           {/* Itens removidos preservados */}
@@ -1475,7 +1467,9 @@ export function CommandDetailManager({
           ) : null}
 
           {/* Histórico auditável da comanda */}
-          <Card>
+          <details className="rounded-md border border-border p-2">
+            <summary className="cursor-pointer text-sm font-medium">Histórico de alterações ({command.history.length})</summary>
+          <Card className="mt-2">
             <CardHeader>
               <CardTitle className="flex items-center gap-2 text-base">
                 <History className="h-4 w-4 text-primary" aria-hidden="true" />
@@ -1511,29 +1505,20 @@ export function CommandDetailManager({
               ))}
             </CardContent>
           </Card>
+          </details>
         </div>
 
-        {/* Coluna direita persistente no desktop */}
-        <aside className="hidden lg:block lg:sticky lg:top-20">
-          <Card>
-            <CardHeader>
-              <CardTitle className="text-base">Resumo da comanda</CardTitle>
-              <CardDescription>
-                Totais calculados em centavos inteiros no servidor.
-              </CardDescription>
-            </CardHeader>
-            <CardContent>{renderSummaryBody()}</CardContent>
-          </Card>
-        </aside>
       </div>
 
       {/* Sheet: Incluir serviço / produto / gorjeta */}
       <Sheet
         open={addMode !== null}
+        notifyOnUnmount={false}
         onOpenChange={(open) => {
           if (!open) setAddMode(null);
         }}
-        size="md"
+        side="center"
+        size="lg"
         title={
           addMode === "service"
             ? "Incluir serviço na comanda"
@@ -1543,7 +1528,7 @@ export function CommandDetailManager({
         }
         description={
           addMode === "service"
-            ? "Somente serviços ativos e profissionais habilitados nesta unidade podem ser incluídos."
+            ? "Inclua o serviço realizado nesta mesma comanda. Não cria um novo agendamento."
             : addMode === "product"
               ? "Produto de revenda ao cliente. A baixa definitiva no estoque ocorre atomicamente no fechamento da comanda."
               : "Gorjeta vinculada integralmente ao profissional beneficiário, sem incidência de desconto."
@@ -1554,6 +1539,10 @@ export function CommandDetailManager({
 
           {addMode === "service" ? (
             <>
+              <Field label="Buscar serviço" htmlFor={addSvcSearchId}>
+                <Input id={addSvcSearchId} type="search" placeholder="Nome do serviço" value={serviceSearch}
+                  onChange={e=>setServiceSearch(e.target.value)} />
+              </Field>
               <Field label="Serviço" htmlFor={addSvcId} required>
                 <select
                   id={addSvcId}
@@ -1561,9 +1550,10 @@ export function CommandDetailManager({
                   onChange={(e) => handleSelectAddService(e.target.value)}
                   className={selectClassName}
                 >
-                  {activeServices.map((s) => (
+                  <option value="">Selecione o serviço</option>
+                  {activeServices.filter(s => s.id === selectedServiceId || s.name.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase().includes(serviceSearch.normalize("NFD").replace(/[\u0300-\u036f]/g,"").trim().toLowerCase())).map((s) => (
                     <option key={s.id} value={s.id}>
-                      {s.name} —{" "}
+                      {s.name} · {s.durationMinutes} min —{" "}
                       {s.priceCents !== null
                         ? formatCurrencyCentsPtBr(s.priceCents)
                         : "Sob consulta"}
@@ -1579,12 +1569,13 @@ export function CommandDetailManager({
                   onChange={(e) => handleSelectAddServiceProf(e.target.value)}
                   className={selectClassName}
                 >
+                  <option value="">Selecione o profissional</option>
                   {enabledProfsForSelectedService.map((l) => (
                     <option
                       key={l.professionalProfileId}
                       value={l.professionalProfileId}
                     >
-                      {l.professionalDisplayName}
+                      {l.professionalDisplayName} · {l.effectiveDurationMinutes} min
                       {l.effectivePriceCents !== null
                         ? ` (${formatCurrencyCentsPtBr(l.effectivePriceCents)})`
                         : " (Sob consulta)"}
@@ -1617,6 +1608,7 @@ export function CommandDetailManager({
                   onChange={(e) => handleSelectAddProduct(e.target.value)}
                   className={selectClassName}
                 >
+                  <option value="">Selecione o produto</option>
                   {filteredResaleProducts.map((p) => {
                     const unitShort = UNIT_META[p.stockUnit ?? "un"].shortLabel;
                     const availStr =
@@ -1684,6 +1676,7 @@ export function CommandDetailManager({
                   onChange={(e) => setSelectedProfId(e.target.value)}
                   className={selectClassName}
                 >
+                  <option value="">Selecione o profissional</option>
                   {professionals.map((p) => (
                     <option
                       key={p.professionalProfileId}
@@ -1745,7 +1738,9 @@ export function CommandDetailManager({
           </div>
 
           {addMode !== "tip" && canDiscount ? (
-            <>
+            <details className="rounded-md border border-border p-2 text-sm">
+              <summary className="cursor-pointer font-medium">Desconto ou ajuste de preço (opcional)</summary>
+              <div className="mt-2 space-y-2">
               <Field
                 label="Motivo de ajuste de preço (se alterar o valor de tabela)"
                 htmlFor={addPriceReasonId}
@@ -1783,7 +1778,8 @@ export function CommandDetailManager({
                   />
                 </Field>
               </div>
-            </>
+              </div>
+            </details>
           ) : null}
 
           {addMode === "service" ? (
@@ -1813,7 +1809,7 @@ export function CommandDetailManager({
             variant="primary"
             size="md"
             className="w-full"
-            disabled={pending}
+            disabled={pending || (addMode === "service" && (!selectedServiceId || !selectedProfId)) || (addMode === "product" && !selectedProductId) || (addMode === "tip" && !selectedProfId)}
             onClick={handleSubmitAddItem}
           >
             {pending ? "Incluindo..." : "Incluir na comanda"}
@@ -1983,7 +1979,8 @@ export function CommandDetailManager({
       <Sheet
         open={discountSheetOpen}
         onOpenChange={setDiscountSheetOpen}
-        size="sm"
+        side="center"
+        size="lg"
         title="Desconto global da comanda"
         description={`Aplicado proporcionalmente sobre serviços e produtos líquidos (limite atual: ${formatCurrencyCentsPtBr(command.discountableSubtotalCents)}). Gorjetas não sofrem desconto.`}
       >

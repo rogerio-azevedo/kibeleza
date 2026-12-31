@@ -10,7 +10,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useId, useMemo, useState, useTransition } from "react";
+import { useId, useMemo, useRef, useState, useTransition } from "react";
 import {
   cancelOrReverseCommandPaymentAction,
   recordCommandPaymentAction,
@@ -21,14 +21,12 @@ import { Button } from "@/components/ui/button";
 import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
 import { ConfirmDialog } from "@/components/ui/dialog";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
-import { Sheet } from "@/components/ui/sheet";
 import type { CommandStatus } from "@/db/schema/commands";
 import {
   calculateBpsCents,
@@ -37,10 +35,8 @@ import {
   parseMoneyReaisToCents,
   splitInstallmentsLastAbsorbs,
 } from "@/lib/money";
-import { addDaysToIsoDate } from "@/lib/time-slots";
 import {
   COMMAND_PAYMENT_STATUS_LABELS,
-  PAYMENT_METHOD_TYPE_LABELS,
   type CommandPaymentDTO,
   type CommandPaymentsSummaryDTO,
   type PaymentMethodDTO,
@@ -66,7 +62,11 @@ export function CommandPaymentsPanel({
   commandId,
   commandStatus,
   commandVersion,
-  todayIso,
+  canClose,
+  parentPending,
+  isLegacyCutover,
+  unperformedCount,
+  onCheckout,
   summary,
   methods,
   onPaymentsUpdated,
@@ -76,7 +76,11 @@ export function CommandPaymentsPanel({
   commandId: string;
   commandStatus: CommandStatus;
   commandVersion: number;
-  todayIso: string;
+  canClose: boolean;
+  parentPending: boolean;
+  isLegacyCutover: boolean;
+  unperformedCount: number;
+  onCheckout: (nextSummary: CommandPaymentsSummaryDTO, nextVersion: number) => Promise<string | null>;
   summary: CommandPaymentsSummaryDTO;
   methods: PaymentMethodDTO[];
   onPaymentsUpdated: (
@@ -91,15 +95,17 @@ export function CommandPaymentsPanel({
     message: string;
   } | null>(null);
 
-  // Sheet novo lançamento
-  const [sheetOpen, setSheetOpen] = useState(false);
+  // Formulário de recebimento direto: nenhuma modalidade é presumida.
+  const submitting = useRef(false);
   const [sheetError, setSheetError] = useState<string | null>(null);
   const [selectedMethodId, setSelectedMethodId] = useState("");
-  const [amountInput, setAmountInput] = useState("");
-  const [tenderedInput, setTenderedInput] = useState("");
+  const [amountOverride, setAmountInput] = useState<string | null>(null);
+  const amountInput = amountOverride ?? centsToInput(summary.remainingCents);
+  const [tenderedOverride, setTenderedInput] = useState<string | null>(null);
+  const tenderedInput = tenderedOverride ?? amountInput;
   const [cardBrand, setCardBrand] = useState("");
   const [installmentsCount, setInstallmentsCount] = useState("1");
-  const [dueDate, setDueDate] = useState(addDaysToIsoDate(todayIso, 30));
+  const [dueDate, setDueDate] = useState("");
   const [extRef, setExtRef] = useState("");
   const [payNotes, setPayNotes] = useState("");
   const [idemKey, setIdemKey] = useState(makePaymentIdempotencyKey);
@@ -195,39 +201,65 @@ export function CommandPaymentsPanel({
     };
   }, [selectedMethod, parsedAppliedCents, installmentsCount, cardBrand]);
 
-  function openAddPaymentSheet() {
-    const first = availableMethods[0] ?? null;
-    setSelectedMethodId(first?.id ?? "");
-    const remStr = centsToInput(summary.remainingCents);
-    setAmountInput(remStr);
-    setTenderedInput(remStr);
-    setCardBrand(first?.allowedBrands[0] ?? "");
+  function resetPaymentDraft() {
+    setSelectedMethodId("");
+    setAmountInput(null);
+    setTenderedInput(null);
+    setCardBrand("");
     setInstallmentsCount("1");
-    setDueDate(addDaysToIsoDate(todayIso, 30));
+    setDueDate("");
     setExtRef("");
     setPayNotes("");
-    setSheetError(null);
     setIdemKey(makePaymentIdempotencyKey());
-    setSheetOpen(true);
   }
 
   function handleChangeMethod(nextId: string) {
     setSelectedMethodId(nextId);
-    const m = availableMethods.find((x) => x.id === nextId) ?? null;
-    setCardBrand(m?.allowedBrands[0] ?? "");
+    setCardBrand("");
     setInstallmentsCount("1");
-    if (m?.methodType === "cash") {
-      setTenderedInput(amountInput);
-    }
+    setTenderedInput(null);
+    setDueDate("");
   }
 
-  function handleSubmitPayment() {
-    if (!selectedMethod) {
-      setSheetError("Selecione um meio de pagamento ativo.");
+  const paymentDraftValid =
+    !!selectedMethod &&
+    parsedAppliedCents > 0 &&
+    parsedAppliedCents <= summary.remainingCents &&
+    (!selectedMethod.acceptsCardBrand || selectedMethod.allowedBrands.length === 0 || !!cardBrand) &&
+    (selectedMethod.methodType !== "cash" ||
+      (Number.isFinite(parseMoneyReaisToCents(tenderedInput)) && parsedTenderedCents >= parsedAppliedCents)) &&
+    (selectedMethod.methodType !== "credit_receivable" || !!dueDate);
+
+  function handleSubmitPayment(closeAfter: boolean) {
+    if (submitting.current || pending || parentPending) return;
+    setSheetError(null);
+    setFeedback(null);
+    if (closeAfter && !canClose) return;
+
+    // Saldo integral já destinado: finaliza os lançamentos existentes, sem novo pagamento.
+    if (closeAfter && summary.isFullyAllocated) {
+      submitting.current = true;
+      startTransition(async () => {
+        try {
+          const failure = await onCheckout(summary, commandVersion);
+          if (failure) setFeedback({ type: "error", message: failure });
+        } catch {
+          setFeedback({ type: "error", message: "Não foi possível confirmar o fechamento. Confira a comanda atualizada antes de tentar novamente." });
+          router.refresh();
+        } finally {
+          submitting.current = false;
+        }
+      });
       return;
     }
-    setSheetError(null);
-
+    if (!summary.permissions.canRecord || !selectedMethod || !paymentDraftValid) {
+      setSheetError("Confira o meio de pagamento, valor e campos obrigatórios.");
+      return;
+    }
+    if (closeAfter && parsedAppliedCents !== summary.remainingCents) {
+      setSheetError("Destine todo o saldo antes do fechamento.");
+      return;
+    }
     const payload: Record<string, unknown> = {
       expectedCommandVersion: commandVersion,
       paymentMethodId: selectedMethod.id,
@@ -249,24 +281,52 @@ export function CommandPaymentsPanel({
       idempotencyKey: idemKey,
     };
 
+    submitting.current = true;
     startTransition(async () => {
-      const res = await recordCommandPaymentAction({
-        organizationSlug,
-        locationSlug,
-        commandId,
-        input: payload,
-      });
-      if (!res.ok || !res.summary || !res.commandVersion) {
-        setSheetError(res.error ?? "Não foi possível registrar o pagamento.");
-        return;
+      try {
+        const res = await recordCommandPaymentAction({
+          organizationSlug,
+          locationSlug,
+          commandId,
+          input: payload,
+        });
+        if (!res.ok || !res.summary || !res.commandVersion) {
+          setSheetError(res.error ?? "Não foi possível registrar o pagamento.");
+          return;
+        }
+        onPaymentsUpdated(res.summary, res.commandVersion);
+        resetPaymentDraft();
+        // O lançamento ainda não é baixa de caixa. Se fechamento falhar,
+        // permanece registrado para o usuário corrigir e finalizar, sem relançar.
+        if (closeAfter) {
+          if (
+            res.commandVersion !== commandVersion + 1 ||
+            res.summary.commandNetTotalCents !== summary.commandNetTotalCents ||
+            !res.summary.isFullyAllocated
+          ) {
+            setFeedback({
+              type: "error",
+              message: "Pagamento registrado, mas a comanda mudou. Confira os lançamentos antes de finalizar.",
+            });
+          } else {
+            const failure = await onCheckout(res.summary, res.commandVersion);
+            if (failure) setFeedback({
+              type: "error",
+              message: `${failure} Pagamento lançado, ainda não quitado. Corrija a pendência e finalize sem relançar.`,
+            });
+          }
+        } else {
+          setFeedback({
+            type: "success",
+            message: "Forma de pagamento registrada. Escolha como receber o saldo restante.",
+          });
+        }
+      } catch {
+        setFeedback({ type: "error", message: "Não foi possível confirmar o resultado. Confira a comanda atualizada antes de tentar novamente." });
+      } finally {
+        submitting.current = false;
+        router.refresh();
       }
-      onPaymentsUpdated(res.summary, res.commandVersion);
-      setSheetOpen(false);
-      setFeedback({
-        type: "success",
-        message: "Pagamento lançado na comanda com previsão de taxa e liquidação.",
-      });
-      router.refresh();
     });
   }
 
@@ -315,39 +375,13 @@ export function CommandPaymentsPanel({
 
   return (
     <Card>
-      <CardHeader>
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div>
-            <CardTitle className="flex items-center gap-2 text-base">
-              <CreditCard className="h-4 w-4 text-primary" aria-hidden="true" />
-              Pagamentos da comanda ({activePayments.length})
-            </CardTitle>
-            <CardDescription>
-              Aceita pagamento dividido em múltiplos meios, troco exclusivo em
-              dinheiro e parcelas determinísticas. Registro operacional sem
-              integração automática com maquininha ou banco.
-            </CardDescription>
-          </div>
-
-          {isMutable &&
-          summary.permissions.canRecord &&
-          summary.remainingCents > 0 &&
-          availableMethods.length > 0 ? (
-            <Button
-              type="button"
-              variant="primary"
-              size="sm"
-              disabled={pending}
-              onClick={openAddPaymentSheet}
-            >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Lançar pagamento
-            </Button>
-          ) : null}
-        </div>
+      <CardHeader className="px-3 py-3 sm:px-4">
+        <CardTitle className="flex items-center gap-2 text-base">
+          <CreditCard className="h-4 w-4 text-primary" aria-hidden="true" />
+          Pagamento {activePayments.length > 0 ? `(${activePayments.length} registrado(s))` : ""}
+        </CardTitle>
       </CardHeader>
-
-      <CardContent className="space-y-4">
+      <CardContent className="space-y-3 px-3 pb-3 sm:px-4 sm:pb-4">
         {feedback ? (
           <Alert
             variant={feedback.type === "success" ? "success" : "destructive"}
@@ -356,39 +390,9 @@ export function CommandPaymentsPanel({
           </Alert>
         ) : null}
 
-        {/* Barra de conciliação do saldo da comanda */}
-        <div className="grid gap-2.5 sm:grid-cols-4 rounded-[10px] border border-border bg-muted/40 p-3 text-xs">
-          <div>
-            <p className="text-muted-foreground">Total líquido</p>
-            <p className="text-sm font-semibold text-foreground">
-              {formatCurrencyCentsPtBr(summary.commandNetTotalCents)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Total lançado</p>
-            <p className="text-sm font-semibold text-foreground">
-              {formatCurrencyCentsPtBr(summary.totalAppliedCents)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Taxa / Líquido prev.</p>
-            <p className="text-sm font-semibold text-foreground">
-              {formatCurrencyCentsPtBr(summary.totalFeeCents)} /{" "}
-              {formatCurrencyCentsPtBr(summary.totalNetExpectedCents)}
-            </p>
-          </div>
-          <div>
-            <p className="text-muted-foreground">Restante a destinar</p>
-            <p
-              className={
-                summary.remainingCents > 0
-                  ? "text-sm font-bold text-warning"
-                  : "text-sm font-bold text-success"
-              }
-            >
-              {formatCurrencyCentsPtBr(summary.remainingCents)}
-            </p>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span>Já destinado: <strong>{formatCurrencyCentsPtBr(summary.totalAppliedCents)}</strong></span>
+          <span>Saldo a receber: <strong className={summary.remainingCents > 0 ? "text-warning" : "text-success"}>{formatCurrencyCentsPtBr(summary.remainingCents)}</strong></span>
         </div>
 
         {summary.totalChangeCents > 0 ? (
@@ -403,33 +407,8 @@ export function CommandPaymentsPanel({
           </div>
         ) : null}
 
-        {isMutable && summary.remainingCents > 0 ? (
-          <Alert variant="warning">
-            Saldo restante de{" "}
-            <strong>{formatCurrencyCentsPtBr(summary.remainingCents)}</strong>{" "}
-            sem destinação. O fechamento da comanda fica indisponível até que
-            100% do saldo esteja destinado.
-          </Alert>
-        ) : null}
-
-        {isMutable && summary.isFullyAllocated ? (
-          <Alert variant="success">
-            <span className="inline-flex items-center gap-1.5">
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              Valor integralmente destinado nos meios abaixo
-              {summary.hasCreditReceivable
-                ? " (inclui parcela a prazo identificada como conta a receber — não confundir com quitação à vista)."
-                : ". Os lançamentos aguardam o fechamento atômico do caixa."}
-            </span>
-          </Alert>
-        ) : null}
-
         {activePayments.length === 0 ? (
-          <p className="text-xs text-muted-foreground py-2">
-            {availableMethods.length === 0
-              ? "Nenhum meio de pagamento ativo configurado nesta unidade."
-              : "Nenhum pagamento lançado nesta comanda ainda."}
-          </p>
+          availableMethods.length === 0 ? <p className="text-xs text-muted-foreground">Nenhum meio de pagamento ativo configurado nesta unidade.</p> : null
         ) : (
           <div className="divide-y divide-border rounded-[10px] border border-border">
             {activePayments.map((pay) => (
@@ -576,61 +555,22 @@ export function CommandPaymentsPanel({
           </div>
         )}
 
-        {reversedOrVoided.length > 0 ? (
-          <div className="space-y-1.5 border-t border-border/70 pt-3">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-              Lançamentos removidos / estornados ({reversedOrVoided.length})
-            </p>
-            {reversedOrVoided.map((pay) => (
-              <div
-                key={pay.id}
-                className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border/70 bg-muted/25 px-3 py-2 text-xs text-muted-foreground"
-              >
-                <div>
-                  <span className="line-through font-medium">
-                    {pay.methodNameSnapshot} ·{" "}
-                    {formatCurrencyCentsPtBr(pay.appliedAmountCents)}
-                  </span>
-                  {pay.reversalReason ? (
-                    <span className="block text-[11px]">
-                      Motivo: {pay.reversalReason}
-                    </span>
-                  ) : null}
-                </div>
-                <Badge variant="outline">
-                  {COMMAND_PAYMENT_STATUS_LABELS[pay.status]}
-                </Badge>
-              </div>
-            ))}
-          </div>
-        ) : null}
-      </CardContent>
-
-      {/* Sheet: Lançar pagamento */}
-      <Sheet
-        open={sheetOpen}
-        onOpenChange={setSheetOpen}
-        size="md"
-        title="Lançar pagamento na comanda"
-        description={`Saldo restante atual: ${formatCurrencyCentsPtBr(summary.remainingCents)}. Você pode dividir em vários meios de pagamento.`}
-      >
-        <div className="space-y-4">
+        {isMutable && summary.permissions.canRecord && summary.remainingCents > 0 && availableMethods.length > 0 ? (
+        <div className="space-y-3 rounded-[10px] border border-border p-3">
           {sheetError ? <Alert variant="destructive">{sheetError}</Alert> : null}
 
-          <Field label="Meio de pagamento" htmlFor={methodIdField} required>
-            <select
-              id={methodIdField}
-              value={selectedMethodId}
-              onChange={(e) => handleChangeMethod(e.target.value)}
-              className={selectClassName}
-            >
-              {availableMethods.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.name} ({PAYMENT_METHOD_TYPE_LABELS[m.methodType]})
-                </option>
+          <fieldset className="space-y-1">
+            <legend className="text-sm font-medium">Forma de pagamento <span className="text-destructive">*</span></legend>
+            <div className="flex flex-wrap gap-1.5" role="radiogroup" aria-label="Forma de pagamento">
+              {availableMethods.map(m => (
+                <label key={m.id} className={`relative inline-flex cursor-pointer items-center justify-center rounded-md border px-2.5 py-2 text-xs font-medium min-h-10 focus-within:ring-2 focus-within:ring-ring ${selectedMethodId === m.id ? "border-primary bg-primary text-primary-foreground" : "border-border bg-card hover:bg-muted"}`}>
+                  <input type="radio" name={methodIdField} value={m.id} checked={selectedMethodId === m.id}
+                    onChange={() => handleChangeMethod(m.id)} className="sr-only" />
+                  {m.name}
+                </label>
               ))}
-            </select>
-          </Field>
+            </div>
+          </fieldset>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Valor aplicado na comanda (R$)" htmlFor={amountIdField} required>
@@ -643,7 +583,7 @@ export function CommandPaymentsPanel({
                 onChange={(e) => {
                   setAmountInput(e.target.value);
                   if (selectedMethod?.methodType === "cash") {
-                    setTenderedInput(e.target.value);
+                    setTenderedInput(null);
                   }
                 }}
               />
@@ -673,7 +613,7 @@ export function CommandPaymentsPanel({
             </Alert>
           ) : null}
 
-          {selectedMethod?.acceptsCardBrand ? (
+          {selectedMethod?.acceptsCardBrand && selectedMethod.allowedBrands.length > 0 ? (
             <Field label="Bandeira do cartão" htmlFor={brandIdField} required>
               <select
                 id={brandIdField}
@@ -681,6 +621,7 @@ export function CommandPaymentsPanel({
                 onChange={(e) => setCardBrand(e.target.value)}
                 className={selectClassName}
               >
+                <option value="">Selecione a bandeira</option>
                 {selectedMethod.allowedBrands.map((b) => (
                   <option key={b} value={b}>
                     {b}
@@ -728,6 +669,9 @@ export function CommandPaymentsPanel({
             </Field>
           ) : null}
 
+          <details className="rounded-md border border-border p-2 text-xs">
+            <summary className="cursor-pointer font-medium">Detalhes opcionais e previsão de taxa</summary>
+            <div className="mt-2 space-y-2">
           {previewSchedule ? (
             <div className="rounded-[10px] border border-border bg-muted/40 p-3 text-xs space-y-1">
               <p className="font-semibold text-foreground">
@@ -779,18 +723,72 @@ export function CommandPaymentsPanel({
             />
           </Field>
 
-          <Button
-            type="button"
-            variant="primary"
-            size="md"
-            className="w-full"
-            disabled={pending || !selectedMethod}
-            onClick={handleSubmitPayment}
-          >
-            {pending ? "Registrando..." : "Confirmar lançamento na comanda"}
-          </Button>
+            </div>
+          </details>
+          <div className="flex flex-wrap gap-2 items-center">
+            <Button type="button" variant="outline" size="sm"
+              disabled={pending || parentPending || !paymentDraftValid || (canClose && parsedAppliedCents >= summary.remainingCents)}
+              onClick={() => handleSubmitPayment(false)}>
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              {canClose ? "Adicionar forma de pagamento" : "Registrar pagamento"}
+            </Button>
+            {canClose && parsedAppliedCents < summary.remainingCents && selectedMethod ? (
+              <span className="text-xs text-muted-foreground">Restante após este lançamento: {formatCurrencyCentsPtBr(summary.remainingCents - parsedAppliedCents)}</span>
+            ) : null}
+          </div>
         </div>
-      </Sheet>
+        ) : null}
+
+        {isMutable && canClose ? (
+          <div className="space-y-2 border-t border-border pt-3">
+            {unperformedCount > 0 ? <Alert variant="warning">Há {unperformedCount} serviço(s) pendente(s). Confira os itens antes do recebimento.</Alert> : null}
+            {isLegacyCutover ? <p className="text-xs text-info">Espelhamento AppBeleza: registre somente valores efetivamente recebidos, sem cobrar novamente. Emissão fiscal suspensa.</p> : null}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <p className="text-xs text-muted-foreground">Total da comanda</p>
+                <p className="text-xl font-bold">{formatCurrencyCentsPtBr(summary.commandNetTotalCents)}</p>
+              </div>
+              <Button type="button" variant="primary" size="md"
+                className="bg-success text-white hover:bg-success/90 max-sm:w-full"
+                disabled={pending || parentPending || !(summary.isFullyAllocated || (summary.permissions.canRecord && paymentDraftValid && parsedAppliedCents === summary.remainingCents))}
+                onClick={() => handleSubmitPayment(true)}>
+                <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
+                {pending ? "Finalizando..." : "Finalizar comanda"}
+              </Button>
+            </div>
+            <p className="text-xs text-muted-foreground">Confirme que o recebimento ocorreu (ou crédito a prazo autorizado). Não há cobrança automática.</p>
+          </div>
+        ) : null}
+
+        {reversedOrVoided.length > 0 ? (
+          <div className="space-y-1.5 border-t border-border/70 pt-3">
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Lançamentos removidos / estornados ({reversedOrVoided.length})
+            </p>
+            {reversedOrVoided.map((pay) => (
+              <div
+                key={pay.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[8px] border border-border/70 bg-muted/25 px-3 py-2 text-xs text-muted-foreground"
+              >
+                <div>
+                  <span className="line-through font-medium">
+                    {pay.methodNameSnapshot} ·{" "}
+                    {formatCurrencyCentsPtBr(pay.appliedAmountCents)}
+                  </span>
+                  {pay.reversalReason ? (
+                    <span className="block text-[11px]">
+                      Motivo: {pay.reversalReason}
+                    </span>
+                  ) : null}
+                </div>
+                <Badge variant="outline">
+                  {COMMAND_PAYMENT_STATUS_LABELS[pay.status]}
+                </Badge>
+              </div>
+            ))}
+          </div>
+        ) : null}
+      </CardContent>
 
       {/* Dialog: Remover ou Estornar pagamento */}
       <ConfirmDialog

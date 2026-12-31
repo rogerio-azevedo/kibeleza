@@ -639,6 +639,7 @@ export async function getDayAgendaBoard(params: {
             id: commands.id,
             commandNumber: commands.commandNumber,
             status: commands.status,
+            netTotalCents: commands.netTotalCents,
           })
           .from(commandItems)
           .innerJoin(
@@ -668,7 +669,7 @@ export async function getDayAgendaBoard(params: {
       )
       .map((r) => [
         r.appointmentId,
-        { id: r.id, commandNumber: r.commandNumber, status: r.status },
+        { id: r.id, commandNumber: r.commandNumber, status: r.status, netTotalCents: r.netTotalCents },
       ]),
   );
 

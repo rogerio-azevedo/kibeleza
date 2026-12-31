@@ -50,6 +50,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
 import type {
   AppointmentStatus,
   BookingSource,
@@ -1228,13 +1229,11 @@ export function AgendaBoard({
     setGroupCommandApptIds(
       siblingUnlinked.includes(appt.id) ? siblingUnlinked : [appt.id],
     );
-    setOpenCommandGroupMode(false);
   }
 
-  const [openCommandGroupMode, setOpenCommandGroupMode] = useState(false);
   const [groupCommandApptIds, setGroupCommandApptIds] = useState<string[]>([]);
 
-  function handleOpenCommandFromAppointment(apptIds: string[],confirmLegacyCutover=false) {
+  function handleOpenCommandFromAppointment(apptIds: string[],confirmLegacyCutover=false,addMode?: "service"|"product") {
     if (!activeAppointment || apptIds.length === 0) return;
     setDetailError(null);
     startTransition(async () => {
@@ -1250,7 +1249,7 @@ export function AgendaBoard({
         return;
       }
       setActiveAppointment(null);
-      router.push(`${unitBase}/comandas/${res.command.id}`);
+      router.push(`${unitBase}/agenda?data=${board.dateIso}&comanda=${res.command.id}${addMode ? `&adicionar=${addMode}` : ""}`, { scroll: false });
     });
   }
 
@@ -3133,9 +3132,9 @@ export function AgendaBoard({
         onOpenChange={(open) => {
           if (!open) setActiveAppointment(null);
         }}
-        side="right"
-        size="md"
-        title="Detalhes do agendamento"
+        side="center"
+        size="lg"
+        title="Atendimento"
         description={
           activeAppointment
             ? `${formatIsoDateBr(activeAppointment.dateIso)} · ${formatMinutesToHHMM(activeAppointment.startMinute)}–${formatMinutesToHHMM(activeAppointment.endMinute)}`
@@ -3257,13 +3256,8 @@ export function AgendaBoard({
                 ((activeAppointment.legacyExceptionFlags?.length ?? 0) > 0 ||
                   activeAppointment.legacyCommandCode ||
                   activeAppointment.legacyPackageRef) ? (
-                  <div
-                    data-legacy-audit-panel="true"
-                    className="mt-2 rounded-[8px] border border-border bg-muted/45 px-2.5 py-2 space-y-1.5"
-                  >
-                    <p className="text-[11px] font-semibold text-foreground">
-                      Rastreabilidade legada (AppBeleza)
-                    </p>
+                  <details data-legacy-audit-panel="true" className="mt-1 text-[11px] text-muted-foreground">
+                    <summary className="cursor-pointer">Referência AppBeleza {activeAppointment.legacyCommandCode ? `#${activeAppointment.legacyCommandCode}` : ""}</summary>
                     {activeAppointment.legacyCommandCode ? (
                       <p className="text-[11px] text-muted-foreground">
                         Comanda associada no legado:{" "}
@@ -3289,7 +3283,7 @@ export function AgendaBoard({
                         ))}
                       </div>
                     ) : null}
-                  </div>
+                  </details>
                 ) : null}
                 {activeAppointment.cancellationReason ? (
                   <p className="text-destructive pt-1">
@@ -3299,17 +3293,16 @@ export function AgendaBoard({
                 ) : null}
               </div>
 
-              <p className="text-[11px] text-muted-foreground border-t border-border/70 pt-2">
-                Conclusão do agendamento e quitação financeira são etapas
-                independentes.
-              </p>
-
               {/* Ação contextual de Comanda (04A) */}
               {board.canViewCommands ? (
                 <div className="space-y-2 border-t border-border/70 pt-2.5">
                   {activeAppointment.linkedCommand ? (
+                    <div className="space-y-2">
+                      {activeAppointment.linkedCommand.netTotalCents !== undefined ? <div className="flex justify-between text-sm"><span>Total da comanda</span><strong>{formatPriceCentsPtBr(activeAppointment.linkedCommand.netTotalCents)}</strong></div> : null}
                     <Link
-                      href={`${unitBase}/comandas/${activeAppointment.linkedCommand.id}`}
+                      href={`${unitBase}/agenda?data=${board.dateIso}&comanda=${activeAppointment.linkedCommand.id}`}
+                      scroll={false}
+                      onClick={() => setActiveAppointment(null)}
                       className={buttonVariants({
                         variant: "primary",
                         size: "sm",
@@ -3318,11 +3311,16 @@ export function AgendaBoard({
                     >
                       <span className="inline-flex items-center gap-1.5">
                         <ReceiptText className="h-3.5 w-3.5" aria-hidden="true" />
-                        Ver Comanda #{activeAppointment.linkedCommand.commandNumber} (
+                        Ver / fechar comanda #{activeAppointment.linkedCommand.commandNumber} (
                         {COMMAND_STATUS_LABELS[activeAppointment.linkedCommand.status]})
                       </span>
                       <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
                     </Link>
+                    {board.canManageCommands && (activeAppointment.linkedCommand.status === "open" || activeAppointment.linkedCommand.status === "ready_for_payment") ? <div className="flex gap-2">
+                      <Link href={`${unitBase}/agenda?data=${board.dateIso}&comanda=${activeAppointment.linkedCommand.id}&adicionar=service`} scroll={false} onClick={()=>setActiveAppointment(null)} className={buttonVariants({variant:"outline",size:"sm"})}>+ Serviço</Link>
+                      <Link href={`${unitBase}/agenda?data=${board.dateIso}&comanda=${activeAppointment.linkedCommand.id}&adicionar=product`} scroll={false} onClick={()=>setActiveAppointment(null)} className={buttonVariants({variant:"outline",size:"sm"})}>+ Produto</Link>
+                    </div> : null}
+                    </div>
                   ) : activeAppointment.isLegacyImport &&
                     (activeAppointment.legacyCommandCode || activeAppointment.legacyCommandItemId ||
                       activeAppointment.legacyPackageRef) ? (
@@ -3331,13 +3329,15 @@ export function AgendaBoard({
                       !activeAppointment.legacyPackageRef &&
                       activeAppointment.status!=="cancelled" && activeAppointment.status!=="no_show" ? (
                         <>
-                          <Alert variant="info">{activeAppointment.legacyCutoverSourceStatus==="closed"?"Comanda fechada no AppBeleza: registre somente o espelhamento dos valores já recebidos, sem cobrar o cliente novamente.":"Comanda aberta no AppBeleza: confirme o atendimento e o recebimento efetivo."} Abriremos os {activeAppointment.legacyCutoverAppointmentIds.length} itens do mesmo código, sem emissão fiscal automática.</Alert>
-                          <ul className="rounded-md border p-2 text-xs space-y-1">
-                            {board.appointments.filter(a=>activeAppointment.legacyCutoverAppointmentIds!.includes(a.id)).map(a=><li key={a.id} className="flex flex-wrap justify-between gap-1"><span>{formatMinutesToHHMM(a.startMinute)} · {a.serviceNameSnapshot} ({a.professionalDisplayName})</span><strong>{formatPriceCentsPtBr(a.priceCentsSnapshot)}</strong></li>)}
-                          </ul>
+                          <p className="rounded-md bg-info-surface text-info px-3 py-2 text-xs font-medium">{activeAppointment.legacyCutoverSourceStatus==="closed"?"Já recebido no AppBeleza · apenas espelhar, sem cobrar novamente · sem emissão fiscal":"Aberta no AppBeleza · confirme o recebimento real · sem emissão fiscal"}</p>
+                          <Table aria-label="Itens da comanda legada">
+                            <TableHeader><TableRow><TableHead>Horário</TableHead><TableHead>Serviço · profissional</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
+                            <TableBody>{board.appointments.filter(a=>activeAppointment.legacyCutoverAppointmentIds!.includes(a.id)).map(a=><TableRow key={a.id}><TableCell>{formatMinutesToHHMM(a.startMinute)}</TableCell><TableCell>{a.serviceNameSnapshot}<span className="block text-xs text-muted-foreground">{a.professionalDisplayName}</span></TableCell><TableCell className="text-right whitespace-nowrap">{formatPriceCentsPtBr(a.priceCentsSnapshot)}</TableCell></TableRow>)}</TableBody>
+                          </Table>
+                          <p className="text-right text-sm font-semibold">Total: {formatPriceCentsPtBr(board.appointments.filter(a=>activeAppointment.legacyCutoverAppointmentIds!.includes(a.id)).reduce((sum,a)=>sum+(a.priceCentsSnapshot??0),0))}</p>
                           <Button type="button" variant="primary" size="sm" className="w-full" disabled={pending}
                             onClick={()=>handleOpenCommandFromAppointment(activeAppointment.legacyCutoverAppointmentIds!,true)}>
-                            Confirmar e abrir comanda de hoje
+                            Confirmar e ver / fechar comanda
                           </Button>
                         </>
                       ) : <Alert variant="info">{activeAppointment.legacyPackageRef?"Pacote legado: resgate requer revisão da gestão.":activeAppointment.legacyCutoverBlockedReason??"Referência de comanda do AppBeleza preservada sem duplicar faturamento."}</Alert>}
@@ -3362,113 +3362,43 @@ export function AgendaBoard({
                       if (sameDaySameCustomer.length > 1) {
                         return (
                           <div className="space-y-2">
-                            {!openCommandGroupMode ? (
-                              <Button
-                                type="button"
-                                variant="primary"
-                                size="sm"
-                                className="w-full justify-between"
-                                disabled={pending}
-                                onClick={() => setOpenCommandGroupMode(true)}
-                              >
-                                <span className="inline-flex items-center gap-1.5">
-                                  <ReceiptText
-                                    className="h-3.5 w-3.5"
-                                    aria-hidden="true"
-                                  />
-                                  Abrir comanda ({sameDaySameCustomer.length} no
-                                  dia)
-                                </span>
-                                <ArrowRight
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                              </Button>
-                            ) : (
-                              <div className="rounded-[10px] border border-border bg-card p-3 space-y-2.5">
-                                <p className="text-xs font-semibold text-foreground">
-                                  Agrupar atendimentos de{" "}
-                                  {activeAppointment.customerName} hoje?
-                                </p>
-                                <p className="text-[11px] text-muted-foreground">
-                                  Selecione explicitamente os agendamentos deste
-                                  mesmo cliente para abrir na mesma comanda.
-                                </p>
-                                <div className="space-y-1.5">
-                                  {sameDaySameCustomer.map((item) => {
-                                    const checked = groupCommandApptIds.includes(
-                                      item.id,
-                                    );
-                                    return (
-                                      <label
-                                        key={item.id}
-                                        className="flex items-start gap-2 text-xs cursor-pointer"
-                                      >
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={(e) =>
-                                            setGroupCommandApptIds((prev) =>
-                                              e.target.checked
-                                                ? [...prev, item.id]
-                                                : prev.filter(
-                                                    (id) => id !== item.id,
-                                                  ),
-                                            )
-                                          }
-                                          className="mt-0.5 h-4 w-4 accent-primary"
-                                        />
-                                        <span>
-                                          <strong>
-                                            {formatMinutesToHHMM(
-                                              item.startMinute,
-                                            )}
-                                          </strong>{" "}
-                                          · {item.serviceNameSnapshot} (
-                                          {item.professionalDisplayName})
-                                        </span>
-                                      </label>
-                                    );
-                                  })}
-                                </div>
-                                <div className="flex gap-2">
-                                  <Button
-                                    type="button"
-                                    variant="primary"
-                                    size="sm"
-                                    className="flex-1"
-                                    disabled={
-                                      pending ||
-                                      groupCommandApptIds.length === 0
-                                    }
-                                    onClick={() =>
-                                      handleOpenCommandFromAppointment(
-                                        groupCommandApptIds,
-                                      )
-                                    }
-                                  >
-                                    {pending
-                                      ? "Abrindo..."
-                                      : `Abrir com ${groupCommandApptIds.length} item(ns)`}
-                                  </Button>
-                                  <Button
-                                    type="button"
-                                    variant="outline"
-                                    size="sm"
-                                    onClick={() =>
-                                      setOpenCommandGroupMode(false)
-                                    }
-                                  >
-                                    Voltar
-                                  </Button>
-                                </div>
+                            <div className="rounded-md border border-border bg-card p-2 space-y-2">
+                              <p className="font-semibold text-xs">Atendimentos do cliente neste dia</p>
+                              <Table aria-label="Atendimentos a incluir na comanda">
+                                <TableHeader><TableRow><TableHead>Incluir / horário</TableHead><TableHead>Serviço · profissional</TableHead><TableHead className="text-right">Valor</TableHead></TableRow></TableHeader>
+                                <TableBody>
+                                  {sameDaySameCustomer.map(item => (
+                                    <TableRow key={item.id}>
+                                      <TableCell>
+                                        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+                                          <input type="checkbox" checked={groupCommandApptIds.includes(item.id)}
+                                            aria-label={`Incluir ${item.serviceNameSnapshot} às ${formatMinutesToHHMM(item.startMinute)}`}
+                                            onChange={e => setGroupCommandApptIds(prev => e.target.checked ? [...prev,item.id] : prev.filter(id => id !== item.id))} className="h-4 w-4 accent-primary" />
+                                          {formatMinutesToHHMM(item.startMinute)}
+                                        </label>
+                                      </TableCell>
+                                      <TableCell><span className="font-medium">{item.serviceNameSnapshot}</span><span className="block text-xs text-muted-foreground">{item.professionalDisplayName}</span></TableCell>
+                                      <TableCell className="text-right whitespace-nowrap">{formatPriceCentsPtBr(item.priceCentsSnapshot)}</TableCell>
+                                    </TableRow>
+                                  ))}
+                                </TableBody>
+                              </Table>
+                              <div className="flex items-center justify-between text-sm gap-2">
+                                <span>Total selecionado</span>
+                                <strong>{sameDaySameCustomer.filter(a=>groupCommandApptIds.includes(a.id)).some(a=>a.priceCentsSnapshot === null) ? "A conferir" : formatPriceCentsPtBr(sameDaySameCustomer.filter(a=>groupCommandApptIds.includes(a.id)).reduce((sum,a)=>sum+(a.priceCentsSnapshot??0),0))}</strong>
                               </div>
-                            )}
+                              <Button type="button" variant="primary" size="sm" className="w-full"
+                                disabled={pending || !groupCommandApptIds.length}
+                                onClick={()=>handleOpenCommandFromAppointment(groupCommandApptIds)}>
+                                {pending ? "Abrindo..." : `Ver / fechar comanda (${groupCommandApptIds.length} itens)`}
+                              </Button>
+                            </div>
                           </div>
                         );
                       }
 
                       return (
+                        <div className="space-y-2">
                         <Button
                           type="button"
                           variant="primary"
@@ -3486,13 +3416,18 @@ export function AgendaBoard({
                               className="h-3.5 w-3.5"
                               aria-hidden="true"
                             />
-                            {pending ? "Abrindo comanda..." : "Abrir comanda"}
+                            {pending ? "Abrindo comanda..." : "Ver / fechar comanda"}
                           </span>
                           <ArrowRight
                             className="h-3.5 w-3.5"
                             aria-hidden="true"
                           />
                         </Button>
+                        <div className="flex gap-2">
+                          <Button type="button" variant="outline" size="sm" disabled={pending} onClick={()=>handleOpenCommandFromAppointment([activeAppointment.id],false,"service")}>+ Serviço</Button>
+                          <Button type="button" variant="outline" size="sm" disabled={pending} onClick={()=>handleOpenCommandFromAppointment([activeAppointment.id],false,"product")}>+ Produto</Button>
+                        </div>
+                        </div>
                       );
                     })()
                   ) : null}

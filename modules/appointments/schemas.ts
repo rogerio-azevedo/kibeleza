@@ -191,6 +191,8 @@ export type AppointmentDTO = {
     id: string;
     commandNumber: number;
     status: CommandStatus;
+    /** Disponível somente no quadro da unidade para quem visualiza comandas. */
+    netTotalCents?: number;
   } | null;
   version: number;
   createdAt: string;
