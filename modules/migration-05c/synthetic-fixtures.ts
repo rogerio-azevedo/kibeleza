@@ -113,7 +113,7 @@ export function buildSynthetic05CFixtures(): Synthetic05CFixtureBundle {
       name,
       durationMinutes: num % 3 === 0 ? 45 : num % 2 === 0 ? 60 : 30,
       priceCents: 4500 + (num % 10) * 1500,
-      commissionBps: isBlank ? null : is100 ? 10000 : num % 2 === 0 ? 5000 : 4000,
+      commissionBps: isBlank ? null : is100 ? 10000 : num <= 84 ? 6000 : 5000,
       commissionWasEmpty: isBlank,
       isInternal,
     };
@@ -148,41 +148,18 @@ export function buildSynthetic05CFixtures(): Synthetic05CFixtureBundle {
   //    - 3 profissionais (9015..9017) trabalham 4 dias (Ter, Qua, Sex, Sáb — SEM quinta!) = 12 entradas
   //    Total = 84 + 12 = 96 entradas de jornada!
   //    - 5 profissionais (9018..9022) com `jornadas: []` (Admin, Recepção, Contabilidade, etc.)
-  const sixDayNames = [
-    "Segunda-feira",
-    "Terça-feira",
-    "Quarta-feira",
-    "Quinta-feira",
-    "Sexta-feira",
-    "Sábado",
-  ];
-  const fourDayNamesNoThu = ["Terça-feira", "Quarta-feira", "Sexta-feira", "Sábado"];
-
   const schedulesJson = {
-    captured_at: "2026-12-31T05:30:00-04:00",
-    profissionais: profs.map((p, idx) => {
-      if (!p.hasSchedule) {
-        return {
-          legacy_professional_id: p.legacyId,
-          nome: p.fullName,
-          jornadas: [],
-        };
-      }
-      const days = idx < 14 ? sixDayNames : fourDayNamesNoThu;
-      return {
-        legacy_professional_id: p.legacyId,
-        nome: p.fullName,
-        jornadas: days.map((dia) => ({
-          dia_semana: dia,
-          ativo: true,
-          inicio: "08:00",
-          fim: "18:00",
-          ...(idx % 2 === 1
-            ? { intervalo_inicio: "12:00", intervalo_fim: "13:00" }
-            : {}),
-        })),
-      };
-    }),
+    records: profs.map((p, idx) => ({
+      name: p.fullName,
+      legacyPersonId: p.legacyId,
+      days: (p.hasSchedule ? (idx < 14 ? [1,2,3,4,5,6] : [2,3,5,6]) : []).map(dayOfWeekISO => ({
+        dayOfWeekISO,
+        start1: "08:00",
+        end1: idx % 2 === 1 ? "12:00" : "18:00",
+        start2: idx % 2 === 1 ? "13:00" : "",
+        end2: idx % 2 === 1 ? "18:00" : "",
+      })),
+    })),
   };
 
   // 6) Habilitações: exatamente 597/597 vínculos distribuídos pelos 22 profissionais!
@@ -425,80 +402,61 @@ export function buildSynthetic05CFixtures(): Synthetic05CFixtureBundle {
     { id: "31106", profIdx: 7, startHHMM: "16:30", endHHMM: "18:00", reason: "Fechamento antecipado" },
   ];
 
+  // Chaves do contrato de staging real (sem dados reais).
+  const confirmedIds = new Set(apptSpecs.filter(a => a.confirmado).slice(0,12).map(a => a.id));
   const agendaJson = {
-    captured_at: "2026-12-31T05:30:00-04:00",
-    date: "2026-12-31",
-    source_offset_note: "Fonte AppBeleza serializa -03:00; preservar hora de parede em America/Cuiaba",
-    recursos: resourceIds.map((profId) => ({
-      resource_id: `res_${profId}`,
-      legacy_professional_id: profId,
-    })),
-    registros: [
+    records: [
       ...apptSpecs.map((a) => {
-        const profId = resourceIds[a.profIdx]!;
-        const cust = customers[a.custIdx]!;
         const svc = svcList[a.svcIdx]!;
         return {
           id: a.id,
-          tipo: "agendamento",
-          resourceId: `res_${profId}`,
           start: `2026-12-31T${a.startHHMM}:00-03:00`,
           end: `2026-12-31T${a.endHHMM}:00-03:00`,
-          extendedProps: {
-            legacy_customer_id: cust.legacyId,
-            legacy_professional_id: profId,
-            legacy_service_id: svc.legacyId,
-            servico_nome: svc.name,
-            valor: (svc.priceCents / 100).toFixed(2).replace(".", ","),
-            status: a.status,
-            confirmado: a.confirmado,
-            origem: a.bookingSource,
-            observacao: a.notes,
-            comanda_id: a.commandCode,
-            comanda_item_id: a.commandItemId,
-            pacote_ref: a.packageRef,
-          },
+          resources: resourceIds[a.profIdx]!,
+          codCliente: customers[a.custIdx]!.legacyId,
+          sercodigo: svc.legacyId,
+          status: "Agendado",
+          Com_Codigo: a.commandCode ?? "",
+          CIt_Codigo: a.commandItemId ?? "",
+          Encaixe: "0",
+          Age_Confirmado: confirmedIds.has(a.id) ? "1" : "0",
+          isPacote: a.packageRef ? "1" : "0",
+          obs: a.notes,
+          Age_Dat_Cadastro: "2026-12-30 08:00",
+          color: "#000000",
+          valor: (svc.priceCents / 100).toFixed(2).replace(".", ","),
+          servico: svc.name,
+          Age_Origem: a.bookingSource,
+          codStatus: "1",
         };
       }),
-      ...blockSpecs.map((b) => {
-        const profId = resourceIds[b.profIdx]!;
-        return {
-          id: b.id,
-          tipo: "bloqueio",
-          is_block: true,
-          resourceId: `res_${profId}`,
-          legacy_professional_id: profId,
-          start: `2026-12-31T${b.startHHMM}:00-03:00`,
-          end: `2026-12-31T${b.endHHMM}:00-03:00`,
-          motivo: b.reason,
-        };
-      }),
+      ...blockSpecs.map((b) => ({
+        id: b.id,
+        start: `2026-12-31T${b.startHHMM}:00-03:00`,
+        end: `2026-12-31T${b.endHHMM}:00-03:00`,
+        resources: resourceIds[b.profIdx]!,
+        codCliente: "",
+        sercodigo: "",
+        status: "Bloqueado",
+        obs: b.reason,
+      })),
     ],
   };
-
   const preflightRefJson = {
-    generated_at: "2026-12-31T08:11:00-04:00",
-    date: "2026-12-31",
     summary: {
-      total_unique_records: 37,
-      appointments_count: 31,
-      blocks_count: 6,
-      distinct_customers: 22,
-      distinct_professionals: 9,
-      distinct_services: 14,
-      associated_commands: 23,
-      outside_weekly_schedule: 3,
-      overlapping_pairs: 3,
-      overlapping_records: 5,
-      unproven_service_links: 0,
+      rows: 37,
+      uniqueIds: 37,
+      status: { Agendado: 31, Bloqueado: 6 },
+      flags: { overlap: 5, outside_weekly_intervals: 3 },
+      overlapPairs: [["31004", "31005"], ["31005", "31006"], ["31007", "31008"]],
     },
+    records: [],
   };
-
   const servicesCommissionsJson = {
-    servicos: svcList.map((s) => ({
-      legacy_service_id: s.legacyId,
-      comissao:
-        s.commissionBps === null ? "" : `${(s.commissionBps / 100).toFixed(0)}%`,
+    records: svcList.map((s) => ({
+      legacyServiceId: s.legacyId,
+      description: s.name,
+      commissionRaw: s.commissionBps === null ? "" : `${(s.commissionBps / 100).toFixed(0)}%`,
     })),
   };
 

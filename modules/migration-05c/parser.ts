@@ -614,6 +614,24 @@ function extractDayIntervalsFromScheduleEntry(
 ): MinuteInterval[] {
   const m = buildSafeFieldMap(entry);
 
+  // Contrato do staging oficial: dois períodos opcionais por dia.
+  // Não confundir um horário malformado com folga.
+  if (["start1", "end1", "start2", "end2"].some((key) => m.has(key))) {
+    const intervals: MinuteInterval[] = [];
+    for (const [start, end] of [["start1", "end1"], ["start2", "end2"]]) {
+      const rawStart = m.get(start!);
+      const rawEnd = m.get(end!);
+      if (!asNonEmptyString(rawStart) && !asNonEmptyString(rawEnd)) continue;
+      const startMinute = parseFlexibleTimeToMinutes(rawStart);
+      const endMinute = parseFlexibleTimeToMinutes(rawEnd);
+      if (startMinute === null || endMinute === null || endMinute <= startMinute) {
+        throw new DomainError("VALIDATION_ERROR", "Jornada com período inválido.");
+      }
+      intervals.push({ startMinute, endMinute });
+    }
+    return unionIntervals(intervals);
+  }
+
   // Checa se dia está marcado como folga/inativo
   const activeFlag = asOptionalBoolean(
     pickFromSafeMap(m, ["ativo", "active", "trabalha", "habilitado", "enabled"]),
@@ -871,6 +889,7 @@ export function parseProfessionalSchedules05CPayload(parsed: unknown): {
         pickFromSafeMap(m, [
           "legacy_professional_id",
           "legacyProfessionalId",
+          "legacyPersonId",
           "profissional_id",
           "professional_id",
           "professionalId",
@@ -906,6 +925,7 @@ export function parseProfessionalSchedules05CPayload(parsed: unknown): {
       "weekly_schedules",
       "weeklySchedules",
       "dias",
+      "days",
       "expediente",
       "expedientes",
       "escala",
@@ -921,7 +941,10 @@ export function parseProfessionalSchedules05CPayload(parsed: unknown): {
           continue;
         }
         const dm = buildSafeFieldMap(dayItem);
-        const weekday = parseWeekdayValue(
+        const iso = dm.get("dayofweekiso");
+        const weekday = iso !== undefined
+          ? Number.isInteger(Number(iso)) && Number(iso) >= 1 && Number(iso) <= 7 ? Number(iso) % 7 : null
+          : parseWeekdayValue(
           pickFromSafeMap(dm, [
             "dia_semana_nome",
             "dia_nome",
@@ -947,7 +970,13 @@ export function parseProfessionalSchedules05CPayload(parsed: unknown): {
           invalidEntriesCount += 1;
           continue;
         }
-        const dayIntervals = extractDayIntervalsFromScheduleEntry(dayItem);
+        let dayIntervals: MinuteInterval[];
+        try {
+          dayIntervals = extractDayIntervalsFromScheduleEntry(dayItem);
+        } catch {
+          invalidEntriesCount += 1;
+          continue;
+        }
         if (dayIntervals.length === 0) continue;
         totalScheduleEntries += 1;
         group.rawDayEntriesCount += 1;
@@ -1470,6 +1499,8 @@ function classifyRecordIsBlock(
   );
   if (blockBool !== null) return blockBool;
 
+  const status = normalizeSearchText(asNonEmptyString(pickFromSafeMap(flat, ["status", "statusLabel"])));
+  if (status === "bloqueado") return true;
   const kindStr = normalizeSearchText(
     asNonEmptyString(
       pickFromSafeMap(flat, [
@@ -1563,6 +1594,7 @@ export function parseAgendaOperational05CPayload(params: {
   if (Array.isArray(parsed)) {
     for (const item of parsed) {
       if (isPlainObject(item)) taggedItems.push({ record: item });
+      else invalidRecordsCount += 1;
     }
   } else if (isPlainObject(parsed)) {
     const top = buildSafeFieldMap(parsed);
@@ -1574,14 +1606,14 @@ export function parseAgendaOperational05CPayload(params: {
         for (const item of apptsArr) {
           if (isPlainObject(item)) {
             taggedItems.push({ record: item, bucket: "appointment" });
-          }
+          } else invalidRecordsCount += 1;
         }
       }
       if (Array.isArray(blocksArr)) {
         for (const item of blocksArr) {
           if (isPlainObject(item)) {
             taggedItems.push({ record: item, bucket: "block" });
-          }
+          } else invalidRecordsCount += 1;
         }
       }
     } else {
@@ -1603,6 +1635,7 @@ export function parseAgendaOperational05CPayload(params: {
       }
       for (const item of unified) {
         if (isPlainObject(item)) taggedItems.push({ record: item });
+      else invalidRecordsCount += 1;
       }
     }
   } else {
@@ -1668,6 +1701,7 @@ export function parseAgendaOperational05CPayload(params: {
         "recurso_id",
         "resource_id",
         "resourceId",
+        "resources",
       ]) ??
       pickNestedObjectField(
         record,
@@ -1681,7 +1715,7 @@ export function parseAgendaOperational05CPayload(params: {
     if (!legacyProfessionalId) {
       invalidRecordsCount += 1;
       warnings.push(
-        `Registro de agenda ${legacyId} sem identificador de profissional reconciliado.`,
+        `Registro de agenda na posição ${i + 1} sem identificador de profissional reconciliado.`,
       );
       continue;
     }
@@ -1763,7 +1797,7 @@ export function parseAgendaOperational05CPayload(params: {
     } catch {
       invalidRecordsCount += 1;
       warnings.push(
-        `Registro de agenda ${legacyId} com intervalo de data/hora inválido.`,
+        `Registro de agenda na posição ${i + 1} com intervalo de data/hora inválido.`,
       );
       continue;
     }
@@ -1833,6 +1867,7 @@ export function parseAgendaOperational05CPayload(params: {
           "customer_id",
           "customerId",
           "cli_codigo",
+          "codCliente",
           "cliente_codigo",
           "pes_codigo_cliente",
         ]) ??
@@ -1853,6 +1888,7 @@ export function parseAgendaOperational05CPayload(params: {
           "service_id",
           "serviceId",
           "ser_codigo",
+          "sercodigo",
           "servico_codigo",
           "cod_ser_pro",
           "codserpro",
@@ -1868,7 +1904,7 @@ export function parseAgendaOperational05CPayload(params: {
     if (!legacyCustomerId || !legacyServiceId) {
       invalidRecordsCount += 1;
       warnings.push(
-        `Agendamento ${legacyId} sem cliente ou serviço reconciliado por ID.`,
+        `Agendamento na posição ${i + 1} sem cliente ou serviço reconciliado por ID.`,
       );
       continue;
     }
@@ -1881,6 +1917,7 @@ export function parseAgendaOperational05CPayload(params: {
           "serviceName",
           "nome_servico",
           "ser_descricao",
+          "servico",
         ]) ??
           pickNestedObjectField(
             record,
@@ -1956,6 +1993,7 @@ export function parseAgendaOperational05CPayload(params: {
           "origem",
           "booking_source",
           "bookingSource",
+          "Age_Origem",
           "canal",
         ]),
       ),
@@ -2007,6 +2045,7 @@ export function parseAgendaOperational05CPayload(params: {
           "comanda_item_id",
           "item_comanda_id",
           "cod_item",
+          "CIt_Codigo",
           "coditem",
           "item_id",
         ]) ??
@@ -2042,6 +2081,7 @@ export function parseAgendaOperational05CPayload(params: {
         "eh_pacote",
         "is_package",
         "isPackage",
+        "isPacote",
         "usa_pacote",
         "usaPacote",
         "pacote",
@@ -2097,7 +2137,7 @@ export function parseAgendaOperational05CPayload(params: {
       legacyCommandItemId,
       legacyPackageRef,
       hasLegacyPackage,
-      isSqueezeIn: false,
+      isSqueezeIn: asOptionalBoolean(pickFromSafeMap(flat, ["Encaixe", "isSqueezeIn", "Age_Encaixe"])) === true,
       exceptionFlags,
       overlappingPeerLegacyIds: [],
       provenServiceLink: null,
@@ -2196,16 +2236,21 @@ export function parsePreflightReference05CPayload(
     const sub = top.get(key);
     if (isPlainObject(sub)) {
       candidateMaps.push(buildSafeFieldMap(sub));
+      for (const child of ["status", "flags"]) {
+        if (isPlainObject(sub[child])) candidateMaps.push(buildSafeFieldMap(sub[child]));
+      }
     }
   }
 
   return {
+    rowsCount: pickOptionalInt(candidateMaps, ["rowsCount", "rows"]),
     totalUniqueRecords: pickOptionalInt(candidateMaps, [
       "total_unique_records",
       "totalUniqueRecords",
       "total_registros",
       "total_ids",
       "unique_ids",
+      "uniqueIds",
       "ids_unicos",
       "total",
     ]),
@@ -2216,6 +2261,7 @@ export function parsePreflightReference05CPayload(
       "agendados",
       "appointments",
       "total_agendamentos",
+      "Agendado",
     ]),
     blocksCount: pickOptionalInt(candidateMaps, [
       "blocks_count",
@@ -2223,6 +2269,7 @@ export function parsePreflightReference05CPayload(
       "bloqueios",
       "blocks",
       "total_bloqueios",
+      "Bloqueado",
     ]),
     distinctCustomerIdsCount: pickOptionalInt(candidateMaps, [
       "distinct_customers",
@@ -2260,18 +2307,21 @@ export function parsePreflightReference05CPayload(
       "fora_jornada",
       "outside_schedule",
       "agendamentos_fora_jornada",
+      "outside_weekly_intervals",
     ]),
     overlappingPairsCount: pickOptionalInt(candidateMaps, [
       "overlapping_pairs",
       "overlappingPairsCount",
       "pares_sobrepostos",
       "overlaps_pairs",
+      "overlapPairs",
     ]),
     overlappingRecordsCount: pickOptionalInt(candidateMaps, [
       "overlapping_records",
       "overlappingRecordsCount",
       "registros_sobrepostos",
       "overlaps_records",
+      "overlap",
     ]),
     unprovenServiceLinkCount: pickOptionalInt(candidateMaps, [
       "unproven_service_links",
@@ -2308,7 +2358,7 @@ export function parseBaseServiceCommissions05CPayload(
   const seen = new Set<string>();
 
   for (const item of rawList) {
-    if (!isPlainObject(item)) continue;
+    if (!isPlainObject(item)) throw new DomainError("VALIDATION_ERROR", "Registro de comissão base inválido.");
     const m = buildSafeFieldMap(item);
     const svcId = normalizeOfficialLegacyId(
       asNonEmptyString(
@@ -2324,7 +2374,7 @@ export function parseBaseServiceCommissions05CPayload(
         ]),
       ),
     );
-    if (!svcId || seen.has(svcId)) continue;
+    if (!svcId || seen.has(svcId)) throw new DomainError("VALIDATION_ERROR", "ID de comissão base ausente ou duplicado.");
     seen.add(svcId);
 
     const bpsVal = pickFromSafeMap(m, [
@@ -2339,12 +2389,19 @@ export function parseBaseServiceCommissions05CPayload(
       "commission",
       "percentual_comissao",
       "commission_percent",
+      "commissionRaw",
     ]);
     const parsedComm =
       bpsVal !== undefined
         ? parseCommissionOverrideRaw(bpsVal, true)
         : parseCommissionOverrideRaw(pctVal, false);
 
+    if ((bpsVal !== undefined || pctVal !== undefined) && parsedComm.wasBlank) {
+      const raw = normalizeSearchText(asNonEmptyString(bpsVal ?? pctVal));
+      if (raw && !["-", "—", "padrao", "herdar", "default", "n/a", "null", "vazio"].includes(raw)) {
+        throw new DomainError("VALIDATION_ERROR", "Percentual de comissão base inválido.");
+      }
+    }
     out.push({
       legacyServiceId: svcId,
       commissionBps: parsedComm.bps,
@@ -2880,6 +2937,7 @@ export function buildAnalyzed05CPlan(params: {
         matched: expected === actual,
       });
     };
+    addCheck("rowsCount", ref.rowsCount, agendaTotalUniqueRecords + (params.agendaResult?.duplicateLegacyIdsSkipped ?? 0) + (params.agendaResult?.invalidRecordsCount ?? 0));
     addCheck(
       "totalUniqueRecords",
       ref.totalUniqueRecords,
@@ -2929,13 +2987,24 @@ export function buildAnalyzed05CPlan(params: {
     );
 
     const mismatched = preflightChecks.filter((c) => !c.matched);
+    if (preflightChecks.length === 0) blockingErrors.push("Preflight de referência sem métricas reconhecidas.");
     if (mismatched.length > 0) {
+      blockingErrors.push("Preflight de referência divergente.");
       warnings.push(
         `Divergência em ${mismatched.length} métrica(s) comparadas com o preflight de referência (${mismatched.map((m) => m.metric).join(", ")}).`,
       );
     }
   }
 
+  if (params.schedulesResult?.invalidEntriesCount) blockingErrors.push("Jornadas contêm registros inválidos.");
+  if (params.habilitacoesResult?.invalidLinksCount) blockingErrors.push("Habilitações contêm registros inválidos.");
+  if (params.agendaResult?.invalidRecordsCount) blockingErrors.push("Agenda contém registros inválidos.");
+  if (params.agendaResult?.duplicateLegacyIdsSkipped) blockingErrors.push("Agenda contém IDs duplicados.");
+  const baseRateCounts: Record<string, number> = {};
+  for (const src of baseSources) {
+    const key = src.commissionWasEmpty || src.commissionBps === null ? "blank" : String(src.commissionBps);
+    baseRateCounts[key] = (baseRateCounts[key] ?? 0) + 1;
+  }
   const manifestChecksum = computeCanonicalFingerprint({
     parserVersion: MIGRATION_05C_PARSER_VERSION,
     batchKind: params.batchKind,
@@ -3010,6 +3079,7 @@ export function buildAnalyzed05CPlan(params: {
     },
     commissionProposals: {
       baseServicesEvaluated: baseSources.length,
+      baseRateCounts,
       baseProposalsInactiveCount,
       base100PercentHeldForReviewCount,
       baseBlankUnconfiguredCount,
@@ -3053,7 +3123,7 @@ export function buildAnalyzed05CPlan(params: {
     preflightReferenceComparison: {
       provided: Boolean(params.preflightReference),
       matchesAllExpected:
-        preflightChecks.length === 0 || preflightChecks.every((c) => c.matched),
+        preflightChecks.length > 0 && preflightChecks.every((c) => c.matched),
       checks: preflightChecks,
     },
     safetyInvariants: {

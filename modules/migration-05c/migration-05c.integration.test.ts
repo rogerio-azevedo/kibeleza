@@ -417,7 +417,7 @@ describe("05C — Integração PostgreSQL descartável (Virada Operacional Escov
       (a) => a.legacyAppointmentId === "31002",
     );
     expect(boardAppt31002?.status).toBe("confirmed"); // promovido por confirmado=true
-    expect(boardAppt31002?.legacyPackageRef).toBe("PAC-2026-01");
+    expect(boardAppt31002?.legacyPackageRef).toBe("pacote_legado");
     expect(board.bookableServices).toHaveLength(0); // nenhum serviço liberado por inferência!
 
     // ------------------------------------------------------------------------
@@ -562,12 +562,12 @@ describe("05C — Integração PostgreSQL descartável (Virada Operacional Escov
     // reutiliza os 31 existentes por ID estável e cria apenas o 1 novo!
     const deltaAgendaPath = path.join(tmpDir, "agenda_delta_05c.json");
     const deltaAgenda = structuredClone(files.bundle.agendaJson) as {
-      registros: Array<Record<string, unknown>>;
+      records: Array<Record<string, unknown>>;
     };
-    deltaAgenda.registros.push({
+    deltaAgenda.records.push({
       id: "31099",
       tipo: "agendamento",
-      resourceId: "res_9001",
+      resourceId: "9001",
       start: "2026-12-31T16:00:00-03:00",
       end: "2026-12-31T16:45:00-03:00",
       extendedProps: {
@@ -937,12 +937,10 @@ describe("05C — Integração PostgreSQL descartável (Virada Operacional Escov
     // 2) Fail-closed quando um registro referencia cliente inexistente no banco alvo
     const brokenAgendaPath = path.join(tmpDir, "agenda_broken.json");
     const brokenAgenda = structuredClone(files.bundle.agendaJson) as {
-      registros: Array<Record<string, unknown>>;
+      records: Array<Record<string, unknown>>;
     };
-    const firstReg = brokenAgenda.registros[0]! as {
-      extendedProps: Record<string, unknown>;
-    };
-    firstReg.extendedProps.legacy_customer_id = "9999999";
+    const firstReg = brokenAgenda.records[0]!;
+    firstReg.codCliente = "9999999";
     await writeFile(brokenAgendaPath, JSON.stringify(brokenAgenda), "utf8");
     const brokenPlan = await analyzeCutover05CFromDisk({
       agendaJsonPath: brokenAgendaPath,
@@ -955,6 +953,16 @@ describe("05C — Integração PostgreSQL descartável (Virada Operacional Escov
         plan: brokenPlan,
       }),
     ).rejects.toThrow(/fail-closed/i);
+    expect(await countRows(appointments)).toBe(0);
+
+    await writeFile(brokenAgendaPath, JSON.stringify({records: [null]}), "utf8");
+    const malformedPlan = await analyzeCutover05CFromDisk({agendaJsonPath: brokenAgendaPath});
+    await expect(executeApply05C({
+      db,
+      organizationId: orgA.organizationId,
+      locationId: orgA.locationId,
+      plan: malformedPlan,
+    })).rejects.toThrow(/bloqueada por erros de prévia/i);
     expect(await countRows(appointments)).toBe(0);
 
     // 3) Multi-tenant: mesmos IDs legados aplicados em Org A e Org B convivem sem colisão nem vazamento!

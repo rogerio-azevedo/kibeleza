@@ -9,7 +9,7 @@ import type {
 } from "@/db/schema/migration";
 import type { PaymentMethodType } from "@/db/schema/payments";
 
-export const MIGRATION_05C_PARSER_VERSION = "05c-v1";
+export const MIGRATION_05C_PARSER_VERSION = "05c-v2";
 export const MIGRATION_05C_SOURCE_SYSTEM = "appbeleza" as const;
 export const DEFAULT_05C_TIMEZONE = "America/Cuiaba";
 export const DEFAULT_PROPOSAL_EFFECTIVE_FROM = "2027-01-04";
@@ -170,6 +170,7 @@ export type NormalizedLocationOperatingHour05C = {
 };
 
 export type PreflightReferenceMetrics05C = {
+  rowsCount?: number | null;
   totalUniqueRecords?: number | null;
   appointmentsCount?: number | null;
   blocksCount?: number | null;
@@ -233,6 +234,7 @@ export type Preview05CAggregatedSummary = {
   };
   commissionProposals: {
     baseServicesEvaluated: number;
+    baseRateCounts: Record<string, number>;
     baseProposalsInactiveCount: number;
     base100PercentHeldForReviewCount: number;
     baseBlankUnconfiguredCount: number;

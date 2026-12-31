@@ -502,6 +502,9 @@ export async function executeApply05C(params: {
   options?: Apply05COptions;
 }): Promise<Apply05CResult> {
   const { db, organizationId, locationId, plan } = params;
+  if (plan.summary.blockingErrors.length > 0) {
+    throw new DomainError("VALIDATION_ERROR", "Aplicação 05C bloqueada por erros de prévia.");
+  }
   const opts = params.options ?? {};
   const actorUserId = opts.actorUserId ?? null;
   const deriveLocHours = Boolean(opts.deriveLocationOperatingHoursIfEmpty);

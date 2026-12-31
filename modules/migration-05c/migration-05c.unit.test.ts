@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -157,12 +157,13 @@ describe("05C — Contratos de entrada, reconciliação e saída agregada ZERO P
     expect(s.agenda.overlappingRecordsCount).toBe(5);
     expect(s.agenda.unprovenServiceLinkCount).toBe(0);
     expect(s.agenda.wallClockOffsetAdjustedCount).toBe(37);
-    expect(s.agenda.confirmedPromotedCount).toBeGreaterThanOrEqual(2);
+    expect(s.agenda.confirmedPromotedCount).toBe(12);
+    expect(s.commissionProposals.baseRateCounts).toEqual({"6000": 84, "5000": 35, "10000": 4, blank: 3});
 
     // Paridade 100% com o preflight de referência
     expect(s.preflightReferenceComparison.provided).toBe(true);
     expect(s.preflightReferenceComparison.matchesAllExpected).toBe(true);
-    expect(s.preflightReferenceComparison.checks.length).toBe(11);
+    expect(s.preflightReferenceComparison.checks.length).toBe(7);
     expect(s.preflightReferenceComparison.checks.every((c) => c.matched)).toBe(
       true,
     );
@@ -186,6 +187,26 @@ describe("05C — Contratos de entrada, reconciliação e saída agregada ZERO P
     for (const canary of files.bundle.catalogMeta.canaryPiiStrings) {
       expect(serialized).not.toContain(canary);
     }
+  });
+
+  it("reconhece domingo ISO 7 e bloqueia perda de registros e referência sem métricas", async () => {
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "kibeleza-05c-invalid-"));
+    tempDirs.push(tmpDir);
+    const files = await writeSynthetic05CFixturesToDir(tmpDir);
+    const parsed = parseProfessionalSchedules05CPayload({records: [
+      {legacyPersonId: "9001", days: [{dayOfWeekISO: 7, start1: "08:00", end1: "12:00", start2: "", end2: ""}]},
+      {legacyPersonId: "9002", days: [{dayOfWeekISO: 8, start1: "08:00", end1: "12:00"}]},
+      {legacyPersonId: "9003", days: [{dayOfWeekISO: 1, start1: "08:00", end1: "12:00", start2: "13:00", end2: "invalido"}]},
+    ]});
+    expect(parsed.intervals.map(row => row.weekday)).toEqual([0]);
+    expect(parsed.invalidEntriesCount).toBe(2);
+    await writeFile(files.agendaPath, JSON.stringify({records: [null, {id: "123", status: "Agendado"}]}));
+    await writeFile(files.preflightRefPath, JSON.stringify({summary: {desconhecido: 0}}));
+    const plan = await analyzeCutover05CFromDisk({agendaJsonPath: files.agendaPath, preflightReferenceJsonPath: files.preflightRefPath});
+    expect(plan.summary.agenda.invalidRecordsCount).toBe(2);
+    expect(plan.summary.preflightReferenceComparison.matchesAllExpected).toBe(false);
+    expect(plan.summary.preflightReferenceComparison.checks).toEqual([]);
+    expect(plan.summary.blockingErrors).toHaveLength(2);
   });
 
   it("exclui sexto tipo histórico 'Outros' e suporta envelopes planos/alternativos com sanitização HTML", () => {
