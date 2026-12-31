@@ -74,6 +74,7 @@ export const services = pgTable(
     description: text("description"),
     durationMinutes: integer("duration_minutes").notNull(),
     priceCents: integer("price_cents"),
+    suggestedReturnDays: integer("suggested_return_days"),
     bookable: boolean("bookable").notNull().default(true),
     status: text("status").$type<PersonStatus>().notNull().default("active"),
     version: integer("version").notNull().default(1),
@@ -110,6 +111,10 @@ export const services = pgTable(
     check(
       "services_price_cents_chk",
       sql`${table.priceCents} IS NULL OR ${table.priceCents} >= 0`,
+    ),
+    check(
+      "services_suggested_return_days_chk",
+      sql`${table.suggestedReturnDays} IS NULL OR (${table.suggestedReturnDays} >= 1 AND ${table.suggestedReturnDays} <= 365)`,
     ),
     check(
       "services_status_chk",

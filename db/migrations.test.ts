@@ -199,18 +199,25 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "DELETE FROM fiscal_notifications; DELETE FROM fiscal_artifacts; DELETE FROM fiscal_events; DELETE FROM fiscal_attempts; DELETE FROM fiscal_jobs; DELETE FROM fiscal_document_items; DELETE FROM fiscal_documents; DELETE FROM fiscal_sequences; DELETE FROM fiscal_product_profiles; DELETE FROM fiscal_service_profiles; DELETE FROM fiscal_certificates; DELETE FROM fiscal_issuer_locations; DELETE FROM fiscal_issuers; DELETE FROM service_material_templates; DELETE FROM inventory_counts; DELETE FROM stock_movements; DELETE FROM product_location_stocks; DELETE FROM tip_payout_entries; DELETE FROM commission_entries; DELETE FROM commission_payouts; DELETE FROM commission_rules; DELETE FROM organization_commission_settings; DELETE FROM financial_settlements; DELETE FROM ledger_entries; DELETE FROM payables; DELETE FROM receivables; DELETE FROM cash_sessions; DELETE FROM expense_categories; DELETE FROM command_payment_installments; DELETE FROM command_payments; DELETE FROM payment_method_rules; DELETE FROM payment_methods; DELETE FROM financial_accounts; DELETE FROM command_history_events; DELETE FROM command_items; DELETE FROM commands; DELETE FROM location_command_counters; DELETE FROM products; DELETE FROM product_categories; DELETE FROM appointments; DELETE FROM professional_schedule_exceptions; DELETE FROM professional_weekly_schedules; DELETE FROM location_operating_hours; DELETE FROM professional_services; DELETE FROM services; DELETE FROM service_categories; DELETE FROM membership_access_profiles; DELETE FROM tenant_access_profile_permissions; DELETE FROM tenant_access_profiles; DELETE FROM professional_profiles; DELETE FROM staff_location_links; DELETE FROM staff_members; DELETE FROM customer_communication_consents; DELETE FROM customer_profiles; DELETE FROM persons; DELETE FROM locations; DELETE FROM organizations; DELETE FROM \"user\";",
       );
 
-      // 5) Executa rollback SQL revisado na ordem reversa (0014 -> ... -> 0000)
+      // 5) Executa rollback SQL revisado na ordem reversa (0015 -> ... -> 0000)
+      const down0015 = await readFile(
+        path.resolve(
+          process.cwd(),
+          "drizzle/rollback/0015_emissores_faturamento_fiscal_down.sql",
+        ),
+        "utf8",
+      );
       const down0014 = await readFile(
         path.resolve(
           process.cwd(),
-          "drizzle/rollback/0014_emissores_faturamento_fiscal_down.sql",
+          "drizzle/rollback/0014_produtos_estoque_down.sql",
         ),
         "utf8",
       );
       const down0013 = await readFile(
         path.resolve(
           process.cwd(),
-          "drizzle/rollback/0013_produtos_estoque_down.sql",
+          "drizzle/rollback/0013_retorno_servicos_painel_down.sql",
         ),
         "utf8",
       );
@@ -306,6 +313,7 @@ describe("Migrações Drizzle e rollback em PostgreSQL descartável", () => {
         "utf8",
       );
 
+      await pool.query(down0015);
       await pool.query(down0014);
       await pool.query(down0013);
       await pool.query(down0012);

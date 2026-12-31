@@ -1,0 +1,2 @@
+ALTER TABLE "services" ADD COLUMN "suggested_return_days" integer;--> statement-breakpoint
+ALTER TABLE "services" ADD CONSTRAINT "services_suggested_return_days_chk" CHECK ("services"."suggested_return_days" IS NULL OR ("services"."suggested_return_days" >= 1 AND "services"."suggested_return_days" <= 365));

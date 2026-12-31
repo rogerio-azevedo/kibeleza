@@ -56,6 +56,7 @@ async function main() {
       await ensureDemoCommissionsSetup(db, existing[0]!.id, todayIso);
       await ensureDemoInventorySetup(db, existing[0]!.id);
       await ensureDemoFiscalSetup(db, existing[0]!.id);
+      await ensureDemoDashboardShowcase(db, existing[0]!.id, todayIso, tz);
       console.log(
         "Seed Escovato Demo já aplicado neste banco de desenvolvimento. Configurações complementares garantidas idempotentemente.",
       );
@@ -1110,6 +1111,7 @@ async function main() {
       await ensureDemoCommissionsSetup(db, orgRow.id, todayIso);
       await ensureDemoInventorySetup(db, orgRow.id);
       await ensureDemoFiscalSetup(db, orgRow.id);
+      await ensureDemoDashboardShowcase(db, orgRow.id, todayIso, tz);
     }
 
     console.log(
@@ -2380,6 +2382,366 @@ async function ensureDemoFiscalSetup(
         updatedByUserId: actorId,
       })
       .onConflictDoNothing();
+  }
+}
+
+async function ensureDemoDashboardShowcase(
+  db: ReturnType<typeof drizzle<typeof schema>>,
+  organizationId: string,
+  todayIso: string,
+  tz: string,
+) {
+  // 1) Preenche sugestão de retorno (dias) nos serviços demo
+  const returnDefaults: Record<string, number> = {
+    manicure: 15,
+    pedicure: 20,
+    "pe e mao": 15,
+    "depilacao meia perna": 25,
+    "design de sobrancelhas": 20,
+    "retoque de raiz": 30,
+    "hidratacao profunda": 30,
+    "corte feminino": 45,
+  };
+
+  const orgServices = await db
+    .select({
+      id: schema.services.id,
+      name: schema.services.name,
+      nameNormalized: schema.services.nameNormalized,
+      durationMinutes: schema.services.durationMinutes,
+      priceCents: schema.services.priceCents,
+      suggestedReturnDays: schema.services.suggestedReturnDays,
+    })
+    .from(schema.services)
+    .where(eq(schema.services.organizationId, organizationId));
+
+  const svcByNorm = new Map(orgServices.map((s) => [s.nameNormalized, s]));
+  for (const s of orgServices) {
+    const targetDays = returnDefaults[s.nameNormalized];
+    if (targetDays && s.suggestedReturnDays === null) {
+      await db
+        .update(schema.services)
+        .set({ suggestedReturnDays: targetDays })
+        .where(eq(schema.services.id, s.id));
+    }
+  }
+
+  // 2) Aniversariantes fictícios (2 hoje, 2 nos próximos 5 dias) + datas de cadastro variadas para destacar novos 10d
+  const customers = await db
+    .select({
+      customerId: schema.customerProfiles.id,
+      personId: schema.persons.id,
+      fullName: schema.persons.fullName,
+      birthDate: schema.persons.birthDate,
+    })
+    .from(schema.customerProfiles)
+    .innerJoin(
+      schema.persons,
+      and(
+        eq(schema.persons.organizationId, schema.customerProfiles.organizationId),
+        eq(schema.persons.id, schema.customerProfiles.personId),
+      ),
+    )
+    .where(eq(schema.customerProfiles.organizationId, organizationId));
+
+  customers.sort((a, b) => a.fullName.localeCompare(b.fullName, "pt-BR"));
+  const anyBirthDate = customers.some((c) => c.birthDate !== null);
+
+  if (!anyBirthDate && customers.length >= 16) {
+    const plus2 = addDaysToIsoDate(todayIso, 2);
+    const plus5 = addDaysToIsoDate(todayIso, 5);
+    const todayMd = todayIso.slice(5);
+    const plus2Md = plus2.slice(5);
+    const plus5Md = plus5.slice(5);
+
+    const bdayUpdates: Array<{ idx: number; birthDate: string }> = [
+      { idx: 4, birthDate: `1991-${todayMd}` }, // Eduarda Bastos (hoje)
+      { idx: 5, birthDate: `1987-${todayMd}` }, // Fabiana Rezende (hoje)
+      { idx: 6, birthDate: `1994-${plus2Md}` }, // Gabriela Peixoto (+2d)
+      { idx: 7, birthDate: `1989-${plus5Md}` }, // Helena Queiroz (+5d)
+    ];
+
+    for (const u of bdayUpdates) {
+      const target = customers[u.idx];
+      if (!target) continue;
+      await db
+        .update(schema.persons)
+        .set({ birthDate: u.birthDate })
+        .where(eq(schema.persons.id, target.personId));
+    }
+
+    // Ajusta createdAt para que 4 clientes sem histórico antigo apareçam em "Novos 10d"
+    const newRecentIndices = new Set([0, 1, customers.length - 2, customers.length - 1]);
+    let newSlot = 1;
+    for (let i = 0; i < customers.length; i++) {
+      const c = customers[i]!;
+      const daysBack = newRecentIndices.has(i) ? newSlot++ * 2 : 35 + i * 3;
+      const dt = zonedDateMinuteToUtc(
+        addDaysToIsoDate(todayIso, -daysBack),
+        600,
+        tz,
+      );
+      await db
+        .update(schema.customerProfiles)
+        .set({ createdAt: dt })
+        .where(eq(schema.customerProfiles.id, c.customerId));
+    }
+  }
+
+  // 3) Histórico sintético de visitas concluídas (manutenções vencidas + radar 30/60/90+ dias) — idempotente por idempotencyKey
+  const [locMatriz] = await db
+    .select({ id: schema.locations.id })
+    .from(schema.locations)
+    .where(
+      and(
+        eq(schema.locations.organizationId, organizationId),
+        eq(schema.locations.slug, "matriz"),
+      ),
+    )
+    .limit(1);
+  if (!locMatriz || customers.length < 18) return;
+
+  const profs = await db
+    .select({
+      id: schema.professionalProfiles.id,
+      displayName: schema.professionalProfiles.displayName,
+    })
+    .from(schema.professionalProfiles)
+    .where(eq(schema.professionalProfiles.organizationId, organizationId));
+  const profByNorm = new Map(
+    profs.map((p) => [normalizeSearchText(p.displayName), p]),
+  );
+
+  const histSpecs: Array<{
+    key: string;
+    custIdx: number;
+    svcNorm: string;
+    profNorm: string;
+    daysAgo: number;
+  }> = [
+    // Aniversariante de hoje que não aparece há 75 dias — demonstra gancho emocional no bolinho 🎂!
+    {
+      key: "demo-hist-bday-absent-75",
+      custIdx: 4, // Eduarda Bastos
+      svcNorm: "retoque de raiz",
+      profNorm: "renata",
+      daysAgo: 75,
+    },
+    // Manutenções vencidas (retornos na hora certa!)
+    {
+      key: "demo-hist-ret-manicure",
+      custIdx: 8,
+      svcNorm: "manicure",
+      profNorm: "fernanda",
+      daysAgo: 19,
+    },
+    {
+      key: "demo-hist-ret-raiz",
+      custIdx: 9,
+      svcNorm: "retoque de raiz",
+      profNorm: "renata",
+      daysAgo: 34,
+    },
+    {
+      key: "demo-hist-ret-depil",
+      custIdx: 10,
+      svcNorm: "depilacao meia perna",
+      profNorm: "luciana",
+      daysAgo: 27,
+    },
+    {
+      key: "demo-hist-ret-sobr",
+      custIdx: 11,
+      svcNorm: "design de sobrancelhas",
+      profNorm: "luciana",
+      daysAgo: 20,
+    },
+    // Radar 30+ dias (30..59)
+    {
+      key: "demo-hist-inact-38",
+      custIdx: 12,
+      svcNorm: "escova lisa",
+      profNorm: "patricia",
+      daysAgo: 38,
+    },
+    {
+      key: "demo-hist-inact-49",
+      custIdx: 13,
+      svcNorm: "corte feminino",
+      profNorm: "patricia",
+      daysAgo: 49,
+    },
+    // Radar 60+ dias (60..89)
+    {
+      key: "demo-hist-inact-68",
+      custIdx: 14,
+      svcNorm: "hidratacao profunda",
+      profNorm: "camila",
+      daysAgo: 68,
+    },
+    {
+      key: "demo-hist-inact-81",
+      custIdx: 15,
+      svcNorm: "pe e mao",
+      profNorm: "fernanda",
+      daysAgo: 81,
+    },
+    // Radar 90+ dias
+    {
+      key: "demo-hist-inact-97",
+      custIdx: 16,
+      svcNorm: "escova modelada",
+      profNorm: "camila",
+      daysAgo: 97,
+    },
+    {
+      key: "demo-hist-inact-118",
+      custIdx: 17,
+      svcNorm: "corte feminino",
+      profNorm: "renata",
+      daysAgo: 118,
+    },
+  ];
+
+  for (const h of histSpecs) {
+    const cust = customers[h.custIdx];
+    const svc = svcByNorm.get(h.svcNorm);
+    const prof = profByNorm.get(h.profNorm);
+    if (!cust || !svc || !prof) continue;
+
+    const existingAppt = await db
+      .select({ id: schema.appointments.id })
+      .from(schema.appointments)
+      .where(
+        and(
+          eq(schema.appointments.organizationId, organizationId),
+          eq(schema.appointments.idempotencyKey, h.key),
+        ),
+      )
+      .limit(1);
+    if (existingAppt.length > 0) continue;
+
+    const dateIso = addDaysToIsoDate(todayIso, -h.daysAgo);
+    const startsAt = zonedDateMinuteToUtc(dateIso, 600, tz);
+    const endsAt = zonedDateMinuteToUtc(dateIso, 600 + svc.durationMinutes, tz);
+
+    await db.insert(schema.appointments).values({
+      organizationId,
+      locationId: locMatriz.id,
+      customerProfileId: cust.customerId,
+      professionalProfileId: prof.id,
+      serviceId: svc.id,
+      startsAt,
+      endsAt,
+      timezone: tz,
+      serviceNameSnapshot: svc.name,
+      durationMinutesSnapshot: svc.durationMinutes,
+      priceCentsSnapshot: svc.priceCents,
+      status: "completed",
+      bookingSource: "reception",
+      idempotencyKey: h.key,
+    });
+  }
+
+  // 4) 1 comanda aberta de ontem na Matriz para demonstrar o alerta vermelho "comanda pendente do dia anterior"
+  const prevCmdKey = "demo-prev-day-open-cmd";
+  const existingPrevCmd = await db
+    .select({ id: schema.commands.id })
+    .from(schema.commands)
+    .where(
+      and(
+        eq(schema.commands.organizationId, organizationId),
+        eq(schema.commands.idempotencyKey, prevCmdKey),
+      ),
+    )
+    .limit(1);
+
+  if (existingPrevCmd.length === 0) {
+    const svcEscova = svcByNorm.get("escova lisa");
+    const profPat = profByNorm.get("patricia");
+    const cust = customers[6]; // Gabriela Peixoto
+    if (svcEscova && profPat && cust) {
+      const yesterdayUtc = zonedDateMinuteToUtc(
+        addDaysToIsoDate(todayIso, -1),
+        1020,
+        tz,
+      ); // ontem 17:00
+      await db.transaction(async (tx) => {
+        const [counter] = await tx
+          .select()
+          .from(schema.locationCommandCounters)
+          .where(
+            and(
+              eq(schema.locationCommandCounters.organizationId, organizationId),
+              eq(schema.locationCommandCounters.locationId, locMatriz.id),
+            ),
+          )
+          .for("update")
+          .limit(1);
+
+        let nextNumber = 1;
+        if (counter) {
+          nextNumber = counter.lastNumber + 1;
+          await tx
+            .update(schema.locationCommandCounters)
+            .set({ lastNumber: nextNumber, updatedAt: new Date() })
+            .where(
+              and(
+                eq(
+                  schema.locationCommandCounters.organizationId,
+                  organizationId,
+                ),
+                eq(schema.locationCommandCounters.locationId, locMatriz.id),
+              ),
+            );
+        } else {
+          await tx.insert(schema.locationCommandCounters).values({
+            organizationId,
+            locationId: locMatriz.id,
+            lastNumber: 1,
+          });
+        }
+
+        const price = svcEscova.priceCents ?? 8500;
+        const [cmd] = await tx
+          .insert(schema.commands)
+          .values({
+            organizationId,
+            locationId: locMatriz.id,
+            commandNumber: nextNumber,
+            customerProfileId: cust.customerId,
+            originType: "walk_in",
+            status: "open",
+            openedAt: yesterdayUtc,
+            subtotalServicesCents: price,
+            grossSubtotalCents: price,
+            netTotalCents: price,
+            notes: "Comanda demonstrativa deixada em aberto no dia anterior.",
+            idempotencyKey: prevCmdKey,
+          })
+          .returning();
+
+        await tx.insert(schema.commandItems).values({
+          organizationId,
+          locationId: locMatriz.id,
+          commandId: cmd!.id,
+          itemType: "service",
+          originType: "manual",
+          status: "active",
+          serviceId: svcEscova.id,
+          professionalProfileId: profPat.id,
+          descriptionSnapshot: svcEscova.name,
+          professionalNameSnapshot: profPat.displayName,
+          quantity: 1,
+          catalogUnitPriceCents: price,
+          unitPriceCents: price,
+          grossAmountCents: price,
+          discountCents: 0,
+          netAmountCents: price,
+          servicePerformed: true,
+        });
+      });
+    }
   }
 }
 

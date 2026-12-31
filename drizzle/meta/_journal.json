@@ -96,15 +96,22 @@
     {
       "idx": 13,
       "version": "7",
-      "when": 1798683099158,
-      "tag": "0013_produtos_estoque",
+      "when": 1798683832825,
+      "tag": "0013_retorno_servicos_painel",
       "breakpoints": true
     },
     {
       "idx": 14,
       "version": "7",
-      "when": 1798684021129,
-      "tag": "0014_emissores_faturamento_fiscal",
+      "when": 1798684500000,
+      "tag": "0014_produtos_estoque",
+      "breakpoints": true
+    },
+    {
+      "idx": 15,
+      "version": "7",
+      "when": 1798684600000,
+      "tag": "0015_emissores_faturamento_fiscal",
       "breakpoints": true
     }
   ]
