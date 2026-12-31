@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AlertTriangle,
   Archive,
   ArrowRight,
   CheckCircle2,
@@ -31,6 +32,7 @@ import {
   setTeamMemberStatusAction,
   type CreateTeamMemberActionState,
 } from "@/app/actions/team";
+import { PendingCorrectionBadge } from "@/components/people/registration-pendings-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -53,6 +55,7 @@ import {
   type StaffLocationSummaryDTO,
   type TeamLocationFilter,
   type TeamMemberSummaryDTO,
+  type TeamPendingFilter,
   type TeamRoleFilter,
   type TeamStatusFilter,
 } from "@/modules/team/schemas";
@@ -435,6 +438,7 @@ export function TeamDirectory({
   initialStatus,
   initialRoleFilter,
   initialLocationFilter,
+  initialPendingFilter,
   data,
   linkablePersons,
 }: {
@@ -448,6 +452,7 @@ export function TeamDirectory({
   initialStatus: TeamStatusFilter;
   initialRoleFilter: TeamRoleFilter;
   initialLocationFilter: TeamLocationFilter;
+  initialPendingFilter: TeamPendingFilter;
   data: ListTeamResultDTO;
   linkablePersons: LinkablePersonDTO[];
 }) {
@@ -471,6 +476,7 @@ export function TeamDirectory({
     status?: TeamStatusFilter;
     roleFilter?: TeamRoleFilter;
     locationFilter?: TeamLocationFilter;
+    pendingFilter?: TeamPendingFilter;
     page?: number;
   }) {
     const params = new URLSearchParams();
@@ -478,11 +484,13 @@ export function TeamDirectory({
     const st = next.status ?? initialStatus;
     const rf = next.roleFilter ?? initialRoleFilter;
     const lf = next.locationFilter ?? initialLocationFilter;
+    const pf = next.pendingFilter ?? initialPendingFilter;
     const p = next.page ?? 1;
     if (s) params.set("busca", s);
     if (st !== "active") params.set("situacao", st);
     if (rf !== "all") params.set("tipo", rf);
     if (lf !== "current") params.set("escopo", lf);
+    if (pf !== "all") params.set("pendencias", pf);
     if (p > 1) params.set("pagina", String(p));
     const qs = params.toString();
     return qs ? `${unitBase}/equipe?${qs}` : `${unitBase}/equipe`;
@@ -680,6 +688,36 @@ export function TeamDirectory({
                   {item.label}
                 </Link>
               ))}
+
+              <Link
+                href={buildUrl({
+                  pendingFilter:
+                    initialPendingFilter === "pending" ? "all" : "pending",
+                  page: 1,
+                })}
+                aria-current={
+                  initialPendingFilter === "pending" ? "page" : undefined
+                }
+                className={cn(
+                  "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors",
+                  initialPendingFilter === "pending"
+                    ? "border-[#9A3E00] bg-[#9A3E00] text-white"
+                    : "border-[#D97724]/70 bg-[#FFF2E2] text-[#9A3E00] hover:bg-[#FFE5C6]",
+                )}
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Corrigir cadastro</span>
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 py-0.25 text-[11px]",
+                    initialPendingFilter === "pending"
+                      ? "bg-white/20 text-white"
+                      : "bg-[#D97724]/15 text-[#9A3E00]",
+                  )}
+                >
+                  {data.counts.pendingCorrection}
+                </span>
+              </Link>
             </div>
           </div>
         </CardContent>
@@ -688,10 +726,25 @@ export function TeamDirectory({
       {data.items.length === 0 ? (
         <EmptyState
           icon={<UserCog className="h-5 w-5" aria-hidden="true" />}
-          title="Nenhum membro encontrado com os filtros atuais"
-          description="Cadastre profissionais e equipe operacional vinculados a esta unidade — sem necessidade de criar login para quem só atende na agenda."
+          title={
+            initialPendingFilter === "pending"
+              ? "Nenhum profissional com pendência de correção"
+              : "Nenhum membro encontrado com os filtros atuais"
+          }
+          description={
+            initialPendingFilter === "pending"
+              ? "Não há cadastros de equipe pendentes de correção nos filtros atuais."
+              : "Cadastre profissionais e equipe operacional vinculados a esta unidade — sem necessidade de criar login para quem só atende na agenda."
+          }
           action={
-            canManage ? (
+            initialPendingFilter === "pending" ? (
+              <Link
+                href={buildUrl({ pendingFilter: "all", page: 1 })}
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+              >
+                Ver toda a equipe
+              </Link>
+            ) : canManage ? (
               <Button
                 variant="primary"
                 size="sm"
@@ -732,6 +785,12 @@ export function TeamDirectory({
                         >
                           {member.fullName}
                         </Link>
+
+                        {member.hasPendingCorrection ? (
+                          <PendingCorrectionBadge
+                            count={member.openPendingsCount}
+                          />
+                        ) : null}
 
                         {member.status === "active" ? (
                           <Badge variant="success">
@@ -785,9 +844,21 @@ export function TeamDirectory({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                        <span className="inline-flex items-center gap-1.5 font-medium text-foreground/90">
+                        <span
+                          className={cn(
+                            "inline-flex items-center gap-1.5 font-medium",
+                            member.contactStatus === "pending_phone"
+                              ? "text-[#9A3E00]"
+                              : "text-foreground/90",
+                          )}
+                        >
                           <Phone
-                            className="h-3.5 w-3.5 text-primary"
+                            className={cn(
+                              "h-3.5 w-3.5",
+                              member.contactStatus === "pending_phone"
+                                ? "text-[#D97724]"
+                                : "text-primary",
+                            )}
                             aria-hidden="true"
                           />
                           {member.phoneDisplay}

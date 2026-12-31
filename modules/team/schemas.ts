@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { type PersonAddress, type PersonStatus } from "@/db/schema/people";
+import {
+  type PersonAddress,
+  type PersonContactStatus,
+  type PersonStatus,
+} from "@/db/schema/people";
 import {
   PROFESSIONAL_COLOR_TOKENS,
   type ProfessionalColorToken,
@@ -9,6 +13,11 @@ import {
   normalizePhoneNumber,
 } from "@/lib/br-format";
 import { personAddressInputSchema } from "@/modules/customers/schemas";
+import {
+  PERSON_PENDING_FILTERS,
+  type PersonPendingFilter,
+  type PersonRegistrationPendingDTO,
+} from "@/modules/people/pendings-schemas";
 
 export const PROFESSIONAL_COLOR_LABELS: Record<ProfessionalColorToken, string> =
   {
@@ -230,6 +239,9 @@ export const setTeamMemberStatusInputSchema = z.object({
   status: z.enum(["active", "inactive"] as const satisfies readonly PersonStatus[]),
 });
 
+export const TEAM_PENDING_FILTERS = PERSON_PENDING_FILTERS;
+export type TeamPendingFilter = PersonPendingFilter;
+
 export const listTeamQuerySchema = z.object({
   search: z
     .string()
@@ -239,6 +251,7 @@ export const listTeamQuerySchema = z.object({
   status: z.enum(TEAM_STATUS_FILTERS).optional().default("active"),
   roleFilter: z.enum(TEAM_ROLE_FILTERS).optional().default("all"),
   locationFilter: z.enum(TEAM_LOCATION_FILTERS).optional().default("current"),
+  pendingFilter: z.enum(PERSON_PENDING_FILTERS).optional().default("all"),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(5).max(50).optional().default(20),
 });
@@ -266,7 +279,11 @@ export type TeamMemberSummaryDTO = {
   personId: string;
   fullName: string;
   phoneDisplay: string;
-  phoneE164: string;
+  phoneE164: string | null;
+  contactStatus: PersonContactStatus;
+  hasPendingCorrection: boolean;
+  openPendingsCount: number;
+  openPendingLabels: string[];
   email: string | null;
   jobTitle: string | null;
   status: PersonStatus;
@@ -287,6 +304,8 @@ export type TeamMemberDetailDTO = TeamMemberSummaryDTO & {
   address: PersonAddress | null;
   customerProfileId: string | null;
   organizationLocations: StaffLocationSummaryDTO[];
+  openPendings: PersonRegistrationPendingDTO[];
+  resolvedPendings: PersonRegistrationPendingDTO[];
 };
 
 export type ListTeamResultDTO = {
@@ -299,6 +318,7 @@ export type ListTeamResultDTO = {
     active: number;
     inactive: number;
     professionalsActive: number;
+    pendingCorrection: number;
   };
   organizationLocations: StaffLocationSummaryDTO[];
 };

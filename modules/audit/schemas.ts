@@ -26,6 +26,7 @@ export const AUDIT_ACTIONS = [
   "customer.inactivated",
   "customer.restored",
   "customer.consent_recorded",
+  "person.pending_resolved",
   "staff.created",
   "staff.updated",
   "staff.inactivated",

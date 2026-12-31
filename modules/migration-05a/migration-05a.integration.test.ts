@@ -28,6 +28,7 @@ import {
   locations,
   memberships,
   organizations,
+  personRegistrationPendings,
   persons,
   professionalProfiles,
   professionalServices,
@@ -40,8 +41,24 @@ import {
 } from "@/db/schema";
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import { evaluateProfessionalDayAvailability } from "@/modules/availability/service";
+import { listLocationCommands, openCommand } from "@/modules/commands/service";
+import {
+  createCustomer,
+  getCustomerDetail,
+  listCustomers,
+  recordCustomerConsent,
+  resolveCustomerPending,
+  updateCustomer,
+} from "@/modules/customers/service";
+import { generatePersonalizedCustomerMessage } from "@/modules/dashboard/message-ai";
+import { getUnitHomeDashboard } from "@/modules/dashboard/service";
 import { listEnabledProfessionalsForService } from "@/modules/services/service";
-import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
+import {
+  getTeamMemberDetail,
+  listEligibleProfessionalsForLocation,
+  listTeamMembers,
+  resolveTeamPending,
+} from "@/modules/team/service";
 import {
   resetAndMigrateTestDatabase,
   TEST_DATABASE_URL,
@@ -49,6 +66,7 @@ import {
 } from "@/tests/helpers/test-db";
 import { runMigration05ACli } from "./cli-runner";
 import { REASON_CODES } from "./constants";
+import { loadPendingsManifestFromBuffer } from "./pendings-manifest";
 import { loadSourceBuffer } from "./reader";
 import {
   applyMigration05A,
@@ -1381,6 +1399,527 @@ describe("05A — Integração PostgreSQL descartável (dry-run, apply, idempot�
       expect(cliRollback.exitCode).toBe(0);
       expect(cliRollback.output?.rollback?.deletedCounts.customerProfiles).toBe(1);
       expect(cliRollback.output?.rollback?.deletedCounts.services).toBe(1);
+    } finally {
+      await rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("preserva 100% dos IDs ativos com celular pendente, profissional separado e manifesto auditável, bloqueando contatos, validando resolução, RBAC e isolamento entre dois tenants", async () => {
+    const fx = await seedTenantsAndActors();
+    const db = getDb();
+    const tmpDir = await mkdtemp(path.join(os.tmpdir(), "kibeleza-05a-1365-"));
+
+    try {
+      const cpfNovoValido = makeSyntheticValidCpf("061234567");
+      const todayIso = new Date().toISOString().slice(0, 10);
+      const todayBirthBr = `${todayIso.slice(8, 10)}/${todayIso.slice(5, 7)}/1991`;
+
+      const custFile = path.join(tmpDir, "clientes_ativos_saneado.xlsx");
+      const profFile = path.join(tmpDir, "profissionais_ativos_saneado.json");
+      const svcFile = path.join(tmpDir, "servicos.json");
+      const manifestFile = path.join(tmpDir, "pendencias_manifesto.json");
+
+      await writeFile(
+        custFile,
+        buildSyntheticXlsxBuffer({
+          headers: [
+            "Codigo",
+            "Nome Completo",
+            "DDI",
+            "Celular",
+            "CPF",
+            "E-mail",
+            "Nascimento",
+            "Cadastro",
+          ],
+          rows: [
+            // Par de CPF duplicado (CPF limpo em ambos pelo saneamento local, IDs preservados)
+            [
+              "6001",
+              "Beatriz Duplo Um",
+              "55",
+              "(65) 99200-6001",
+              "",
+              "beatriz1@exemplo.test",
+              "",
+              "10/10/2025 10:00",
+            ],
+            [
+              "6002",
+              "Beatriz Duplo Dois",
+              "55",
+              "(65) 99200-6002",
+              "",
+              "",
+              "",
+              "11/10/2025 10:00",
+            ],
+            // Cliente legado SEM celular válido (aniversariante hoje para provar exclusão do WhatsApp outreach!)
+            [
+              "6003",
+              "Débora Sem Celular Legado",
+              "55",
+              "992006003",
+              "",
+              "",
+              todayBirthBr,
+              "12/10/2025 10:00",
+            ],
+            // Cliente regular sem pendências
+            [
+              "6004",
+              "Elaine Regular Completa",
+              "55",
+              "(65) 99200-6004",
+              "",
+              "elaine@exemplo.test",
+              todayBirthBr,
+              "13/10/2025 10:00",
+            ],
+          ],
+        }),
+      );
+
+      await writeFile(
+        profFile,
+        JSON.stringify([
+          // Profissional com o MESMO telefone do cliente 6001 -> identidade separada via opt-in!
+          {
+            Pes_Codigo: "7001",
+            Nome: "Priscila Prof Contato Compartilhado",
+            Apelido: "Pri",
+            Celular: "(65) 99200-6001",
+            Email: "",
+            Gestor: "Sim",
+          },
+          // Profissional regular
+          {
+            Pes_Codigo: "7002",
+            Nome: "Tatiana Prof Regular",
+            Apelido: "Tati",
+            Celular: "(65) 99200-7002",
+            Email: "",
+            Gestor: "Não",
+          },
+        ]),
+        "utf8",
+      );
+
+      await writeFile(
+        svcFile,
+        JSON.stringify([
+          {
+            Ser_Codigo: "8001",
+            Descricao: "Escova Rodada 1",
+            Valor: "95,00",
+            Tempo: "45",
+            Comissao: "60",
+          },
+        ]),
+        "utf8",
+      );
+
+      const manifestRaw = JSON.stringify({
+        version: "1",
+        sourceSystem: "appbeleza",
+        entries: [
+          {
+            dataset: "customers_active",
+            legacyId: "6001",
+            reasonCode: "duplicate_cpf_cleared",
+            description: "CPF duplicado removido na preparação em ambos os cadastros.",
+          },
+          {
+            dataset: "customers_active",
+            legacyId: "6002",
+            reasonCode: "duplicate_cpf_cleared",
+            description: "CPF duplicado removido na preparação em ambos os cadastros.",
+          },
+        ],
+      });
+      await writeFile(manifestFile, manifestRaw, "utf8");
+      // Verifica parser standalone
+      expect(
+        loadPendingsManifestFromBuffer({
+          filename: "test.json",
+          buffer: Buffer.from(manifestRaw, "utf8"),
+        }).entries,
+      ).toHaveLength(2);
+
+      // 1) Aplica via CLI local nos DOIS tenants com as flags opt-in + manifesto
+      const cliArgsFor = (org: string, loc: string) => [
+        "--org",
+        org,
+        "--location",
+        loc,
+        "--customers-active",
+        custFile,
+        "--professionals-active",
+        profFile,
+        "--services",
+        svcFile,
+        "--allow-incomplete-legacy-phone",
+        "--allow-separate-professional-contact",
+        "--pendings-manifest",
+        manifestFile,
+        "--apply",
+        "--confirm-local-write",
+        "--database-url",
+        TEST_DATABASE_URL,
+      ];
+
+      const applyA = await runMigration05ACli(cliArgsFor("escovato-ensaio", "matriz"), {});
+      expect(applyA.exitCode).toBe(0);
+      expect(applyA.output?.executionCounts?.customersCreated).toBe(4);
+      expect(applyA.output?.executionCounts?.professionalsCreated).toBe(2);
+      expect(applyA.output?.executionCounts?.professionalsLinked).toBe(0);
+      expect(applyA.output?.executionCounts?.servicesCreated).toBe(1);
+      expect(applyA.output?.executionCounts?.pendingsOpened).toBe(4); // 6001, 6002, 6003 (auto phone), 7001 (auto shared contact)
+      expect(applyA.output?.report?.pendingsSummary.totalPendingsToOpen).toBe(4);
+
+      // Reexecução idêntica na Org A é 100% idempotente (zero duplicação de pessoas ou pendências)
+      const applyARetry = await runMigration05ACli(
+        cliArgsFor("escovato-ensaio", "matriz"),
+        {},
+      );
+      expect(applyARetry.exitCode).toBe(0);
+      expect(applyARetry.output?.alreadyApplied).toBe(true);
+      expect(
+        await db
+          .select()
+          .from(personRegistrationPendings)
+          .where(eq(personRegistrationPendings.organizationId, fx.orgAId)),
+      ).toHaveLength(4);
+
+      // Aplica no Tenant B independentemente (mesmos IDs legados)
+      const applyB = await runMigration05ACli(cliArgsFor("salao-vizinho", "centro"), {});
+      expect(applyB.exitCode).toBe(0);
+      expect(applyB.output?.executionCounts?.customersCreated).toBe(4);
+      expect(applyB.output?.executionCounts?.pendingsOpened).toBe(4);
+
+      // 2) Verifica inexistência de mescla, contas/convites/roles/comissões e serviço não agendável
+      expect(await db.select().from(invitations)).toHaveLength(0);
+      expect(await db.select().from(commissionRules)).toHaveLength(0);
+      expect(await db.select().from(commissionEntries)).toHaveLength(0);
+      const [svcA] = await db
+        .select()
+        .from(services)
+        .where(eq(services.organizationId, fx.orgAId));
+      expect(svcA!.bookable).toBe(false);
+
+      // 3) Valida filtros e nomes reais preservados na listagem de Clientes e Equipe
+      const pendingCustomers = await listCustomers({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        query: { status: "active", pendingFilter: "pending" },
+      });
+      expect(pendingCustomers.counts.pendingCorrection).toBe(3);
+      expect(pendingCustomers.items.map((c) => c.fullName).sort()).toEqual([
+        "Beatriz Duplo Dois",
+        "Beatriz Duplo Um",
+        "Débora Sem Celular Legado",
+      ]);
+
+      const okCustomers = await listCustomers({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        query: { status: "active", pendingFilter: "ok" },
+      });
+      expect(okCustomers.items.map((c) => c.fullName)).toEqual([
+        "Elaine Regular Completa",
+      ]);
+
+      const deboraSummary = pendingCustomers.items.find(
+        (c) => c.fullName === "Débora Sem Celular Legado",
+      )!;
+      expect(deboraSummary.contactStatus).toBe("pending_phone");
+      expect(deboraSummary.phoneE164).toBeNull();
+      expect(deboraSummary.phoneDisplay).toBe("Celular pendente");
+      expect(deboraSummary.hasPendingCorrection).toBe(true);
+
+      const pendingTeam = await listTeamMembers({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        query: { status: "active", pendingFilter: "pending" },
+      });
+      expect(pendingTeam.counts.pendingCorrection).toBe(1);
+      expect(pendingTeam.items).toHaveLength(1);
+      expect(pendingTeam.items[0]!.fullName).toBe(
+        "Priscila Prof Contato Compartilhado",
+      );
+      expect(pendingTeam.items[0]!.isAlsoCustomer).toBe(false); // identidades separadas!
+      expect(pendingTeam.items[0]!.hasLinkedUserAccount).toBe(false);
+      expect(pendingTeam.items[0]!.professional?.acceptsBookings).toBe(false);
+
+      // 4) Novos cadastros na UI/API continuam EXIGINDO celular válido
+      await expect(
+        createCustomer({
+          actor: fx.ownerA,
+          organizationSlug: "escovato-ensaio",
+          locationSlug: "matriz",
+          input: { fullName: "Nova Cliente Sem Celular", phone: "" },
+        }),
+      ).rejects.toThrow(/celular|telefone/i);
+
+      // 5) Compatibilidade null-safe com Comandas e Painel + bloqueio de contato automático
+      const opened = await openCommand({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        input: {
+          customerProfileId: deboraSummary.id,
+          originType: "walk_in",
+        },
+      });
+      expect(opened.command.customerPhoneDisplay).toBe("Celular pendente");
+
+      const cmds = await listLocationCommands({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        filters: { status: "all" },
+      });
+      expect(cmds[0]!.customerPhoneDisplay).toBe("Celular pendente");
+
+      // Painel carrega sem erro e EXCLUI Débora (sem celular válido) das filas de WhatsApp
+      const dashboard = await getUnitHomeDashboard({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+      });
+      const outreachCustomerIds = [
+        ...dashboard.birthdaysToday,
+        ...dashboard.birthdaysNext7Days,
+        ...dashboard.newCustomersLast10Days,
+        ...dashboard.overdueReturns,
+        ...dashboard.reactivation.days30,
+        ...dashboard.reactivation.days60,
+        ...dashboard.reactivation.days90Plus,
+      ].map((c) => c.customerProfileId);
+      expect(outreachCustomerIds).not.toContain(deboraSummary.id);
+
+      // Bloqueia autorização de WhatsApp/SMS e geração de mensagem IA enquanto celular pendente
+      await expect(
+        recordCustomerConsent({
+          actor: fx.ownerA,
+          organizationSlug: "escovato-ensaio",
+          locationSlug: "matriz",
+          customerId: deboraSummary.id,
+          input: {
+            channel: "whatsapp",
+            purpose: "transactional",
+            status: "granted",
+            collectionSource: "ficha_cliente",
+          },
+        }),
+      ).rejects.toThrow(/celular estiver pendente/i);
+
+      await expect(
+        generatePersonalizedCustomerMessage({
+          actor: fx.ownerA,
+          organizationSlug: "escovato-ensaio",
+          locationSlug: "matriz",
+          input: {
+            customerProfileId: deboraSummary.id,
+            occasion: "birthday",
+          },
+        }),
+      ).rejects.toThrow(/celular pendente/i);
+
+      // 6) Resolução bloqueada antes da correção + auto-resolução após salvar celular válido
+      const deboraDetail = await getCustomerDetail({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        customerId: deboraSummary.id,
+      });
+      const missingPhonePending = deboraDetail.openPendings.find(
+        (p) => p.reasonCode === "missing_valid_phone",
+      )!;
+      expect(missingPhonePending.requiresPhoneFixBeforeResolve).toBe(true);
+
+      await expect(
+        resolveCustomerPending({
+          actor: fx.ownerA,
+          organizationSlug: "escovato-ensaio",
+          locationSlug: "matriz",
+          customerId: deboraSummary.id,
+          input: {
+            pendingId: missingPhonePending.id,
+            resolutionNotes: "Tentando burlar sem salvar telefone",
+          },
+        }),
+      ).rejects.toThrow(/após salvar um celular válido/i);
+
+      // Salvar celular válido conclui pendência e libera WhatsApp!
+      const deboraFixed = await updateCustomer({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        customerId: deboraSummary.id,
+        input: {
+          expectedVersion: deboraDetail.version,
+          fullName: deboraDetail.fullName,
+          phone: "(65) 99200-9999",
+          secondaryPhone: "",
+          email: "",
+          cpf: "",
+          birthDate: deboraDetail.birthDate ?? "",
+          acquisitionOrigin: "",
+          referralNote: "",
+          notes: "",
+        },
+      });
+      expect(deboraFixed.contactStatus).toBe("valid");
+      expect(deboraFixed.phoneE164).toBe("+5565992009999");
+      expect(deboraFixed.hasPendingCorrection).toBe(false);
+      expect(deboraFixed.openPendings).toHaveLength(0);
+      expect(deboraFixed.resolvedPendings).toHaveLength(1);
+
+      const consentAfterFix = await recordCustomerConsent({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        customerId: deboraSummary.id,
+        input: {
+          channel: "whatsapp",
+          purpose: "transactional",
+          status: "granted",
+          collectionSource: "ficha_cliente",
+        },
+      });
+      expect(consentAfterFix.effectiveConsents[0]?.status).toBe("granted");
+
+      // 7) Resolução de CPF duplicado (um via preenchimento de CPF válido, outro via revisão auditada)
+      const beatriz1 = pendingCustomers.items.find(
+        (c) => c.fullName === "Beatriz Duplo Um",
+      )!;
+      const beatriz1Detail = await getCustomerDetail({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        customerId: beatriz1.id,
+      });
+      const beatriz1Updated = await updateCustomer({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        customerId: beatriz1.id,
+        input: {
+          expectedVersion: beatriz1Detail.version,
+          fullName: beatriz1Detail.fullName,
+          phone: beatriz1Detail.phoneDisplay,
+          secondaryPhone: "",
+          email: beatriz1Detail.email ?? "",
+          cpf: cpfNovoValido,
+          birthDate: "",
+          acquisitionOrigin: "",
+          referralNote: "",
+          notes: "",
+        },
+      });
+      expect(beatriz1Updated.openPendings).toHaveLength(0);
+
+      // 8) RBAC existente (sem novas permissões) e isolamento multi-tenant na resolução da equipe
+      const priscilaDetail = await getTeamMemberDetail({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        staffId: pendingTeam.items[0]!.id,
+      });
+      const sharedPending = priscilaDetail.openPendings[0]!;
+      expect(sharedPending.reasonCode).toBe("shared_contact_separate_identity");
+
+      // Recepcionista (sem team:manage) e Owner B (outro tenant) são NEGADOS
+      await expect(
+        resolveTeamPending({
+          actor: fx.recepA,
+          organizationSlug: "escovato-ensaio",
+          locationSlug: "matriz",
+          staffId: priscilaDetail.id,
+          input: {
+            pendingId: sharedPending.id,
+            resolutionNotes: "Tentativa sem permissão team:manage",
+          },
+        }),
+      ).rejects.toThrow(/permissão/i);
+
+      await expect(
+        resolveTeamPending({
+          actor: fx.ownerB,
+          organizationSlug: "salao-vizinho",
+          locationSlug: "centro",
+          staffId: priscilaDetail.id,
+          input: {
+            pendingId: sharedPending.id,
+            resolutionNotes: "Tentativa cross-tenant",
+          },
+        }),
+      ).rejects.toThrow(/não encontrado/i);
+
+      // Owner A resolve com justificativa auditada
+      const priscilaResolved = await resolveTeamPending({
+        actor: fx.ownerA,
+        organizationSlug: "escovato-ensaio",
+        locationSlug: "matriz",
+        staffId: priscilaDetail.id,
+        input: {
+          pendingId: sharedPending.id,
+          resolutionNotes: "Conferido com a equipe: manter cadastros separados.",
+        },
+      });
+      expect(priscilaResolved.hasPendingCorrection).toBe(false);
+      expect(priscilaResolved.resolvedPendings).toHaveLength(1);
+
+      const pendingAudit = await db
+        .select()
+        .from(auditEvents)
+        .where(
+          and(
+            eq(auditEvents.organizationId, fx.orgAId),
+            eq(auditEvents.action, "person.pending_resolved"),
+          ),
+        );
+      expect(pendingAudit.length).toBeGreaterThanOrEqual(1);
+
+      // 9) Rollback cirúrgico na Org A preserva Débora (em comanda aberta) e NÃO toca na Org B
+      const rbA = await runMigration05ACli(
+        [
+          "--org",
+          "escovato-ensaio",
+          "--location",
+          "matriz",
+          "--rollback",
+          applyA.output!.batchId!,
+          "--reason",
+          "Teste rollback 1365 preservando comanda aberta",
+          "--confirm-local-write",
+          "--database-url",
+          TEST_DATABASE_URL,
+        ],
+        {},
+      );
+      expect(rbA.exitCode).toBe(0);
+      expect(rbA.output?.rollback?.preservedInUseCounts.customerProfiles).toBe(1);
+      expect(rbA.output?.rollback?.deletedCounts.customerProfiles).toBe(3);
+      expect(rbA.output?.rollback?.deletedCounts.registrationPendings).toBe(3);
+
+      // Org B permanece 100% intacta com seus 4 clientes e 4 pendências
+      expect(
+        await db
+          .select()
+          .from(customerProfiles)
+          .where(eq(customerProfiles.organizationId, fx.orgBId)),
+      ).toHaveLength(4);
+      expect(
+        await db
+          .select()
+          .from(personRegistrationPendings)
+          .where(eq(personRegistrationPendings.organizationId, fx.orgBId)),
+      ).toHaveLength(4);
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }

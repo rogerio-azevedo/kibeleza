@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  AlertTriangle,
   Archive,
   ArrowRight,
   CheckCircle2,
@@ -29,6 +30,7 @@ import {
   setCustomerStatusAction,
   type CreateCustomerActionState,
 } from "@/app/actions/customers";
+import { PendingCorrectionBadge } from "@/components/people/registration-pendings-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -41,6 +43,7 @@ import { cn } from "@/lib/cn";
 import { formatDatePtBr } from "@/lib/format";
 import {
   ACQUISITION_ORIGIN_LABELS,
+  type CustomerPendingFilter,
   type CustomerStatusFilter,
   type CustomerSummaryDTO,
   type ListCustomersResultDTO,
@@ -217,6 +220,7 @@ export function CustomersDirectory({
   canManage,
   initialSearch,
   initialStatus,
+  initialPendingFilter,
   data,
 }: {
   organizationSlug: string;
@@ -225,6 +229,7 @@ export function CustomersDirectory({
   canManage: boolean;
   initialSearch: string;
   initialStatus: CustomerStatusFilter;
+  initialPendingFilter: CustomerPendingFilter;
   data: ListCustomersResultDTO;
 }) {
   const router = useRouter();
@@ -246,14 +251,17 @@ export function CustomersDirectory({
   function buildUrl(next: {
     search?: string;
     status?: CustomerStatusFilter;
+    pendingFilter?: CustomerPendingFilter;
     page?: number;
   }) {
     const params = new URLSearchParams();
     const s = (next.search ?? initialSearch).trim();
     const st = next.status ?? initialStatus;
+    const pf = next.pendingFilter ?? initialPendingFilter;
     const p = next.page ?? 1;
     if (s) params.set("busca", s);
     if (st !== "active") params.set("situacao", st);
+    if (pf !== "all") params.set("pendencias", pf);
     if (p > 1) params.set("pagina", String(p));
     const qs = params.toString();
     return qs ? `${unitBase}/clientes?${qs}` : `${unitBase}/clientes`;
@@ -439,6 +447,37 @@ export function CustomersDirectory({
                   </Link>
                 );
               })}
+
+              <Link
+                href={buildUrl({
+                  pendingFilter:
+                    initialPendingFilter === "pending" ? "all" : "pending",
+                  search: initialSearch,
+                  page: 1,
+                })}
+                aria-current={
+                  initialPendingFilter === "pending" ? "page" : undefined
+                }
+                className={cn(
+                  "inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                  initialPendingFilter === "pending"
+                    ? "border-[#9A3E00] bg-[#9A3E00] text-white"
+                    : "border-[#D97724]/70 bg-[#FFF2E2] text-[#9A3E00] hover:bg-[#FFE5C6]",
+                )}
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>Corrigir cadastro</span>
+                <span
+                  className={cn(
+                    "rounded-full px-1.5 py-0.25 text-[11px]",
+                    initialPendingFilter === "pending"
+                      ? "bg-white/20 text-white"
+                      : "bg-[#D97724]/15 text-[#9A3E00]",
+                  )}
+                >
+                  {data.counts.pendingCorrection}
+                </span>
+              </Link>
             </div>
 
             <p className="text-xs text-muted-foreground">
@@ -455,21 +494,32 @@ export function CustomersDirectory({
         <EmptyState
           icon={<ContactRound className="h-5 w-5" aria-hidden="true" />}
           title={
-            initialSearch
-              ? "Nenhum cliente encontrado para essa busca"
-              : initialStatus === "inactive"
-                ? "Nenhum cliente inativo"
-                : "Nenhum cliente cadastrado ainda"
+            initialPendingFilter === "pending"
+              ? "Nenhum cliente com pendência de correção"
+              : initialSearch
+                ? "Nenhum cliente encontrado para essa busca"
+                : initialStatus === "inactive"
+                  ? "Nenhum cliente inativo"
+                  : "Nenhum cliente cadastrado ainda"
           }
           description={
-            initialSearch
-              ? "Confira a grafia ou tente buscar pelos últimos dígitos do celular."
-              : initialStatus === "inactive"
-                ? "Clientes inativados aparecem aqui com todo o histórico preservado."
-                : "Faça o primeiro cadastro rápido na recepção usando apenas nome e celular."
+            initialPendingFilter === "pending"
+              ? "Não há cadastros pendentes de correção nos filtros atuais."
+              : initialSearch
+                ? "Confira a grafia ou tente buscar pelos últimos dígitos do celular."
+                : initialStatus === "inactive"
+                  ? "Clientes inativados aparecem aqui com todo o histórico preservado."
+                  : "Faça o primeiro cadastro rápido na recepção usando apenas nome e celular."
           }
           action={
-            initialSearch ? (
+            initialPendingFilter === "pending" ? (
+              <Link
+                href={buildUrl({ pendingFilter: "all", page: 1 })}
+                className={buttonVariants({ variant: "outline", size: "sm" })}
+              >
+                Ver todos os clientes
+              </Link>
+            ) : initialSearch ? (
               <Button variant="outline" size="sm" onClick={handleClearSearch}>
                 Limpar busca
               </Button>
@@ -502,6 +552,11 @@ export function CustomersDirectory({
                       >
                         {customer.fullName}
                       </Link>
+                      {customer.hasPendingCorrection ? (
+                        <PendingCorrectionBadge
+                          count={customer.openPendingsCount}
+                        />
+                      ) : null}
                       {customer.status === "active" ? (
                         <Badge variant="success">
                           <CheckCircle2
@@ -524,9 +579,21 @@ export function CustomersDirectory({
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1.5 text-foreground/90 font-medium">
+                      <span
+                        className={cn(
+                          "inline-flex items-center gap-1.5 font-medium",
+                          customer.contactStatus === "pending_phone"
+                            ? "text-[#9A3E00]"
+                            : "text-foreground/90",
+                        )}
+                      >
                         <Phone
-                          className="h-3.5 w-3.5 text-primary shrink-0"
+                          className={cn(
+                            "h-3.5 w-3.5 shrink-0",
+                            customer.contactStatus === "pending_phone"
+                              ? "text-[#D97724]"
+                              : "text-primary",
+                          )}
                           aria-hidden="true"
                         />
                         {customer.phoneDisplay}

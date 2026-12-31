@@ -342,6 +342,7 @@ export async function generatePersonalizedCustomerMessage(params: {
       id: customerProfiles.id,
       fullName: persons.fullName,
       phoneE164: persons.phoneE164,
+      contactStatus: persons.contactStatus,
     })
     .from(customerProfiles)
     .innerJoin(
@@ -361,6 +362,13 @@ export async function generatePersonalizedCustomerMessage(params: {
 
   if (!customer) {
     throw new DomainError("NOT_FOUND", "Cliente não encontrada neste salão.");
+  }
+
+  if (customer.contactStatus !== "valid" || !customer.phoneE164) {
+    throw new DomainError(
+      "CONFLICT",
+      "Este cliente está com celular pendente de correção. Informe um celular válido no cadastro antes de gerar ou enviar mensagens.",
+    );
   }
 
   // Enriquecimento real do histórico no servidor (sem confiar cegamente no client)

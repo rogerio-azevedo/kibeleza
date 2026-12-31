@@ -68,6 +68,17 @@ export function normalizePhoneNumber(
   };
 }
 
+export const PENDING_PHONE_DISPLAY = "Celular pendente";
+
+export function formatPhoneOrPending(
+  e164: string | null | undefined,
+): string {
+  if (!e164 || e164.trim().length === 0) {
+    return PENDING_PHONE_DISPLAY;
+  }
+  return formatPhoneForDisplay(e164);
+}
+
 export function formatPhoneForDisplay(e164: string): string {
   const digits = extractDigits(e164);
   if (digits.startsWith("55") && digits.length === 13) {

@@ -15,10 +15,15 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
+  resolveTeamPendingAction,
   setTeamMemberStatusAction,
   updateTeamMemberAction,
   type UpdateTeamMemberActionState,
 } from "@/app/actions/team";
+import {
+  PendingCorrectionBadge,
+  RegistrationPendingsPanel,
+} from "@/components/people/registration-pendings-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -46,6 +51,25 @@ const initialUpdateState: UpdateTeamMemberActionState = { ok: false };
 
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
+
+function pickNewestMember(
+  ...candidates: Array<TeamMemberDetailDTO | null | undefined>
+): TeamMemberDetailDTO {
+  let best = candidates[0]!;
+  for (const candidate of candidates.slice(1)) {
+    if (!candidate) continue;
+    if (
+      candidate.version > best.version ||
+      (candidate.version === best.version &&
+        (candidate.resolvedPendings.length > best.resolvedPendings.length ||
+          (candidate.resolvedPendings.length === best.resolvedPendings.length &&
+            candidate.updatedAt >= best.updatedAt)))
+    ) {
+      best = candidate;
+    }
+  }
+  return best;
+}
 
 export function TeamDetailManager({
   organizationSlug,
@@ -88,15 +112,14 @@ export function TeamDetailManager({
     initialUpdateState,
   );
 
-  const active =
-    updateState.member && updateState.member.version >= member.version
-      ? updateState.member
-      : overrideMember && overrideMember.version >= member.version
-        ? overrideMember
-        : member;
+  const active = pickNewestMember(member, overrideMember, updateState.member);
 
   const [fullName, setFullName] = useState(active.fullName);
-  const [phone, setPhone] = useState(active.phoneDisplay);
+  const [phone, setPhone] = useState(
+    active.contactStatus === "valid" && active.phoneE164
+      ? active.phoneDisplay
+      : "",
+  );
   const [email, setEmail] = useState(active.email ?? "");
   const [cpf, setCpf] = useState(active.cpfDisplay ?? "");
   const [jobTitle, setJobTitle] = useState(active.jobTitle ?? "");
@@ -135,6 +158,24 @@ export function TeamDetailManager({
           : prev
         : [...prev, locId],
     );
+  }
+
+  async function handleResolvePending(params: {
+    pendingId: string;
+    resolutionNotes: string;
+  }) {
+    const res = await resolveTeamPendingAction({
+      organizationSlug,
+      locationSlug,
+      staffId: active.id,
+      pendingId: params.pendingId,
+      resolutionNotes: params.resolutionNotes,
+    });
+    if (res.ok && res.member) {
+      setOverrideMember(res.member);
+      router.refresh();
+    }
+    return { ok: res.ok, error: res.error };
   }
 
   function handleConfirmStatus() {
@@ -183,6 +224,9 @@ export function TeamDetailManager({
           <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground">
             {active.fullName}
           </h1>
+          {active.hasPendingCorrection ? (
+            <PendingCorrectionBadge count={active.openPendingsCount} />
+          ) : null}
           {active.status === "active" ? (
             <Badge variant="success">
               <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
@@ -232,7 +276,14 @@ export function TeamDetailManager({
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        <div className="lg:col-span-2">
+        <div className="lg:col-span-2 space-y-6">
+          <RegistrationPendingsPanel
+            openPendings={active.openPendings}
+            resolvedPendings={active.resolvedPendings}
+            canManage={canManage}
+            onResolvePending={handleResolvePending}
+          />
+
           <Card>
             <CardHeader>
               <CardTitle>Dados da equipe e perfil profissional</CardTitle>

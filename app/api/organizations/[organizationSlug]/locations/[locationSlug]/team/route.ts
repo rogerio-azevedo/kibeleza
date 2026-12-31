@@ -23,6 +23,7 @@ export async function GET(
         status: url.searchParams.get("status") ?? "active",
         roleFilter: url.searchParams.get("roleFilter") ?? "all",
         locationFilter: url.searchParams.get("locationFilter") ?? "current",
+        pendingFilter: url.searchParams.get("pendingFilter") ?? "all",
         page: url.searchParams.get("page") ?? "1",
         pageSize: url.searchParams.get("pageSize") ?? "20",
       },

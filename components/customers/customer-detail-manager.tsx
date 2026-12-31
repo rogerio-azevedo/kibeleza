@@ -22,10 +22,15 @@ import { useRouter } from "next/navigation";
 import { useActionState, useId, useState, useTransition } from "react";
 import {
   recordCustomerConsentAction,
+  resolveCustomerPendingAction,
   setCustomerStatusAction,
   updateCustomerAction,
   type UpdateCustomerActionState,
 } from "@/app/actions/customers";
+import {
+  PendingCorrectionBadge,
+  RegistrationPendingsPanel,
+} from "@/components/people/registration-pendings-panel";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
@@ -76,7 +81,10 @@ const initialUpdateState: UpdateCustomerActionState = { ok: false };
 function toFormValues(customer: CustomerDetailDTO): CustomerFormValues {
   return {
     fullName: customer.fullName,
-    phone: customer.phoneDisplay,
+    phone:
+      customer.contactStatus === "valid" && customer.phoneE164
+        ? customer.phoneDisplay
+        : "",
     secondaryPhone: customer.secondaryPhoneDisplay ?? "",
     email: customer.email ?? "",
     cpf: customer.cpfDisplay ?? "",
@@ -138,8 +146,11 @@ function pickNewestCustomer(
     if (
       candidate.version > best.version ||
       (candidate.version === best.version &&
-        candidate.consentHistory.length >= best.consentHistory.length &&
-        candidate.updatedAt >= best.updatedAt)
+        (candidate.resolvedPendings.length > best.resolvedPendings.length ||
+          candidate.consentHistory.length > best.consentHistory.length ||
+          (candidate.resolvedPendings.length === best.resolvedPendings.length &&
+            candidate.consentHistory.length === best.consentHistory.length &&
+            candidate.updatedAt >= best.updatedAt)))
     ) {
       best = candidate;
     }
@@ -202,6 +213,26 @@ function CustomerDetailInner({
     overrideCustomer,
     updateState.customer,
   );
+  const hasPhoneContactBlocked =
+    activeCustomer.contactStatus !== "valid" || !activeCustomer.phoneE164;
+
+  async function handleResolvePending(params: {
+    pendingId: string;
+    resolutionNotes: string;
+  }) {
+    const result = await resolveCustomerPendingAction({
+      organizationSlug,
+      locationSlug,
+      customerId: activeCustomer.id,
+      pendingId: params.pendingId,
+      resolutionNotes: params.resolutionNotes,
+    });
+    if (result.ok && result.customer) {
+      setOverrideCustomer(result.customer);
+      router.refresh();
+    }
+    return { ok: result.ok, error: result.error };
+  }
 
   async function handleReloadAfterConflict() {
     setReloadingConflict(true);
@@ -316,6 +347,11 @@ function CustomerDetailInner({
               <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight text-foreground break-words">
                 {activeCustomer.fullName}
               </h1>
+              {activeCustomer.hasPendingCorrection ? (
+                <PendingCorrectionBadge
+                  count={activeCustomer.openPendingsCount}
+                />
+              ) : null}
               {activeCustomer.status === "active" ? (
                 <Badge variant="success">
                   <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
@@ -343,9 +379,19 @@ function CustomerDetailInner({
             </div>
 
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-              <span className="inline-flex items-center gap-1.5 font-medium text-foreground/90">
+              <span
+                className={
+                  hasPhoneContactBlocked
+                    ? "inline-flex items-center gap-1.5 font-medium text-[#9A3E00]"
+                    : "inline-flex items-center gap-1.5 font-medium text-foreground/90"
+                }
+              >
                 <Phone
-                  className="h-3.5 w-3.5 text-primary"
+                  className={
+                    hasPhoneContactBlocked
+                      ? "h-3.5 w-3.5 text-[#D97724]"
+                      : "h-3.5 w-3.5 text-primary"
+                  }
                   aria-hidden="true"
                 />
                 {activeCustomer.phoneDisplay}
@@ -375,8 +421,15 @@ function CustomerDetailInner({
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-3">
-        {/* Coluna principal: ficha editável */}
+        {/* Coluna principal: pendências explícitas + ficha editável */}
         <div className="lg:col-span-2 space-y-6">
+          <RegistrationPendingsPanel
+            openPendings={activeCustomer.openPendings}
+            resolvedPendings={activeCustomer.resolvedPendings}
+            canManage={canManage}
+            onResolvePending={handleResolvePending}
+          />
+
           <Card>
             <CardHeader>
               <CardTitle>Dados cadastrais</CardTitle>
@@ -527,6 +580,17 @@ function CustomerDetailInner({
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
+              {hasPhoneContactBlocked ? (
+                <Alert
+                  variant="warning"
+                  title="Contato automático bloqueado"
+                >
+                  Este cadastro ainda está sem celular válido. Autorizações de
+                  WhatsApp e SMS ficam bloqueadas até que um celular válido seja
+                  salvo nos dados cadastrais.
+                </Alert>
+              ) : null}
+
               {canManage ? (
                 <div className="space-y-1.5">
                   <label
@@ -611,7 +675,12 @@ function CustomerDetailInner({
                                 : "outline"
                             }
                             size="sm"
-                            disabled={consentPendingKey !== null}
+                            disabled={
+                              consentPendingKey !== null ||
+                              (hasPhoneContactBlocked &&
+                                (pair.channel === "whatsapp" ||
+                                  pair.channel === "sms"))
+                            }
                             onClick={() =>
                               handleRecordConsent(
                                 pair.channel,

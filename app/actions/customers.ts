@@ -20,6 +20,7 @@ import type {
 import {
   createCustomer,
   recordCustomerConsent,
+  resolveCustomerPending,
   setCustomerStatus,
   updateCustomer,
 } from "@/modules/customers/service";
@@ -287,6 +288,42 @@ export async function recordCustomerConsentAction(params: {
     return {
       ok: false,
       error: "Não foi possível registrar o consentimento agora.",
+    };
+  }
+}
+
+export async function resolveCustomerPendingAction(params: {
+  organizationSlug: string;
+  locationSlug: string;
+  customerId: string;
+  pendingId: string;
+  resolutionNotes: string;
+}): Promise<{ ok: boolean; error?: string; customer?: CustomerDetailDTO }> {
+  try {
+    const hdrs = await headers();
+    const actor = await requireAuthenticatedActor(hdrs);
+    const updated = await resolveCustomerPending({
+      actor,
+      organizationSlug: params.organizationSlug,
+      locationSlug: params.locationSlug,
+      customerId: params.customerId,
+      input: {
+        pendingId: params.pendingId,
+        resolutionNotes: params.resolutionNotes,
+      },
+      ipAddress: extractClientIp(hdrs),
+      userAgent: hdrs.get("user-agent"),
+    });
+
+    revalidatePath(`/app/o/${params.organizationSlug}`, "layout");
+    return { ok: true, customer: updated };
+  } catch (error) {
+    if (isDomainError(error)) {
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: false,
+      error: "Não foi possível registrar a resolução da pendência agora.",
     };
   }
 }

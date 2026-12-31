@@ -7,6 +7,7 @@ import {
   type ConsentPurpose,
   type ConsentStatus,
   type PersonAddress,
+  type PersonContactStatus,
   type PersonStatus,
 } from "@/db/schema/people";
 import {
@@ -14,6 +15,11 @@ import {
   normalizeCep,
   normalizePhoneNumber,
 } from "@/lib/br-format";
+import {
+  PERSON_PENDING_FILTERS,
+  type PersonPendingFilter,
+  type PersonRegistrationPendingDTO,
+} from "@/modules/people/pendings-schemas";
 
 export const ACQUISITION_ORIGINS = [
   "indicacao",
@@ -380,9 +386,13 @@ export const listCustomersQuerySchema = z.object({
     .default("")
     .transform((v) => v.trim().slice(0, 120)),
   status: z.enum(CUSTOMER_STATUS_FILTERS).optional().default("active"),
+  pendingFilter: z.enum(PERSON_PENDING_FILTERS).optional().default("all"),
   page: z.coerce.number().int().min(1).optional().default(1),
   pageSize: z.coerce.number().int().min(5).max(50).optional().default(20),
 });
+
+export type CustomerPendingFilter = PersonPendingFilter;
+export const CUSTOMER_PENDING_FILTERS = PERSON_PENDING_FILTERS;
 
 export const customerIdParamSchema = z.string().uuid();
 
@@ -391,7 +401,11 @@ export type CustomerSummaryDTO = {
   personId: string;
   fullName: string;
   phoneDisplay: string;
-  phoneE164: string;
+  phoneE164: string | null;
+  contactStatus: PersonContactStatus;
+  hasPendingCorrection: boolean;
+  openPendingsCount: number;
+  openPendingLabels: string[];
   secondaryPhoneDisplay: string | null;
   email: string | null;
   cpfDisplay: string | null;
@@ -432,6 +446,8 @@ export type CustomerDetailDTO = CustomerSummaryDTO & {
   hasLinkedUserAccount: boolean;
   effectiveConsents: CustomerEffectiveConsentDTO[];
   consentHistory: CustomerConsentEventDTO[];
+  openPendings: PersonRegistrationPendingDTO[];
+  resolvedPendings: PersonRegistrationPendingDTO[];
 };
 
 export type DuplicateCustomerMatchDTO = {
@@ -463,5 +479,6 @@ export type ListCustomersResultDTO = {
     active: number;
     inactive: number;
     all: number;
+    pendingCorrection: number;
   };
 };

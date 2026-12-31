@@ -14,12 +14,19 @@ import {
   extractDigits,
   formatCpfForDisplay,
   formatPhoneForDisplay,
+  formatPhoneOrPending,
   normalizeSearchText,
 } from "@/lib/br-format";
 import { DomainError } from "@/lib/errors";
 import { recordAuditEvent } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import { requireLocationAccess } from "@/modules/authorization/service";
+import {
+  autoResolvePendingsOnPersonSave,
+  loadOpenPendingsMapByPersonIds,
+  loadPersonPendingsHistory,
+  resolveSinglePersonPending,
+} from "@/modules/people/pendings";
 import {
   ACQUISITION_ORIGINS,
   createCustomerInputSchema,
@@ -103,6 +110,7 @@ async function loadCustomerDetailInOrganization(
       fullName: persons.fullName,
       phoneRaw: persons.phoneRaw,
       phoneE164: persons.phoneE164,
+      contactStatus: persons.contactStatus,
       secondaryPhoneRaw: persons.secondaryPhoneRaw,
       secondaryPhoneE164: persons.secondaryPhoneE164,
       email: persons.email,
@@ -178,12 +186,23 @@ async function loadCustomerDetailInOrganization(
     recordedAt: entry.recordedAt.toISOString(),
   }));
 
+  const { openPendings, resolvedPendings } = await loadPersonPendingsHistory(
+    db,
+    organizationId,
+    "customer",
+    row.personId,
+  );
+
   return {
     id: row.id,
     personId: row.personId,
     fullName: row.fullName,
-    phoneDisplay: formatPhoneForDisplay(row.phoneE164),
+    phoneDisplay: formatPhoneOrPending(row.phoneE164),
     phoneE164: row.phoneE164,
+    contactStatus: row.contactStatus,
+    hasPendingCorrection: openPendings.length > 0,
+    openPendingsCount: openPendings.length,
+    openPendingLabels: openPendings.map((p) => p.reasonLabel),
     secondaryPhoneDisplay: row.secondaryPhoneE164
       ? formatPhoneForDisplay(row.secondaryPhoneE164)
       : null,
@@ -205,6 +224,8 @@ async function loadCustomerDetailInOrganization(
     inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
     effectiveConsents: buildEffectiveConsents(consentHistory),
     consentHistory,
+    openPendings,
+    resolvedPendings,
   };
 }
 
@@ -234,7 +255,7 @@ export async function listCustomers(params: {
     );
   }
 
-  const { search, status, page, pageSize } = parsed.data;
+  const { search, status, pendingFilter, page, pageSize } = parsed.data;
   const db = getDb();
 
   const whereConditions = [
@@ -243,6 +264,20 @@ export async function listCustomers(params: {
 
   if (status !== "all") {
     whereConditions.push(eq(customerProfiles.status, status));
+  }
+
+  const openPendingExistsSql = sql`EXISTS (
+    SELECT 1 FROM person_registration_pendings prp
+    WHERE prp.organization_id = ${customerProfiles.organizationId}
+      AND prp.person_id = ${customerProfiles.personId}
+      AND prp.entity_scope = 'customer'
+      AND prp.status = 'open'
+  )`;
+
+  if (pendingFilter === "pending") {
+    whereConditions.push(openPendingExistsSql);
+  } else if (pendingFilter === "ok") {
+    whereConditions.push(sql`NOT ${openPendingExistsSql}`);
   }
 
   if (search.length > 0) {
@@ -277,64 +312,85 @@ export async function listCustomers(params: {
 
   const combinedWhere = and(...whereConditions);
 
-  const [countRows, statusCountsRows, rows] = await Promise.all([
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(customerProfiles)
-      .innerJoin(
-        persons,
-        and(
-          eq(persons.id, customerProfiles.personId),
-          eq(persons.organizationId, customerProfiles.organizationId),
-        ),
-      )
-      .where(combinedWhere),
-    db
-      .select({
-        status: customerProfiles.status,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(customerProfiles)
-      .where(eq(customerProfiles.organizationId, scope.organizationId))
-      .groupBy(customerProfiles.status),
-    db
-      .select({
-        id: customerProfiles.id,
-        personId: persons.id,
-        fullName: persons.fullName,
-        phoneE164: persons.phoneE164,
-        secondaryPhoneE164: persons.secondaryPhoneE164,
-        email: persons.email,
-        cpf: persons.cpf,
-        birthDate: persons.birthDate,
-        acquisitionOrigin: customerProfiles.acquisitionOrigin,
-        originLocationName: locations.name,
-        status: customerProfiles.status,
-        version: customerProfiles.version,
-        createdAt: customerProfiles.createdAt,
-        updatedAt: customerProfiles.updatedAt,
-        inactivatedAt: customerProfiles.inactivatedAt,
-      })
-      .from(customerProfiles)
-      .innerJoin(
-        persons,
-        and(
-          eq(persons.id, customerProfiles.personId),
-          eq(persons.organizationId, customerProfiles.organizationId),
-        ),
-      )
-      .leftJoin(
-        locations,
-        and(
-          eq(locations.id, customerProfiles.originLocationId),
-          eq(locations.organizationId, customerProfiles.organizationId),
-        ),
-      )
-      .where(combinedWhere)
-      .orderBy(desc(customerProfiles.createdAt), asc(persons.fullNameNormalized))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize),
-  ]);
+  const pendingCountConditions = [
+    eq(customerProfiles.organizationId, scope.organizationId),
+    openPendingExistsSql,
+  ];
+  if (status !== "all") {
+    pendingCountConditions.push(eq(customerProfiles.status, status));
+  }
+
+  const [countRows, statusCountsRows, pendingCountRows, rows] =
+    await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(customerProfiles)
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, customerProfiles.personId),
+            eq(persons.organizationId, customerProfiles.organizationId),
+          ),
+        )
+        .where(combinedWhere),
+      db
+        .select({
+          status: customerProfiles.status,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(customerProfiles)
+        .where(eq(customerProfiles.organizationId, scope.organizationId))
+        .groupBy(customerProfiles.status),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(customerProfiles)
+        .where(and(...pendingCountConditions)),
+      db
+        .select({
+          id: customerProfiles.id,
+          personId: persons.id,
+          fullName: persons.fullName,
+          phoneE164: persons.phoneE164,
+          contactStatus: persons.contactStatus,
+          secondaryPhoneE164: persons.secondaryPhoneE164,
+          email: persons.email,
+          cpf: persons.cpf,
+          birthDate: persons.birthDate,
+          acquisitionOrigin: customerProfiles.acquisitionOrigin,
+          originLocationName: locations.name,
+          status: customerProfiles.status,
+          version: customerProfiles.version,
+          createdAt: customerProfiles.createdAt,
+          updatedAt: customerProfiles.updatedAt,
+          inactivatedAt: customerProfiles.inactivatedAt,
+        })
+        .from(customerProfiles)
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, customerProfiles.personId),
+            eq(persons.organizationId, customerProfiles.organizationId),
+          ),
+        )
+        .leftJoin(
+          locations,
+          and(
+            eq(locations.id, customerProfiles.originLocationId),
+            eq(locations.organizationId, customerProfiles.organizationId),
+          ),
+        )
+        .where(combinedWhere)
+        .orderBy(desc(customerProfiles.createdAt), asc(persons.fullNameNormalized))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+    ]);
+
+  const openPendingsByPerson = await loadOpenPendingsMapByPersonIds(
+    db,
+    scope.organizationId,
+    "customer",
+    rows.map((r) => r.personId),
+  );
 
   const total = countRows[0]?.count ?? 0;
   let activeCount = 0;
@@ -343,27 +399,35 @@ export async function listCustomers(params: {
     if (row.status === "active") activeCount = row.count;
     if (row.status === "inactive") inactiveCount = row.count;
   }
+  const pendingCorrectionCount = pendingCountRows[0]?.count ?? 0;
 
-  const items: CustomerSummaryDTO[] = rows.map((row) => ({
-    id: row.id,
-    personId: row.personId,
-    fullName: row.fullName,
-    phoneDisplay: formatPhoneForDisplay(row.phoneE164),
-    phoneE164: row.phoneE164,
-    secondaryPhoneDisplay: row.secondaryPhoneE164
-      ? formatPhoneForDisplay(row.secondaryPhoneE164)
-      : null,
-    email: row.email,
-    cpfDisplay: row.cpf ? formatCpfForDisplay(row.cpf) : null,
-    birthDate: row.birthDate,
-    acquisitionOrigin: parseAcquisitionOrigin(row.acquisitionOrigin),
-    originLocationName: row.originLocationName ?? null,
-    status: row.status,
-    version: row.version,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
-  }));
+  const items: CustomerSummaryDTO[] = rows.map((row) => {
+    const openPendings = openPendingsByPerson.get(row.personId) ?? [];
+    return {
+      id: row.id,
+      personId: row.personId,
+      fullName: row.fullName,
+      phoneDisplay: formatPhoneOrPending(row.phoneE164),
+      phoneE164: row.phoneE164,
+      contactStatus: row.contactStatus,
+      hasPendingCorrection: openPendings.length > 0,
+      openPendingsCount: openPendings.length,
+      openPendingLabels: openPendings.map((p) => p.reasonLabel),
+      secondaryPhoneDisplay: row.secondaryPhoneE164
+        ? formatPhoneForDisplay(row.secondaryPhoneE164)
+        : null,
+      email: row.email,
+      cpfDisplay: row.cpf ? formatCpfForDisplay(row.cpf) : null,
+      birthDate: row.birthDate,
+      acquisitionOrigin: parseAcquisitionOrigin(row.acquisitionOrigin),
+      originLocationName: row.originLocationName ?? null,
+      status: row.status,
+      version: row.version,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
+    };
+  });
 
   return {
     items,
@@ -375,6 +439,7 @@ export async function listCustomers(params: {
       active: activeCount,
       inactive: inactiveCount,
       all: activeCount + inactiveCount,
+      pendingCorrection: pendingCorrectionCount,
     },
   };
 }
@@ -520,7 +585,7 @@ export async function createCustomer(params: {
           return {
             id: candidate.id,
             fullName: candidate.fullName,
-            phoneDisplay: formatPhoneForDisplay(candidate.phoneE164),
+            phoneDisplay: formatPhoneOrPending(candidate.phoneE164),
             email: candidate.email,
             status: candidate.status,
             matchReasons: reasons,
@@ -765,6 +830,7 @@ export async function updateCustomer(params: {
           fullNameNormalized,
           phoneRaw: data.phone.raw,
           phoneE164: data.phone.e164,
+          contactStatus: "valid",
           secondaryPhoneRaw: data.secondaryPhone?.raw ?? null,
           secondaryPhoneE164: data.secondaryPhone?.e164 ?? null,
           email: data.email,
@@ -780,6 +846,22 @@ export async function updateCustomer(params: {
             eq(persons.id, existing.personId),
           ),
         );
+
+      await autoResolvePendingsOnPersonSave(tx, {
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        personId: existing.personId,
+        actorUserId: params.actor.userId,
+        contactStatus: "valid",
+        phoneE164: data.phone.e164,
+        cpf: data.cpf,
+        email: data.email,
+        birthDate: data.birthDate,
+        secondaryPhoneE164: data.secondaryPhone?.e164 ?? null,
+        address: data.address,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      });
 
       await recordAuditEvent(
         {
@@ -985,8 +1067,19 @@ export async function recordCustomerConsent(params: {
 
   return db.transaction(async (tx) => {
     const [existing] = await tx
-      .select({ id: customerProfiles.id })
+      .select({
+        id: customerProfiles.id,
+        contactStatus: persons.contactStatus,
+        phoneE164: persons.phoneE164,
+      })
       .from(customerProfiles)
+      .innerJoin(
+        persons,
+        and(
+          eq(persons.id, customerProfiles.personId),
+          eq(persons.organizationId, customerProfiles.organizationId),
+        ),
+      )
       .where(
         and(
           eq(customerProfiles.organizationId, scope.organizationId),
@@ -997,6 +1090,17 @@ export async function recordCustomerConsent(params: {
 
     if (!existing) {
       throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
+    }
+
+    if (
+      data.status === "granted" &&
+      (data.channel === "whatsapp" || data.channel === "sms") &&
+      (existing.contactStatus !== "valid" || !existing.phoneE164)
+    ) {
+      throw new DomainError(
+        "CONFLICT",
+        "Não é possível autorizar contato via WhatsApp ou SMS enquanto o celular estiver pendente de correção.",
+      );
     }
 
     await tx.insert(customerCommunicationConsents).values({
@@ -1040,4 +1144,70 @@ export async function recordCustomerConsent(params: {
     }
     return detail;
   });
+}
+
+/**
+ * Resolve manualmente uma pendência revisada do cadastro de cliente
+ * (nunca permite resolver `missing_valid_phone` sem celular válido salvo).
+ */
+export async function resolveCustomerPending(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  customerId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<CustomerDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "clients:manage",
+  });
+
+  const validId = customerIdParamSchema.safeParse(params.customerId);
+  if (!validId.success) {
+    throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
+  }
+
+  const db = getDb();
+  const [existing] = await db
+    .select({
+      id: customerProfiles.id,
+      personId: customerProfiles.personId,
+    })
+    .from(customerProfiles)
+    .where(
+      and(
+        eq(customerProfiles.organizationId, scope.organizationId),
+        eq(customerProfiles.id, validId.data),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
+  }
+
+  await resolveSinglePersonPending(db, {
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    personId: existing.personId,
+    entityScope: "customer",
+    actorUserId: params.actor.userId,
+    input: params.input,
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  const detail = await loadCustomerDetailInOrganization(
+    db,
+    scope.organizationId,
+    existing.id,
+  );
+  if (!detail) {
+    throw new DomainError("NOT_FOUND", "Cliente não encontrado neste salão.");
+  }
+  return detail;
 }

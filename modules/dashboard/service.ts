@@ -14,6 +14,7 @@ import {
   services,
   tipPayoutEntries,
 } from "@/db/schema";
+import { PENDING_PHONE_DISPLAY } from "@/lib/br-format";
 import {
   addDaysToIsoDate,
   getTodayIsoInTimeZone,
@@ -218,7 +219,7 @@ export async function getUnitHomeDashboard(params: {
         appointmentId: r.id,
         customerProfileId: r.customerProfileId,
         customerName: r.customerName,
-        customerPhone: r.customerPhone,
+        customerPhone: r.customerPhone ?? PENDING_PHONE_DISPLAY,
         serviceName: r.serviceName,
         professionalName: ownProf.displayName,
         startTimeLabel: formatUtcToTimeInTz(r.startsAt, tz),
@@ -500,6 +501,7 @@ export async function getUnitHomeDashboard(params: {
             fullName: persons.fullName,
             phoneRaw: persons.phoneRaw,
             phoneE164: persons.phoneE164,
+            contactStatus: persons.contactStatus,
             birthDate: persons.birthDate,
             acquisitionOrigin: customerProfiles.acquisitionOrigin,
             createdAt: customerProfiles.createdAt,
@@ -682,7 +684,7 @@ export async function getUnitHomeDashboard(params: {
       appointmentId: a.id,
       customerProfileId: a.customerProfileId,
       customerName: a.customerName,
-      customerPhone: a.customerPhone,
+      customerPhone: a.customerPhone ?? PENDING_PHONE_DISPLAY,
       serviceName: a.serviceName,
       professionalName: a.professionalName,
       startTimeLabel: formatUtcToTimeInTz(a.startsAt, tz),
@@ -769,6 +771,11 @@ export async function getUnitHomeDashboard(params: {
   const days90PlusAll: InactiveCustomerDTO[] = [];
 
   for (const c of activeCustomersRows) {
+    // Impede contato automático / sugestões de WhatsApp enquanto o celular estiver pendente de correção
+    if (c.contactStatus !== "valid" || !c.phoneE164 || !c.phoneRaw) {
+      continue;
+    }
+
     const lastVisit = lastVisitByCustomer.get(c.customerProfileId);
     const totalVisits = visitDatesByCustomer.get(c.customerProfileId)?.size ?? 0;
     const daysSinceLastVisit = lastVisit
@@ -861,7 +868,14 @@ export async function getUnitHomeDashboard(params: {
     const svc = serviceMap.get(serviceId);
     if (!svc || svc.suggestedReturnDays === null) continue;
     const customer = customerById.get(customerProfileId);
-    if (!customer) continue;
+    if (
+      !customer ||
+      customer.contactStatus !== "valid" ||
+      !customer.phoneE164 ||
+      !customer.phoneRaw
+    ) {
+      continue;
+    }
     // Se já tem agendamento futuro para este serviço, não incomoda!
     if (upcomingCustomerServiceSet.has(key)) continue;
 

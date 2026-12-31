@@ -14,10 +14,36 @@ import {
   uuid,
 } from "drizzle-orm/pg-core";
 import { user } from "./auth";
+import { legacyMigrationBatches } from "./migration";
 import { locations, organizations } from "./tenants";
 
 export const PERSON_STATUSES = ["active", "inactive"] as const;
 export type PersonStatus = (typeof PERSON_STATUSES)[number];
+
+export const PERSON_CONTACT_STATUSES = ["valid", "pending_phone"] as const;
+export type PersonContactStatus = (typeof PERSON_CONTACT_STATUSES)[number];
+
+export const PERSON_PENDING_SCOPES = ["customer", "professional"] as const;
+export type PersonPendingScope = (typeof PERSON_PENDING_SCOPES)[number];
+
+export const PERSON_PENDING_STATUSES = ["open", "resolved"] as const;
+export type PersonPendingStatus = (typeof PERSON_PENDING_STATUSES)[number];
+
+export const PERSON_PENDING_REASON_CODES = [
+  "missing_valid_phone",
+  "duplicate_cpf_cleared",
+  "invalid_cpf_cleared",
+  "invalid_email_cleared",
+  "invalid_birth_date_cleared",
+  "invalid_secondary_phone_cleared",
+  "invalid_address_cleared",
+  "shared_contact_separate_identity",
+  "duplicate_tuple_distinct_id",
+  "legacy_manager_review",
+  "other_legacy_review",
+] as const;
+export type PersonPendingReasonCode =
+  (typeof PERSON_PENDING_REASON_CODES)[number];
 
 export const CONSENT_CHANNELS = ["whatsapp", "sms", "email"] as const;
 export type ConsentChannel = (typeof CONSENT_CHANNELS)[number];
@@ -54,8 +80,12 @@ export const persons = pgTable(
     userId: text("user_id").references(() => user.id, { onDelete: "set null" }),
     fullName: text("full_name").notNull(),
     fullNameNormalized: text("full_name_normalized").notNull(),
-    phoneRaw: text("phone_raw").notNull(),
-    phoneE164: text("phone_e164").notNull(),
+    phoneRaw: text("phone_raw"),
+    phoneE164: text("phone_e164"),
+    contactStatus: text("contact_status")
+      .$type<PersonContactStatus>()
+      .notNull()
+      .default("valid"),
     secondaryPhoneRaw: text("secondary_phone_raw"),
     secondaryPhoneE164: text("secondary_phone_e164"),
     email: text("email"),
@@ -90,7 +120,15 @@ export const persons = pgTable(
     index("persons_org_email_idx").on(table.organizationId, table.email),
     check(
       "persons_phone_e164_chk",
-      sql`${table.phoneE164} ~ '^\\+[1-9][0-9]{7,14}$'`,
+      sql`${table.phoneE164} IS NULL OR ${table.phoneE164} ~ '^\\+[1-9][0-9]{7,14}$'`,
+    ),
+    check(
+      "persons_contact_status_chk",
+      sql`${table.contactStatus} IN ('valid', 'pending_phone')`,
+    ),
+    check(
+      "persons_phone_contact_consistency_chk",
+      sql`(${table.contactStatus} = 'valid' AND ${table.phoneRaw} IS NOT NULL AND ${table.phoneE164} IS NOT NULL) OR (${table.contactStatus} = 'pending_phone' AND ${table.phoneRaw} IS NULL AND ${table.phoneE164} IS NULL)`,
     ),
     check(
       "persons_secondary_phone_e164_chk",
@@ -219,6 +257,93 @@ export const customerCommunicationConsents = pgTable(
     check(
       "customer_consents_status_chk",
       sql`${table.status} IN ('granted', 'revoked')`,
+    ),
+  ],
+);
+
+/**
+ * Pendências explícitas e auditáveis de correção cadastral por pessoa/escopo/motivo.
+ * - Criadas na migração assistida (por flags opt-in ou manifesto local) sem jamais alterar o nome real.
+ * - Resolvidas somente após correção validada (ex.: `missing_valid_phone` exige telefone E.164 válido).
+ * - Escopadas estritamente por organização e vinculadas ao lote para rollback cirúrgico.
+ */
+export const personRegistrationPendings = pgTable(
+  "person_registration_pendings",
+  {
+    id: uuid("id").defaultRandom().primaryKey(),
+    organizationId: uuid("organization_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    personId: uuid("person_id").notNull(),
+    entityScope: text("entity_scope").$type<PersonPendingScope>().notNull(),
+    reasonCode: text("reason_code").$type<PersonPendingReasonCode>().notNull(),
+    sourceDataset: text("source_dataset"),
+    legacyId: text("legacy_id"),
+    batchId: uuid("batch_id"),
+    description: text("description").notNull(),
+    status: text("status")
+      .$type<PersonPendingStatus>()
+      .notNull()
+      .default("open"),
+    resolutionNotes: text("resolution_notes"),
+    createdByUserId: text("created_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    resolvedByUserId: text("resolved_by_user_id").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+  },
+  (table) => [
+    unique("person_pendings_org_id_uq").on(table.organizationId, table.id),
+    foreignKey({
+      name: "person_pendings_org_person_fk",
+      columns: [table.organizationId, table.personId],
+      foreignColumns: [persons.organizationId, persons.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "person_pendings_org_batch_fk",
+      columns: [table.organizationId, table.batchId],
+      foreignColumns: [
+        legacyMigrationBatches.organizationId,
+        legacyMigrationBatches.id,
+      ],
+    }).onDelete("set null"),
+    uniqueIndex("person_pendings_org_open_uq")
+      .on(
+        table.organizationId,
+        table.personId,
+        table.entityScope,
+        table.reasonCode,
+      )
+      .where(sql`${table.status} = 'open'`),
+    index("person_pendings_org_scope_status_idx").on(
+      table.organizationId,
+      table.entityScope,
+      table.status,
+      table.personId,
+    ),
+    index("person_pendings_org_batch_idx").on(
+      table.organizationId,
+      table.batchId,
+    ),
+    check(
+      "person_pendings_scope_chk",
+      sql`${table.entityScope} IN ('customer', 'professional')`,
+    ),
+    check(
+      "person_pendings_reason_chk",
+      sql`${table.reasonCode} IN ('missing_valid_phone', 'duplicate_cpf_cleared', 'invalid_cpf_cleared', 'invalid_email_cleared', 'invalid_birth_date_cleared', 'invalid_secondary_phone_cleared', 'invalid_address_cleared', 'shared_contact_separate_identity', 'duplicate_tuple_distinct_id', 'legacy_manager_review', 'other_legacy_review')`,
+    ),
+    check(
+      "person_pendings_status_chk",
+      sql`${table.status} IN ('open', 'resolved')`,
     ),
   ],
 );

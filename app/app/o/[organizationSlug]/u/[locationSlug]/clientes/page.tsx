@@ -7,7 +7,9 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
+  CUSTOMER_PENDING_FILTERS,
   CUSTOMER_STATUS_FILTERS,
+  type CustomerPendingFilter,
   type CustomerStatusFilter,
 } from "@/modules/customers/schemas";
 import { listCustomers } from "@/modules/customers/service";
@@ -25,6 +27,13 @@ function parseStatusFilter(raw: string | undefined): CustomerStatusFilter {
   return "active";
 }
 
+function parsePendingFilter(raw: string | undefined): CustomerPendingFilter {
+  if (raw && (CUSTOMER_PENDING_FILTERS as readonly string[]).includes(raw)) {
+    return raw as CustomerPendingFilter;
+  }
+  return "all";
+}
+
 async function CustomersPageContent({
   params,
   searchParams,
@@ -33,6 +42,7 @@ async function CustomersPageContent({
   searchParams: Promise<{
     busca?: string;
     situacao?: string;
+    pendencias?: string;
     pagina?: string;
   }>;
 }) {
@@ -68,6 +78,7 @@ async function CustomersPageContent({
 
   const search = typeof query.busca === "string" ? query.busca.trim() : "";
   const status = parseStatusFilter(query.situacao);
+  const pendingFilter = parsePendingFilter(query.pendencias);
   const pageNum = Number(query.pagina ?? "1");
   const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.floor(pageNum) : 1;
 
@@ -78,6 +89,7 @@ async function CustomersPageContent({
     query: {
       search,
       status,
+      pendingFilter,
       page,
       pageSize: 20,
     },
@@ -91,6 +103,7 @@ async function CustomersPageContent({
       canManage={scope.permissions.includes("clients:manage")}
       initialSearch={search}
       initialStatus={status}
+      initialPendingFilter={pendingFilter}
       data={data}
     />
   );
@@ -104,6 +117,7 @@ export default function UnitCustomersPage({
   searchParams: Promise<{
     busca?: string;
     situacao?: string;
+    pendencias?: string;
     pagina?: string;
   }>;
 }) {

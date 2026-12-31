@@ -23,6 +23,7 @@ import {
   type ApplyMigrationResultDTO,
   type RollbackMigrationResultDTO,
 } from "./engine-db";
+import { loadPendingsManifestFromDisk } from "./pendings-manifest";
 import { loadSourceFileFromDisk } from "./reader";
 import {
   exportLocalDecisionReviewFiles,
@@ -43,6 +44,9 @@ export type ParsedCliArgs = {
   outputReportPath: string | null;
   exportReviewDir: string | null;
   holdRemoved: boolean;
+  allowIncompleteLegacyPhone: boolean;
+  allowSeparateProfessionalContact: boolean;
+  pendingsManifestPath: string | null;
   confirmLocalWrite: boolean;
   allowDemoOrg: boolean;
   approveUpdates: boolean;
@@ -101,6 +105,11 @@ OPÇÕES ADICIONAIS:
   --output-report <path>         Salva relatório agregado JSON em arquivo local
   --export-review-dir <dir>      Salva CSVs privados locais (ex.: data/reports/revisao_05a) com itens para decisão humana (zero PII no stdout)
   --hold-removed                 Segura clientes/profissionais removidos para decisão posterior (não importa)
+  --allow-incomplete-legacy-phone
+                                 [OPT-IN] Permite clientes legados sem celular válido em estado explícito pending_phone (telefone nulo + etiqueta Corrigir cadastro; nunca inventa telefone)
+  --allow-separate-professional-contact
+                                 [OPT-IN] Preserva profissional em identidade separada quando contato coincide com cliente (sem login/convite/papel/mescla + etiqueta Corrigir cadastro)
+  --pendings-manifest <path>     [OPT-IN] Manifesto JSON local de pendências por dataset + ID legado + motivo (anexa etiqueta Corrigir cadastro de forma auditável)
   --approve-updates              Permite atualizar registros já mapeados cujo conteúdo mudou
   --allow-demo-org               Permite inspecionar/executar em slug demo local (bloqueado por padrão)
   --help, -h                     Exibe esta ajuda
@@ -129,6 +138,9 @@ export function parseCliArgs(
   let outputReportPath: string | null = null;
   let exportReviewDir: string | null = null;
   let holdRemoved = false;
+  let allowIncompleteLegacyPhone = false;
+  let allowSeparateProfessionalContact = false;
+  let pendingsManifestPath: string | null = null;
   let confirmLocalWrite = false;
   let allowDemoOrg = false;
   let approveUpdates = false;
@@ -206,6 +218,16 @@ export function parseCliArgs(
         break;
       case "--hold-removed":
         holdRemoved = true;
+        break;
+      case "--allow-incomplete-legacy-phone":
+        allowIncompleteLegacyPhone = true;
+        break;
+      case "--allow-separate-professional-contact":
+        allowSeparateProfessionalContact = true;
+        break;
+      case "--pendings-manifest":
+        pendingsManifestPath = requireNextValue(argv, i, arg).trim();
+        i += 1;
         break;
       case "--confirm-local-write":
         confirmLocalWrite = true;
@@ -286,6 +308,9 @@ export function parseCliArgs(
       outputReportPath,
       exportReviewDir,
       holdRemoved,
+      allowIncompleteLegacyPhone,
+      allowSeparateProfessionalContact,
+      pendingsManifestPath,
       confirmLocalWrite,
       allowDemoOrg,
       approveUpdates,
@@ -353,6 +378,9 @@ export function parseCliArgs(
     outputReportPath,
     exportReviewDir,
     holdRemoved,
+    allowIncompleteLegacyPhone,
+    allowSeparateProfessionalContact,
+    pendingsManifestPath,
     confirmLocalWrite,
     allowDemoOrg,
     approveUpdates,
@@ -392,7 +420,7 @@ export function formatAggregatedReportHuman(output: CliExecutionOutput): string 
     lines.push("--- Rollback Cirúrgico ---");
     lines.push(`Status:            ${output.rollback.status}`);
     lines.push(
-      `Removidos:         clientes=${output.rollback.deletedCounts.customerProfiles}, profissionais=${output.rollback.deletedCounts.professionalProfiles}, equipe=${output.rollback.deletedCounts.staffMembers}, serviços=${output.rollback.deletedCounts.services}, regras=${output.rollback.deletedCounts.commissionRules}, pessoas=${output.rollback.deletedCounts.persons}`,
+      `Removidos:         clientes=${output.rollback.deletedCounts.customerProfiles}, profissionais=${output.rollback.deletedCounts.professionalProfiles}, equipe=${output.rollback.deletedCounts.staffMembers}, serviços=${output.rollback.deletedCounts.services}, regras=${output.rollback.deletedCounts.commissionRules}, pessoas=${output.rollback.deletedCounts.persons}, pendências=${output.rollback.deletedCounts.registrationPendings}`,
     );
     lines.push(
       `Preservados (uso): clientes=${output.rollback.preservedInUseCounts.customerProfiles}, profissionais=${output.rollback.preservedInUseCounts.professionalProfiles}, serviços=${output.rollback.preservedInUseCounts.services}, regras=${output.rollback.preservedInUseCounts.commissionRules}, pessoas=${output.rollback.preservedInUseCounts.persons}`,
@@ -520,6 +548,31 @@ export function formatAggregatedReportHuman(output: CliExecutionOutput): string 
     }
   }
 
+  if (
+    r.pendingsSummary.totalPendingsToOpen > 0 ||
+    r.pendingsSummary.manifestEntriesTotal > 0 ||
+    r.pendingsSummary.allowIncompleteLegacyPhone ||
+    r.pendingsSummary.allowSeparateProfessionalContact
+  ) {
+    const ps = r.pendingsSummary;
+    lines.push("");
+    lines.push("--- Pendências Cadastrais Explicitadas (ZERO PII) ---");
+    lines.push(
+      `  • Opt-ins ativos: allowIncompleteLegacyPhone=${ps.allowIncompleteLegacyPhone}, allowSeparateProfessionalContact=${ps.allowSeparateProfessionalContact}`,
+    );
+    lines.push(
+      `  • Total pendências a abrir: ${ps.totalPendingsToOpen} (celulares pendentes=${ps.incompleteLegacyPhoneCount}, prof. contato separado=${ps.separateProfessionalContactCount})`,
+    );
+    if (ps.manifestFilename) {
+      lines.push(
+        `  • Manifesto local: ${ps.manifestFilename} (entradas=${ps.manifestEntriesTotal}, vinculadas=${ps.manifestMatchedCount}, não localizadas=${ps.manifestUnmatchedCount})`,
+      );
+    }
+    if (Object.keys(ps.byReasonCode).length > 0) {
+      lines.push(`  • Por motivo: ${JSON.stringify(ps.byReasonCode)}`);
+    }
+  }
+
   if (output.executionCounts) {
     const e = output.executionCounts;
     lines.push("");
@@ -534,7 +587,7 @@ export function formatAggregatedReportHuman(output: CliExecutionOutput): string 
       `  • Serviços: criados=${e.servicesCreated}, atualizados=${e.servicesUpdated}, regras comissão=${e.commissionRulesCreated}`,
     );
     lines.push(
-      `  • Staging preview-only=${e.stagedPreviewOnly}, inalterados=${e.skippedUnchanged}, revisão=${e.skippedReview}, inválidos=${e.skippedInvalid}`,
+      `  • Pendências abertas=${e.pendingsOpened}, staging preview-only=${e.stagedPreviewOnly}, inalterados=${e.skippedUnchanged}, revisão=${e.skippedReview}, inválidos=${e.skippedInvalid}`,
     );
   }
 
@@ -599,6 +652,10 @@ export async function runMigration05ACli(
     return { exitCode: 0, stdout: CLI_USAGE_TEXT };
   }
 
+  const pendingsManifest = parsed.pendingsManifestPath
+    ? await loadPendingsManifestFromDisk(parsed.pendingsManifestPath)
+    : null;
+
   let output: CliExecutionOutput;
   let analyzedPlanForReview: AnalyzedMigrationPlan | null = null;
 
@@ -608,6 +665,9 @@ export async function runMigration05ACli(
       sources,
       timezone: parsed.timezone,
       holdRemoved: parsed.holdRemoved,
+      allowIncompleteLegacyPhone: parsed.allowIncompleteLegacyPhone,
+      allowSeparateProfessionalContact: parsed.allowSeparateProfessionalContact,
+      pendingsManifest,
     });
     analyzedPlanForReview = analyzed;
     output = {
@@ -659,6 +719,10 @@ export async function runMigration05ACli(
             scope,
             sources,
             holdRemoved: parsed.holdRemoved,
+            allowIncompleteLegacyPhone: parsed.allowIncompleteLegacyPhone,
+            allowSeparateProfessionalContact:
+              parsed.allowSeparateProfessionalContact,
+            pendingsManifest,
           });
           analyzedPlanForReview = analyzed;
           output = {
@@ -674,6 +738,10 @@ export async function runMigration05ACli(
             scope,
             sources,
             holdRemoved: parsed.holdRemoved,
+            allowIncompleteLegacyPhone: parsed.allowIncompleteLegacyPhone,
+            allowSeparateProfessionalContact:
+              parsed.allowSeparateProfessionalContact,
+            pendingsManifest,
           });
           analyzedPlanForReview = staged.plan;
           output = {
@@ -693,6 +761,10 @@ export async function runMigration05ACli(
               approveUpdates: parsed.approveUpdates,
               allowDemoOrganization: parsed.allowDemoOrg,
               holdRemoved: parsed.holdRemoved,
+              allowIncompleteLegacyPhone: parsed.allowIncompleteLegacyPhone,
+              allowSeparateProfessionalContact:
+                parsed.allowSeparateProfessionalContact,
+              pendingsManifest,
             },
           });
           output = {

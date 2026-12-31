@@ -12,7 +12,7 @@ import {
 import {
   extractDigits,
   formatCpfForDisplay,
-  formatPhoneForDisplay,
+  formatPhoneOrPending,
   normalizePhoneNumber,
   normalizeSearchText,
 } from "@/lib/br-format";
@@ -20,6 +20,12 @@ import { DomainError } from "@/lib/errors";
 import { recordAuditEvent } from "@/modules/audit/service";
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import { requireLocationAccess } from "@/modules/authorization/service";
+import {
+  autoResolvePendingsOnPersonSave,
+  loadOpenPendingsMapByPersonIds,
+  loadPersonPendingsHistory,
+  resolveSinglePersonPending,
+} from "@/modules/people/pendings";
 import {
   createTeamMemberInputSchema,
   listTeamQuerySchema,
@@ -85,6 +91,7 @@ async function loadTeamMemberDetailInOrg(
       personId: persons.id,
       fullName: persons.fullName,
       phoneE164: persons.phoneE164,
+      contactStatus: persons.contactStatus,
       email: persons.email,
       cpf: persons.cpf,
       address: persons.address,
@@ -163,12 +170,23 @@ async function loadTeamMemberDetailInOrg(
     listActiveOrgLocations(db, organizationId),
   ]);
 
+  const { openPendings, resolvedPendings } = await loadPersonPendingsHistory(
+    db,
+    organizationId,
+    "professional",
+    row.personId,
+  );
+
   return {
     id: row.id,
     personId: row.personId,
     fullName: row.fullName,
-    phoneDisplay: formatPhoneForDisplay(row.phoneE164),
+    phoneDisplay: formatPhoneOrPending(row.phoneE164),
     phoneE164: row.phoneE164,
+    contactStatus: row.contactStatus,
+    hasPendingCorrection: openPendings.length > 0,
+    openPendingsCount: openPendings.length,
+    openPendingLabels: openPendings.map((p) => p.reasonLabel),
     email: row.email,
     cpfDisplay: row.cpf ? formatCpfForDisplay(row.cpf) : null,
     cpfRaw: row.cpf,
@@ -196,6 +214,8 @@ async function loadTeamMemberDetailInOrg(
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
     inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
+    openPendings,
+    resolvedPendings,
   };
 }
 
@@ -279,14 +299,35 @@ export async function listTeamMembers(params: {
     );
   }
 
-  const { search, status, roleFilter, locationFilter, page, pageSize } =
-    parsed.data;
+  const {
+    search,
+    status,
+    roleFilter,
+    locationFilter,
+    pendingFilter,
+    page,
+    pageSize,
+  } = parsed.data;
   const db = getDb();
 
   const conditions = [eq(staffMembers.organizationId, scope.organizationId)];
 
   if (status !== "all") {
     conditions.push(eq(staffMembers.status, status));
+  }
+
+  const openPendingExistsSql = sql`EXISTS (
+    SELECT 1 FROM person_registration_pendings prp
+    WHERE prp.organization_id = ${staffMembers.organizationId}
+      AND prp.person_id = ${staffMembers.personId}
+      AND prp.entity_scope = 'professional'
+      AND prp.status = 'open'
+  )`;
+
+  if (pendingFilter === "pending") {
+    conditions.push(openPendingExistsSql);
+  } else if (pendingFilter === "ok") {
+    conditions.push(sql`NOT ${openPendingExistsSql}`);
   }
 
   if (roleFilter === "professional") {
@@ -345,95 +386,127 @@ export async function listTeamMembers(params: {
 
   const combinedWhere = and(...conditions);
 
-  const [countRows, summaryCountsRows, rows, orgLocations] = await Promise.all([
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(staffMembers)
-      .innerJoin(
-        persons,
-        and(
-          eq(persons.id, staffMembers.personId),
-          eq(persons.organizationId, staffMembers.organizationId),
+  const pendingCountConditions = [
+    eq(staffMembers.organizationId, scope.organizationId),
+    openPendingExistsSql,
+  ];
+  if (status !== "all") {
+    pendingCountConditions.push(eq(staffMembers.status, status));
+  }
+  if (locationFilter === "current") {
+    pendingCountConditions.push(
+      sql`EXISTS (
+        SELECT 1 FROM staff_location_links sll
+        WHERE sll.organization_id = ${staffMembers.organizationId}
+          AND sll.staff_member_id = ${staffMembers.id}
+          AND sll.location_id = ${scope.locationId}
+          AND sll.status = 'active'
+      )`,
+    );
+  }
+
+  const [countRows, summaryCountsRows, pendingCountRows, rows, orgLocations] =
+    await Promise.all([
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(staffMembers)
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, staffMembers.personId),
+            eq(persons.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .leftJoin(
+          professionalProfiles,
+          and(
+            eq(professionalProfiles.staffMemberId, staffMembers.id),
+            eq(professionalProfiles.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .where(combinedWhere),
+      db
+        .select({
+          status: staffMembers.status,
+          hasActiveProf: sql<boolean>`(${professionalProfiles.id} IS NOT NULL AND ${professionalProfiles.status} = 'active')`,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(staffMembers)
+        .leftJoin(
+          professionalProfiles,
+          and(
+            eq(professionalProfiles.staffMemberId, staffMembers.id),
+            eq(professionalProfiles.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .where(eq(staffMembers.organizationId, scope.organizationId))
+        .groupBy(
+          staffMembers.status,
+          sql`(${professionalProfiles.id} IS NOT NULL AND ${professionalProfiles.status} = 'active')`,
         ),
-      )
-      .leftJoin(
-        professionalProfiles,
-        and(
-          eq(professionalProfiles.staffMemberId, staffMembers.id),
-          eq(professionalProfiles.organizationId, staffMembers.organizationId),
-        ),
-      )
-      .where(combinedWhere),
-    db
-      .select({
-        status: staffMembers.status,
-        hasActiveProf: sql<boolean>`(${professionalProfiles.id} IS NOT NULL AND ${professionalProfiles.status} = 'active')`,
-        count: sql<number>`count(*)::int`,
-      })
-      .from(staffMembers)
-      .leftJoin(
-        professionalProfiles,
-        and(
-          eq(professionalProfiles.staffMemberId, staffMembers.id),
-          eq(professionalProfiles.organizationId, staffMembers.organizationId),
-        ),
-      )
-      .where(eq(staffMembers.organizationId, scope.organizationId))
-      .groupBy(
-        staffMembers.status,
-        sql`(${professionalProfiles.id} IS NOT NULL AND ${professionalProfiles.status} = 'active')`,
-      ),
-    db
-      .select({
-        id: staffMembers.id,
-        personId: persons.id,
-        fullName: persons.fullName,
-        phoneE164: persons.phoneE164,
-        email: persons.email,
-        userId: persons.userId,
-        jobTitle: staffMembers.jobTitle,
-        status: staffMembers.status,
-        version: staffMembers.version,
-        createdAt: staffMembers.createdAt,
-        updatedAt: staffMembers.updatedAt,
-        inactivatedAt: staffMembers.inactivatedAt,
-        profId: professionalProfiles.id,
-        profDisplayName: professionalProfiles.displayName,
-        profSpecialty: professionalProfiles.specialty,
-        profColorToken: professionalProfiles.colorToken,
-        profAcceptsBookings: professionalProfiles.acceptsBookings,
-        profStatus: professionalProfiles.status,
-        profVersion: professionalProfiles.version,
-        customerProfileId: customerProfiles.id,
-      })
-      .from(staffMembers)
-      .innerJoin(
-        persons,
-        and(
-          eq(persons.id, staffMembers.personId),
-          eq(persons.organizationId, staffMembers.organizationId),
-        ),
-      )
-      .leftJoin(
-        professionalProfiles,
-        and(
-          eq(professionalProfiles.staffMemberId, staffMembers.id),
-          eq(professionalProfiles.organizationId, staffMembers.organizationId),
-        ),
-      )
-      .leftJoin(
-        customerProfiles,
-        and(
-          eq(customerProfiles.personId, persons.id),
-          eq(customerProfiles.organizationId, staffMembers.organizationId),
-        ),
-      )
-      .where(combinedWhere)
-      .orderBy(desc(staffMembers.createdAt), asc(persons.fullNameNormalized))
-      .limit(pageSize)
-      .offset((page - 1) * pageSize),
-    listActiveOrgLocations(db, scope.organizationId),
-  ]);
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(staffMembers)
+        .where(and(...pendingCountConditions)),
+      db
+        .select({
+          id: staffMembers.id,
+          personId: persons.id,
+          fullName: persons.fullName,
+          phoneE164: persons.phoneE164,
+          contactStatus: persons.contactStatus,
+          email: persons.email,
+          userId: persons.userId,
+          jobTitle: staffMembers.jobTitle,
+          status: staffMembers.status,
+          version: staffMembers.version,
+          createdAt: staffMembers.createdAt,
+          updatedAt: staffMembers.updatedAt,
+          inactivatedAt: staffMembers.inactivatedAt,
+          profId: professionalProfiles.id,
+          profDisplayName: professionalProfiles.displayName,
+          profSpecialty: professionalProfiles.specialty,
+          profColorToken: professionalProfiles.colorToken,
+          profAcceptsBookings: professionalProfiles.acceptsBookings,
+          profStatus: professionalProfiles.status,
+          profVersion: professionalProfiles.version,
+          customerProfileId: customerProfiles.id,
+        })
+        .from(staffMembers)
+        .innerJoin(
+          persons,
+          and(
+            eq(persons.id, staffMembers.personId),
+            eq(persons.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .leftJoin(
+          professionalProfiles,
+          and(
+            eq(professionalProfiles.staffMemberId, staffMembers.id),
+            eq(professionalProfiles.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .leftJoin(
+          customerProfiles,
+          and(
+            eq(customerProfiles.personId, persons.id),
+            eq(customerProfiles.organizationId, staffMembers.organizationId),
+          ),
+        )
+        .where(combinedWhere)
+        .orderBy(desc(staffMembers.createdAt), asc(persons.fullNameNormalized))
+        .limit(pageSize)
+        .offset((page - 1) * pageSize),
+      listActiveOrgLocations(db, scope.organizationId),
+    ]);
+
+  const openPendingsByPerson = await loadOpenPendingsMapByPersonIds(
+    db,
+    scope.organizationId,
+    "professional",
+    rows.map((r) => r.personId),
+  );
 
   const staffIds = rows.map((r) => r.id);
   const linksMap = new Map<string, StaffLocationSummaryDTO[]>();
@@ -486,34 +559,42 @@ export async function listTeamMembers(params: {
   }
 
   const total = countRows[0]?.count ?? 0;
-  const items: TeamMemberSummaryDTO[] = rows.map((row) => ({
-    id: row.id,
-    personId: row.personId,
-    fullName: row.fullName,
-    phoneDisplay: formatPhoneForDisplay(row.phoneE164),
-    phoneE164: row.phoneE164,
-    email: row.email,
-    jobTitle: row.jobTitle,
-    status: row.status,
-    version: row.version,
-    hasLinkedUserAccount: row.userId !== null,
-    isAlsoCustomer: row.customerProfileId !== null,
-    locations: linksMap.get(row.id) ?? [],
-    professional: row.profId
-      ? {
-          id: row.profId,
-          displayName: row.profDisplayName!,
-          specialty: row.profSpecialty,
-          colorToken: row.profColorToken!,
-          acceptsBookings: row.profAcceptsBookings!,
-          status: row.profStatus!,
-          version: row.profVersion!,
-        }
-      : null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
-  }));
+  const pendingCorrectionCount = pendingCountRows[0]?.count ?? 0;
+  const items: TeamMemberSummaryDTO[] = rows.map((row) => {
+    const openPendings = openPendingsByPerson.get(row.personId) ?? [];
+    return {
+      id: row.id,
+      personId: row.personId,
+      fullName: row.fullName,
+      phoneDisplay: formatPhoneOrPending(row.phoneE164),
+      phoneE164: row.phoneE164,
+      contactStatus: row.contactStatus,
+      hasPendingCorrection: openPendings.length > 0,
+      openPendingsCount: openPendings.length,
+      openPendingLabels: openPendings.map((p) => p.reasonLabel),
+      email: row.email,
+      jobTitle: row.jobTitle,
+      status: row.status,
+      version: row.version,
+      hasLinkedUserAccount: row.userId !== null,
+      isAlsoCustomer: row.customerProfileId !== null,
+      locations: linksMap.get(row.id) ?? [],
+      professional: row.profId
+        ? {
+            id: row.profId,
+            displayName: row.profDisplayName!,
+            specialty: row.profSpecialty,
+            colorToken: row.profColorToken!,
+            acceptsBookings: row.profAcceptsBookings!,
+            status: row.profStatus!,
+            version: row.profVersion!,
+          }
+        : null,
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      inactivatedAt: row.inactivatedAt ? row.inactivatedAt.toISOString() : null,
+    };
+  });
 
   return {
     items,
@@ -525,6 +606,7 @@ export async function listTeamMembers(params: {
       active: activeCount,
       inactive: inactiveCount,
       professionalsActive: professionalsActiveCount,
+      pendingCorrection: pendingCorrectionCount,
     },
     organizationLocations: orgLocations,
   };
@@ -552,6 +634,7 @@ export async function listLinkablePersonsForTeam(params: {
       personId: persons.id,
       fullName: persons.fullName,
       phoneE164: persons.phoneE164,
+      contactStatus: persons.contactStatus,
       email: persons.email,
       customerProfileId: customerProfiles.id,
     })
@@ -582,7 +665,7 @@ export async function listLinkablePersonsForTeam(params: {
   return rows.map((r) => ({
     personId: r.personId,
     fullName: r.fullName,
-    phoneDisplay: formatPhoneForDisplay(r.phoneE164),
+    phoneDisplay: formatPhoneOrPending(r.phoneE164),
     email: r.email,
     isCustomer: r.customerProfileId !== null,
   }));
@@ -1018,6 +1101,7 @@ export async function updateTeamMember(params: {
           fullNameNormalized: normalizeSearchText(data.fullName),
           phoneRaw: data.phone.raw,
           phoneE164: data.phone.e164,
+          contactStatus: "valid",
           email: data.email,
           cpf: data.cpf,
           address: data.address,
@@ -1030,6 +1114,20 @@ export async function updateTeamMember(params: {
             eq(persons.id, existing.personId),
           ),
         );
+
+      await autoResolvePendingsOnPersonSave(tx, {
+        organizationId: scope.organizationId,
+        locationId: scope.locationId,
+        personId: existing.personId,
+        actorUserId: params.actor.userId,
+        contactStatus: "valid",
+        phoneE164: data.phone.e164,
+        cpf: data.cpf,
+        email: data.email,
+        address: data.address,
+        ipAddress: params.ipAddress,
+        userAgent: params.userAgent,
+      });
 
       // Sincroniza vínculos de unidade (soft-inativa desmarcados, reativa/cria marcados)
       const currentLinks = await tx
@@ -1347,4 +1445,80 @@ export async function setTeamMemberStatus(params: {
     }
     return detail;
   });
+}
+
+/**
+ * Resolve manualmente uma pendência revisada do cadastro de equipe/profissional.
+ * Reutiliza `team:manage` (sem criar nova permissão) e bloqueia resolução de celular
+ * ausente antes de salvar um telefone E.164 válido.
+ */
+export async function resolveTeamPending(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  staffId: string;
+  input: unknown;
+  ipAddress?: string | null;
+  userAgent?: string | null;
+}): Promise<TeamMemberDetailDTO> {
+  const scope = await requireLocationAccess({
+    userId: params.actor.userId,
+    organizationSlug: params.organizationSlug,
+    locationSlug: params.locationSlug,
+    requiredPermission: "team:manage",
+  });
+
+  const validId = teamMemberIdParamSchema.safeParse(params.staffId);
+  if (!validId.success) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Membro da equipe não encontrado neste salão.",
+    );
+  }
+
+  const db = getDb();
+  const [existing] = await db
+    .select({
+      id: staffMembers.id,
+      personId: staffMembers.personId,
+    })
+    .from(staffMembers)
+    .where(
+      and(
+        eq(staffMembers.organizationId, scope.organizationId),
+        eq(staffMembers.id, validId.data),
+      ),
+    )
+    .limit(1);
+
+  if (!existing) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Membro da equipe não encontrado neste salão.",
+    );
+  }
+
+  await resolveSinglePersonPending(db, {
+    organizationId: scope.organizationId,
+    locationId: scope.locationId,
+    personId: existing.personId,
+    entityScope: "professional",
+    actorUserId: params.actor.userId,
+    input: params.input,
+    ipAddress: params.ipAddress,
+    userAgent: params.userAgent,
+  });
+
+  const detail = await loadTeamMemberDetailInOrg(
+    db,
+    scope.organizationId,
+    existing.id,
+  );
+  if (!detail) {
+    throw new DomainError(
+      "NOT_FOUND",
+      "Membro da equipe não encontrado neste salão.",
+    );
+  }
+  return detail;
 }

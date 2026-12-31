@@ -17,7 +17,7 @@ import {
   staffLocationLinks,
   staffMembers,
 } from "@/db/schema";
-import { formatPhoneForDisplay } from "@/lib/br-format";
+import { formatPhoneOrPending } from "@/lib/br-format";
 import { DomainError } from "@/lib/errors";
 import {
   addDaysToIsoDate,
@@ -282,7 +282,7 @@ async function loadAppointmentDtoById(
     customerProfileId: row.customerProfileId,
     customerName: row.customerName,
     customerPhoneDisplay: includePhone
-      ? formatPhoneForDisplay(row.customerPhoneE164)
+      ? formatPhoneOrPending(row.customerPhoneE164)
       : null,
     professionalProfileId: row.professionalProfileId,
     professionalDisplayName: row.professionalDisplayName,
@@ -567,7 +567,7 @@ export async function getDayAgendaBoard(params: {
       customerProfileId: row.customerProfileId,
       customerName: row.customerName,
       customerPhoneDisplay: includeCustomerPhone
-        ? formatPhoneForDisplay(row.customerPhoneE164)
+        ? formatPhoneOrPending(row.customerPhoneE164)
         : null,
       professionalProfileId: row.professionalProfileId,
       professionalDisplayName: row.professionalDisplayName,

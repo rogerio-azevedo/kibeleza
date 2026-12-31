@@ -8,9 +8,11 @@ import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
   TEAM_LOCATION_FILTERS,
+  TEAM_PENDING_FILTERS,
   TEAM_ROLE_FILTERS,
   TEAM_STATUS_FILTERS,
   type TeamLocationFilter,
+  type TeamPendingFilter,
   type TeamRoleFilter,
   type TeamStatusFilter,
 } from "@/modules/team/schemas";
@@ -46,6 +48,7 @@ async function TeamPageContent({
     situacao?: string;
     tipo?: string;
     escopo?: string;
+    pendencias?: string;
     pagina?: string;
   }>;
 }) {
@@ -95,6 +98,11 @@ async function TeamPageContent({
     TEAM_LOCATION_FILTERS,
     "current",
   );
+  const pendingFilter = parseFilter<TeamPendingFilter>(
+    query.pendencias,
+    TEAM_PENDING_FILTERS,
+    "all",
+  );
   const pageNum = Number(query.pagina ?? "1");
   const page = Number.isFinite(pageNum) && pageNum >= 1 ? Math.floor(pageNum) : 1;
   const canManage = scope.permissions.includes("team:manage");
@@ -104,7 +112,15 @@ async function TeamPageContent({
       actor,
       organizationSlug,
       locationSlug,
-      query: { search, status, roleFilter, locationFilter, page, pageSize: 20 },
+      query: {
+        search,
+        status,
+        roleFilter,
+        locationFilter,
+        pendingFilter,
+        page,
+        pageSize: 20,
+      },
     }),
     canManage
       ? listLinkablePersonsForTeam({ actor, organizationSlug, locationSlug })
@@ -123,6 +139,7 @@ async function TeamPageContent({
       initialStatus={status}
       initialRoleFilter={roleFilter}
       initialLocationFilter={locationFilter}
+      initialPendingFilter={pendingFilter}
       data={data}
       linkablePersons={linkablePersons}
     />
@@ -139,6 +156,7 @@ export default function UnitTeamPage({
     situacao?: string;
     tipo?: string;
     escopo?: string;
+    pendencias?: string;
     pagina?: string;
   }>;
 }) {

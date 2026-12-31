@@ -16,6 +16,7 @@ import {
   normalizeLegacyTimestamp,
   parseLegacyCalendarDate,
 } from "./normalizers";
+import { loadPendingsManifestFromBuffer } from "./pendings-manifest";
 import { loadSourceBuffer } from "./reader";
 import {
   escapeExcelCsvCell,
@@ -938,5 +939,189 @@ describe("05A.5 — Validação de argumentos e travas de segurança da CLI", ()
     } finally {
       await rm(tmpDir, { recursive: true, force: true });
     }
+  });
+
+  it("preserva padrão estrito por default e libera celular pendente, profissional separado e manifesto de pendências somente via opt-in (zero PII)", () => {
+    const manifest = loadPendingsManifestFromBuffer({
+      filename: "manifesto_sintetico.json",
+      buffer: Buffer.from(
+        JSON.stringify({
+          version: "1",
+          sourceSystem: "appbeleza",
+          entries: [
+            {
+              dataset: "customers_active",
+              legacyId: "501",
+              reasonCode: "duplicate_cpf_cleared",
+              description: "CPF duplicado removido em ambos os cadastros.",
+            },
+            // Duplicata exata no manifesto deve ser deduplicada
+            {
+              dataset: "customers_active",
+              legacyId: "501",
+              reasonCode: "duplicate_cpf_cleared",
+              description: "Entrada duplicada ignorada.",
+            },
+            {
+              dataset: "customers_active",
+              legacyId: "502",
+              reasonCode: "duplicate_cpf_cleared",
+              description: "CPF duplicado removido em ambos os cadastros.",
+            },
+            {
+              dataset: "professionals_active",
+              legacyId: "901",
+              reasonCode: "legacy_manager_review",
+              description: "Marcador Gestor preservado apenas para revisão.",
+            },
+          ],
+        }),
+        "utf8",
+      ),
+    });
+
+    expect(manifest.entries).toHaveLength(3);
+    expect(manifest.sha256).toHaveLength(64);
+    expect(() =>
+      loadPendingsManifestFromBuffer({
+        filename: "invalido.json",
+        buffer: Buffer.from(JSON.stringify({ version: "2", entries: [] }), "utf8"),
+      }),
+    ).toThrow(/Manifesto de pendências inválido/i);
+
+    const sources = {
+      customers_active: {
+        primary: loadSourceBuffer({
+          dataset: "customers_active",
+          filename: "ca_optin.json",
+          buffer: Buffer.from(
+            JSON.stringify([
+              { Codigo: "501", Nome: "Marina Par Um", DDI: "55", Celular: "(65) 99100-0501" },
+              { Codigo: "502", Nome: "Marina Par Dois", DDI: "55", Celular: "(65) 99100-0502" },
+              { Codigo: "503", Nome: "Clara Sem Celular", DDI: "55", Celular: "99100503" },
+            ]),
+            "utf8",
+          ),
+        }),
+      },
+      professionals_active: {
+        primary: loadSourceBuffer({
+          dataset: "professionals_active",
+          filename: "pa_optin.json",
+          buffer: Buffer.from(
+            JSON.stringify([
+              {
+                Pes_Codigo: "901",
+                Nome: "Vanessa Prof Separada",
+                Apelido: "Van",
+                Celular: "(65) 99100-0501",
+                Gestor: "Sim",
+              },
+            ]),
+            "utf8",
+          ),
+        }),
+      },
+    };
+
+    // 1) Padrão ESTRITO (sem opt-in): bloqueia celular curto e contato compartilhado
+    const strictPlan = analyzeMigrationSources({ sources });
+    expect(strictPlan.report.totalsByClassification.invalid_data).toBe(1);
+    expect(strictPlan.report.totalsByClassification.conflict_requires_review).toBe(1);
+    expect(strictPlan.report.totalsByClassification.valid_new).toBe(2);
+
+    // 2) Com opt-in explícito + manifesto local: preserva os 4 IDs sem mesclar nem inventar telefone
+    const optInPlan = analyzeMigrationSources({
+      sources,
+      allowIncompleteLegacyPhone: true,
+      allowSeparateProfessionalContact: true,
+      pendingsManifest: manifest,
+    });
+    expect(optInPlan.report.totalsByClassification.valid_new).toBe(4);
+    expect(optInPlan.report.totalsByClassification.invalid_data).toBe(0);
+    expect(optInPlan.report.totalsByClassification.conflict_requires_review).toBe(0);
+    expect(optInPlan.report.pendingsSummary).toMatchObject({
+      allowIncompleteLegacyPhone: true,
+      allowSeparateProfessionalContact: true,
+      incompleteLegacyPhoneCount: 1,
+      separateProfessionalContactCount: 1,
+      manifestEntriesTotal: 3,
+      manifestMatchedCount: 3,
+      manifestUnmatchedCount: 0,
+      totalPendingsToOpen: 5, // 2 duplicate_cpf_cleared + 1 missing_valid_phone + 1 shared_contact_separate_identity + 1 legacy_manager_review
+      byReasonCode: {
+        duplicate_cpf_cleared: 2,
+        missing_valid_phone: 1,
+        shared_contact_separate_identity: 1,
+        legacy_manager_review: 1,
+      },
+    });
+
+    // Verifica que o nome real não foi alterado e o telefone pendente é nulo (não fabricado)
+    const claraRow = optInPlan.rows.find((r) => r.legacyId === "503")!;
+    expect(claraRow.normalizedPayload.kind).toBe("customer");
+    if (claraRow.normalizedPayload.kind === "customer") {
+      expect(claraRow.normalizedPayload.fullName).toBe("Clara Sem Celular");
+      expect(claraRow.normalizedPayload.contactStatus).toBe("pending_phone");
+      expect(claraRow.normalizedPayload.phoneRaw).toBeNull();
+      expect(claraRow.normalizedPayload.phoneE164).toBeNull();
+    }
+
+    const vanessaRow = optInPlan.rows.find((r) => r.legacyId === "901")!;
+    expect(vanessaRow.normalizedPayload.kind).toBe("professional");
+    if (vanessaRow.normalizedPayload.kind === "professional") {
+      expect(vanessaRow.normalizedPayload.fullName).toBe("Vanessa Prof Separada");
+      expect(vanessaRow.normalizedPayload.matchedPersonId).toBeNull();
+      expect(vanessaRow.normalizedPayload.matchedBatchCustomerLegacyId).toBeNull();
+      expect(
+        vanessaRow.normalizedPayload.autoPendings.map((p) => p.reasonCode).sort(),
+      ).toEqual(["legacy_manager_review", "shared_contact_separate_identity"]);
+    }
+
+    // Flags da CLI
+    const parsedStrictCli = parseCliArgs([
+      "--offline",
+      "--org",
+      "escovato",
+      "--location",
+      "matriz",
+      "--customers-active",
+      "ca.json",
+    ]);
+    expect(parsedStrictCli.allowIncompleteLegacyPhone).toBe(false);
+    expect(parsedStrictCli.allowSeparateProfessionalContact).toBe(false);
+    expect(parsedStrictCli.pendingsManifestPath).toBeNull();
+
+    const parsedOptInCli = parseCliArgs([
+      "--offline",
+      "--org",
+      "escovato",
+      "--location",
+      "matriz",
+      "--customers-active",
+      "ca.json",
+      "--allow-incomplete-legacy-phone",
+      "--allow-separate-professional-contact",
+      "--pendings-manifest",
+      "pendencias.json",
+    ]);
+    expect(parsedOptInCli.allowIncompleteLegacyPhone).toBe(true);
+    expect(parsedOptInCli.allowSeparateProfessionalContact).toBe(true);
+    expect(parsedOptInCli.pendingsManifestPath).toBe("pendencias.json");
+
+    // Zero PII no relatório agregado e texto humano
+    const human = formatAggregatedReportHuman({
+      mode: "dry_run",
+      offline: true,
+      organizationSlug: "escovato",
+      locationSlug: "matriz",
+      wroteToDatabase: false,
+      report: optInPlan.report,
+    });
+    const combined = `${JSON.stringify(optInPlan.report)}\n${human}`;
+    for (const pii of ["Marina Par Um", "Clara Sem Celular", "Vanessa Prof Separada", "99100-0501"]) {
+      expect(combined).not.toContain(pii);
+    }
+    expect(human).toContain("Pendências");
   });
 });

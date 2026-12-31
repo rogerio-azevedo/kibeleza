@@ -17,6 +17,7 @@ import {
   legacyStagingRecords,
   locations,
   organizations,
+  personRegistrationPendings,
   persons,
   professionalProfiles,
   professionalScheduleExceptions,
@@ -50,6 +51,7 @@ import {
   type NormalizedCustomerPayload,
   type NormalizedProfessionalPayload,
   type NormalizedServicePayload,
+  type PlannedRegistrationPending,
   type StagedRowPlan,
 } from "./analyzer";
 import {
@@ -58,6 +60,7 @@ import {
   MIGRATION_05A_SOURCE_SYSTEM,
 } from "./constants";
 import { normalizeOfficialLegacyId } from "./normalizers";
+import type { LoadedPendingsManifest } from "./pendings-manifest";
 
 export type MigrationDb = NodePgDatabase<typeof schema>;
 type DbOrTx = Pick<MigrationDb, "select" | "insert" | "update" | "delete" | "execute">;
@@ -75,6 +78,9 @@ export type ApplyMigrationOptions = {
   approveUpdates?: boolean;
   allowDemoOrganization?: boolean;
   holdRemoved?: boolean;
+  allowIncompleteLegacyPhone?: boolean;
+  allowSeparateProfessionalContact?: boolean;
+  pendingsManifest?: LoadedPendingsManifest | null;
   confirmedCommissionPolicy?: {
     createServiceDefaultRules: boolean;
     effectiveFrom: string;
@@ -98,6 +104,7 @@ export type ApplyMigrationResultDTO = {
     servicesCreated: number;
     servicesUpdated: number;
     commissionRulesCreated: number;
+    pendingsOpened: number;
     stagedPreviewOnly: number;
     skippedUnchanged: number;
     skippedReview: number;
@@ -109,6 +116,7 @@ export type RollbackMigrationResultDTO = {
   batchId: string;
   status: "rolled_back";
   deletedCounts: {
+    registrationPendings: number;
     commissionRules: number;
     services: number;
     professionalProfiles: number;
@@ -273,15 +281,17 @@ export async function loadExistingTenantSnapshot(
       });
     }
 
-    const phoneList = snapshot.personsByPhone.get(p.phoneE164) ?? [];
-    phoneList.push({
-      personId: p.id,
-      fullNameNormalized: p.fullNameNormalized,
-      customerProfileId,
-      staffMemberId,
-      status: p.status,
-    });
-    snapshot.personsByPhone.set(p.phoneE164, phoneList);
+    if (p.phoneE164) {
+      const phoneList = snapshot.personsByPhone.get(p.phoneE164) ?? [];
+      phoneList.push({
+        personId: p.id,
+        fullNameNormalized: p.fullNameNormalized,
+        customerProfileId,
+        staffMemberId,
+        status: p.status,
+      });
+      snapshot.personsByPhone.set(p.phoneE164, phoneList);
+    }
 
     if (p.email) {
       const emailList = snapshot.personsByEmail.get(p.email) ?? [];
@@ -401,6 +411,9 @@ export async function executePreviewForScope(
     sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
     referenceDate?: Date;
     holdRemoved?: boolean;
+    allowIncompleteLegacyPhone?: boolean;
+    allowSeparateProfessionalContact?: boolean;
+    pendingsManifest?: LoadedPendingsManifest | null;
   },
 ): Promise<AnalyzedMigrationPlan> {
   const snapshot = await loadExistingTenantSnapshot(
@@ -413,6 +426,9 @@ export async function executePreviewForScope(
     timezone: params.scope.locationTimezone,
     referenceDate: params.referenceDate,
     holdRemoved: params.holdRemoved,
+    allowIncompleteLegacyPhone: params.allowIncompleteLegacyPhone,
+    allowSeparateProfessionalContact: params.allowSeparateProfessionalContact,
+    pendingsManifest: params.pendingsManifest,
   });
 }
 
@@ -423,6 +439,9 @@ export async function executeStageForScope(
     sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
     referenceDate?: Date;
     holdRemoved?: boolean;
+    allowIncompleteLegacyPhone?: boolean;
+    allowSeparateProfessionalContact?: boolean;
+    pendingsManifest?: LoadedPendingsManifest | null;
   },
 ): Promise<{ batchId: string; plan: AnalyzedMigrationPlan }> {
   return db.transaction(async (tx) => {
@@ -437,6 +456,9 @@ export async function executeStageForScope(
       timezone: params.scope.locationTimezone,
       referenceDate: params.referenceDate,
       holdRemoved: params.holdRemoved,
+      allowIncompleteLegacyPhone: params.allowIncompleteLegacyPhone,
+      allowSeparateProfessionalContact: params.allowSeparateProfessionalContact,
+      pendingsManifest: params.pendingsManifest,
     });
 
     const [batch] = await tx
@@ -538,11 +560,43 @@ async function applyPlansInTransaction(params: {
     servicesCreated: 0,
     servicesUpdated: 0,
     commissionRulesCreated: 0,
+    pendingsOpened: 0,
     stagedPreviewOnly: 0,
     skippedUnchanged: 0,
     skippedReview: 0,
     skippedInvalid: 0,
   };
+
+  async function recordRegistrationPendings(args: {
+    personId: string;
+    entityScope: "customer" | "professional";
+    dataset: LegacyDataset;
+    legacyId: string | null;
+    pendings: readonly PlannedRegistrationPending[];
+  }): Promise<void> {
+    if (args.pendings.length === 0) return;
+    for (const item of args.pendings) {
+      const inserted = await tx
+        .insert(personRegistrationPendings)
+        .values({
+          organizationId: scope.organizationId,
+          personId: args.personId,
+          entityScope: args.entityScope,
+          reasonCode: item.reasonCode,
+          sourceDataset: args.dataset,
+          legacyId: args.legacyId,
+          batchId,
+          description: item.description.slice(0, 240),
+          status: "open",
+          createdByUserId: scope.actorUserId,
+        })
+        .onConflictDoNothing()
+        .returning({ id: personRegistrationPendings.id });
+      if (inserted.length > 0) {
+        counts.pendingsOpened += 1;
+      }
+    }
+  }
 
   const createdPersonByCustomerLegacyId = new Map<string, string>();
   const createdPersonByCpf = new Map<string, string>();
@@ -626,6 +680,27 @@ async function applyPlansInTransaction(params: {
                 ne(legacyEntityMappings.resolutionStatus, "rolled_back"),
               ),
             );
+          if (payload.autoPendings.length > 0) {
+            const [existingCustForPending] = await tx
+              .select({ personId: customerProfiles.personId })
+              .from(customerProfiles)
+              .where(
+                and(
+                  eq(customerProfiles.organizationId, scope.organizationId),
+                  eq(customerProfiles.id, plan.existingTargetEntityId),
+                ),
+              )
+              .limit(1);
+            if (existingCustForPending) {
+              await recordRegistrationPendings({
+                personId: existingCustForPending.personId,
+                entityScope: "customer",
+                dataset,
+                legacyId: plan.legacyId,
+                pendings: payload.autoPendings,
+              });
+            }
+          }
         } else if (
           plan.classification === "proposed_update" &&
           plan.existingTargetEntityId
@@ -648,7 +723,15 @@ async function applyPlansInTransaction(params: {
               )
               .limit(1);
 
-            if (existingCust && payload.phoneRaw && payload.phoneE164) {
+            const canWritePhone =
+              (payload.contactStatus === "valid" &&
+                payload.phoneRaw !== null &&
+                payload.phoneE164 !== null) ||
+              (payload.contactStatus === "pending_phone" &&
+                payload.phoneRaw === null &&
+                payload.phoneE164 === null);
+
+            if (existingCust && canWritePhone) {
               await tx
                 .update(persons)
                 .set({
@@ -656,6 +739,7 @@ async function applyPlansInTransaction(params: {
                   fullNameNormalized: payload.fullNameNormalized,
                   phoneRaw: payload.phoneRaw,
                   phoneE164: payload.phoneE164,
+                  contactStatus: payload.contactStatus,
                   secondaryPhoneRaw: payload.secondaryPhoneRaw,
                   secondaryPhoneE164: payload.secondaryPhoneE164,
                   email: payload.email,
@@ -670,6 +754,14 @@ async function applyPlansInTransaction(params: {
                     eq(persons.id, existingCust.personId),
                   ),
                 );
+
+              await recordRegistrationPendings({
+                personId: existingCust.personId,
+                entityScope: "customer",
+                dataset,
+                legacyId: plan.legacyId,
+                pendings: payload.autoPendings,
+              });
 
               await tx
                 .update(customerProfiles)
@@ -776,8 +868,12 @@ async function applyPlansInTransaction(params: {
           (plan.classification === "valid_new" ||
             plan.classification === "duplicate_tuple_distinct_id" ||
             resolution?.decision === "create_separate") &&
-          payload.phoneRaw &&
-          payload.phoneE164
+          ((payload.contactStatus === "valid" &&
+            payload.phoneRaw !== null &&
+            payload.phoneE164 !== null) ||
+            (payload.contactStatus === "pending_phone" &&
+              payload.phoneRaw === null &&
+              payload.phoneE164 === null))
         ) {
           const isInactive = payload.targetStatus === "inactive";
           const cpfToStore =
@@ -794,6 +890,7 @@ async function applyPlansInTransaction(params: {
               fullNameNormalized: payload.fullNameNormalized,
               phoneRaw: payload.phoneRaw,
               phoneE164: payload.phoneE164,
+              contactStatus: payload.contactStatus,
               secondaryPhoneRaw: payload.secondaryPhoneRaw,
               secondaryPhoneE164: payload.secondaryPhoneE164,
               email: payload.email,
@@ -806,6 +903,14 @@ async function applyPlansInTransaction(params: {
               inactivatedAt: isInactive ? now : null,
             })
             .returning();
+
+          await recordRegistrationPendings({
+            personId: createdPerson!.id,
+            entityScope: "customer",
+            dataset,
+            legacyId: plan.legacyId,
+            pendings: payload.autoPendings,
+          });
 
           const [createdCustomer] = await tx
             .insert(customerProfiles)
@@ -924,6 +1029,27 @@ async function applyPlansInTransaction(params: {
                 ne(legacyEntityMappings.resolutionStatus, "rolled_back"),
               ),
             );
+          if (payload.autoPendings.length > 0) {
+            const [existingProfForPending] = await tx
+              .select({ personId: professionalProfiles.personId })
+              .from(professionalProfiles)
+              .where(
+                and(
+                  eq(professionalProfiles.organizationId, scope.organizationId),
+                  eq(professionalProfiles.id, plan.existingTargetEntityId),
+                ),
+              )
+              .limit(1);
+            if (existingProfForPending) {
+              await recordRegistrationPendings({
+                personId: existingProfForPending.personId,
+                entityScope: "professional",
+                dataset,
+                legacyId: plan.legacyId,
+                pendings: payload.autoPendings,
+              });
+            }
+          }
         } else if (
           plan.classification === "proposed_update" &&
           plan.existingTargetEntityId
@@ -1198,6 +1324,14 @@ async function applyPlansInTransaction(params: {
           }
 
           await tx.insert(legacyEntityMappings).values(mappingsToInsert);
+
+          await recordRegistrationPendings({
+            personId: personIdToUse,
+            entityScope: "professional",
+            dataset,
+            legacyId: plan.legacyId,
+            pendings: payload.autoPendings,
+          });
 
           actionTaken = personCreatedHere ? "created" : "linked";
           resultingTargetId = createdProf!.id;
@@ -1613,6 +1747,10 @@ export async function executeApplyForScope(
       timezone: params.scope.locationTimezone,
       referenceDate: params.referenceDate,
       holdRemoved: params.options?.holdRemoved,
+      allowIncompleteLegacyPhone: params.options?.allowIncompleteLegacyPhone,
+      allowSeparateProfessionalContact:
+        params.options?.allowSeparateProfessionalContact,
+      pendingsManifest: params.options?.pendingsManifest,
     });
 
     const [alreadyAppliedBatch] = await tx
@@ -1647,6 +1785,7 @@ export async function executeApplyForScope(
           servicesCreated: 0,
           servicesUpdated: 0,
           commissionRulesCreated: 0,
+          pendingsOpened: 0,
           stagedPreviewOnly: 0,
           skippedUnchanged: plan.rows.length,
           skippedReview: 0,
@@ -1670,6 +1809,14 @@ export async function executeApplyForScope(
         summary: plan.report as unknown as Record<string, unknown>,
         optionsSnapshot: {
           approveUpdates: Boolean(params.options?.approveUpdates),
+          holdRemoved: Boolean(params.options?.holdRemoved),
+          allowIncompleteLegacyPhone: Boolean(
+            params.options?.allowIncompleteLegacyPhone,
+          ),
+          allowSeparateProfessionalContact: Boolean(
+            params.options?.allowSeparateProfessionalContact,
+          ),
+          hasPendingsManifest: Boolean(params.options?.pendingsManifest),
           confirmedCommissionRules: Boolean(
             params.options?.confirmedCommissionPolicy
               ?.createServiceDefaultRules,
@@ -1720,6 +1867,7 @@ export async function executeApplyForScope(
         professionalsCreated: executionCounts.professionalsCreated,
         servicesCreated: executionCounts.servicesCreated,
         commissionRulesCreated: executionCounts.commissionRulesCreated,
+        pendingsOpened: executionCounts.pendingsOpened,
         stagedPreviewOnly: executionCounts.stagedPreviewOnly,
         skippedReview: executionCounts.skippedReview,
         skippedInvalid: executionCounts.skippedInvalid,
@@ -1782,6 +1930,7 @@ export async function executeApplyStagedBatchForScope(
           servicesCreated: 0,
           servicesUpdated: 0,
           commissionRulesCreated: 0,
+          pendingsOpened: 0,
           stagedPreviewOnly: 0,
           skippedUnchanged: 0,
           skippedReview: 0,
@@ -1977,6 +2126,7 @@ export async function executeRollbackForScope(
     const createdPersonIds = createdIdsByType("person");
 
     const deletedCounts = {
+      registrationPendings: 0,
       commissionRules: 0,
       services: 0,
       professionalProfiles: 0,
@@ -2398,6 +2548,36 @@ export async function executeRollbackForScope(
       for (const id of blockedPersonSet) preservedEntityIds.add(id);
       preservedInUseCounts.persons = blockedPersonSet.size;
 
+      // Remove pendências abertas pelo lote ANTES de deletar `persons` (para
+      // contabilizar explicitamente e não depender apenas do ON DELETE CASCADE).
+      const batchPendings = await tx
+        .select({
+          id: personRegistrationPendings.id,
+          personId: personRegistrationPendings.personId,
+        })
+        .from(personRegistrationPendings)
+        .where(
+          and(
+            eq(personRegistrationPendings.organizationId, orgId),
+            eq(personRegistrationPendings.batchId, batch.id),
+          ),
+        );
+      const deletablePendingIds = batchPendings
+        .filter((p) => !preservedEntityIds.has(p.personId))
+        .map((p) => p.id);
+      if (deletablePendingIds.length > 0) {
+        const deletedPends = await tx
+          .delete(personRegistrationPendings)
+          .where(
+            and(
+              eq(personRegistrationPendings.organizationId, orgId),
+              inArray(personRegistrationPendings.id, deletablePendingIds),
+            ),
+          )
+          .returning({ id: personRegistrationPendings.id });
+        deletedCounts.registrationPendings = deletedPends.length;
+      }
+
       const deletablePersons = createdPersonIds.filter(
         (id) => !blockedPersonSet.has(id),
       );
@@ -2412,6 +2592,34 @@ export async function executeRollbackForScope(
           )
           .returning({ id: persons.id });
         deletedCounts.persons = res.length;
+      }
+    } else {
+      const batchPendings = await tx
+        .select({
+          id: personRegistrationPendings.id,
+          personId: personRegistrationPendings.personId,
+        })
+        .from(personRegistrationPendings)
+        .where(
+          and(
+            eq(personRegistrationPendings.organizationId, orgId),
+            eq(personRegistrationPendings.batchId, batch.id),
+          ),
+        );
+      const deletablePendingIds = batchPendings
+        .filter((p) => !preservedEntityIds.has(p.personId))
+        .map((p) => p.id);
+      if (deletablePendingIds.length > 0) {
+        const deletedPends = await tx
+          .delete(personRegistrationPendings)
+          .where(
+            and(
+              eq(personRegistrationPendings.organizationId, orgId),
+              inArray(personRegistrationPendings.id, deletablePendingIds),
+            ),
+          )
+          .returning({ id: personRegistrationPendings.id });
+        deletedCounts.registrationPendings = deletedPends.length;
       }
     }
 

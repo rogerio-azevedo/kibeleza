@@ -10,6 +10,7 @@ import { requireAuthenticatedActor } from "@/modules/auth/session";
 import type { TeamMemberDetailDTO } from "@/modules/team/schemas";
 import {
   createTeamMember,
+  resolveTeamPending,
   setTeamMemberStatus,
   updateTeamMember,
 } from "@/modules/team/service";
@@ -182,6 +183,42 @@ export async function setTeamMemberStatusAction(params: {
     return {
       ok: false,
       error: "Não foi possível alterar a situação do colaborador agora.",
+    };
+  }
+}
+
+export async function resolveTeamPendingAction(params: {
+  organizationSlug: string;
+  locationSlug: string;
+  staffId: string;
+  pendingId: string;
+  resolutionNotes: string;
+}): Promise<{ ok: boolean; error?: string; member?: TeamMemberDetailDTO }> {
+  try {
+    const hdrs = await headers();
+    const actor = await requireAuthenticatedActor(hdrs);
+    const updated = await resolveTeamPending({
+      actor,
+      organizationSlug: params.organizationSlug,
+      locationSlug: params.locationSlug,
+      staffId: params.staffId,
+      input: {
+        pendingId: params.pendingId,
+        resolutionNotes: params.resolutionNotes,
+      },
+      ipAddress: extractClientIp(hdrs),
+      userAgent: hdrs.get("user-agent"),
+    });
+
+    revalidatePath(`/app/o/${params.organizationSlug}`, "layout");
+    return { ok: true, member: updated };
+  } catch (error) {
+    if (isDomainError(error)) {
+      return { ok: false, error: error.message };
+    }
+    return {
+      ok: false,
+      error: "Não foi possível registrar a resolução da pendência agora.",
     };
   }
 }

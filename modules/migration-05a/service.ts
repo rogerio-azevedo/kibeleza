@@ -14,6 +14,7 @@ import type {
   AggregatedPreviewReport,
   DatasetSourcePair,
 } from "./analyzer";
+import type { LoadedPendingsManifest } from "./pendings-manifest";
 import {
   executeApplyForScope,
   executeApplyStagedBatchForScope,
@@ -38,6 +39,12 @@ export async function previewMigration05A(params: {
   organizationSlug: string;
   locationSlug: string;
   sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
+  options?: {
+    holdRemoved?: boolean;
+    allowIncompleteLegacyPhone?: boolean;
+    allowSeparateProfessionalContact?: boolean;
+    pendingsManifest?: LoadedPendingsManifest | null;
+  };
   referenceDate?: Date;
 }): Promise<AggregatedPreviewReport> {
   const scope = await requireLocationAccess({
@@ -58,6 +65,11 @@ export async function previewMigration05A(params: {
     },
     sources: params.sources,
     referenceDate: params.referenceDate,
+    holdRemoved: params.options?.holdRemoved,
+    allowIncompleteLegacyPhone: params.options?.allowIncompleteLegacyPhone,
+    allowSeparateProfessionalContact:
+      params.options?.allowSeparateProfessionalContact,
+    pendingsManifest: params.options?.pendingsManifest,
   });
 
   await recordAuditEvent({
@@ -85,6 +97,12 @@ export async function stageMigration05A(params: {
   organizationSlug: string;
   locationSlug: string;
   sources: Partial<Record<LegacyDataset, DatasetSourcePair>>;
+  options?: {
+    holdRemoved?: boolean;
+    allowIncompleteLegacyPhone?: boolean;
+    allowSeparateProfessionalContact?: boolean;
+    pendingsManifest?: LoadedPendingsManifest | null;
+  };
   referenceDate?: Date;
 }): Promise<{ batchId: string; report: AggregatedPreviewReport }> {
   const scope = await requireLocationAccess({
@@ -105,6 +123,11 @@ export async function stageMigration05A(params: {
     },
     sources: params.sources,
     referenceDate: params.referenceDate,
+    holdRemoved: params.options?.holdRemoved,
+    allowIncompleteLegacyPhone: params.options?.allowIncompleteLegacyPhone,
+    allowSeparateProfessionalContact:
+      params.options?.allowSeparateProfessionalContact,
+    pendingsManifest: params.options?.pendingsManifest,
   });
 
   return { batchId: result.batchId, report: result.plan.report };

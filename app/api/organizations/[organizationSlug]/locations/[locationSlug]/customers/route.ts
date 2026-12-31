@@ -21,6 +21,7 @@ export async function GET(
       query: {
         search: url.searchParams.get("search") ?? "",
         status: url.searchParams.get("status") ?? "active",
+        pendingFilter: url.searchParams.get("pendingFilter") ?? "all",
         page: url.searchParams.get("page") ?? "1",
         pageSize: url.searchParams.get("pageSize") ?? "20",
       },

@@ -755,7 +755,12 @@ describe("Fatia 02A — Base de Pessoas e Cadastro de Clientes (multi-tenant, RB
       )
     ).json();
     expect(activeList.total).toBe(0);
-    expect(activeList.counts).toEqual({ active: 0, inactive: 1, all: 1 });
+    expect(activeList.counts).toEqual({
+      active: 0,
+      inactive: 1,
+      all: 1,
+      pendingCorrection: 0,
+    });
 
     // Reativa cliente (versão 3 -> 4)
     const restoreRes = await setCustomerStatusRoute(

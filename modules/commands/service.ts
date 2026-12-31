@@ -22,7 +22,7 @@ import {
   user,
 } from "@/db/schema";
 import type { CommandHistoryEventType, CommandStatus } from "@/db/schema/commands";
-import { formatPhoneForDisplay, normalizeSearchText } from "@/lib/br-format";
+import { formatPhoneOrPending, normalizeSearchText } from "@/lib/br-format";
 import { DomainError } from "@/lib/errors";
 import { computeCommandTotals, formatCurrencyCentsPtBr } from "@/lib/money";
 import {
@@ -871,7 +871,7 @@ async function loadCommandDetailInternal(params: {
     locationTimezone: row.locationTimezone,
     customerProfileId: row.customerProfileId,
     customerName: row.customerName,
-    customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+    customerPhoneDisplay: formatPhoneOrPending(row.customerPhoneE164),
     originType: row.originType,
     status: row.status,
     financialStatus: row.financialStatus,
@@ -1113,7 +1113,7 @@ export async function listLocationCommands(params: {
         locationName: row.locationName,
         customerProfileId: row.customerProfileId,
         customerName: row.customerName,
-        customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+        customerPhoneDisplay: formatPhoneOrPending(row.customerPhoneE164),
         originType: row.originType,
         status: row.status,
         financialStatus: row.financialStatus,
@@ -1260,7 +1260,7 @@ export async function listCustomerCommands(params: {
       locationName: row.locationName,
       customerProfileId: row.customerProfileId,
       customerName: row.customerName,
-      customerPhoneDisplay: formatPhoneForDisplay(row.customerPhoneE164),
+      customerPhoneDisplay: formatPhoneOrPending(row.customerPhoneE164),
       originType: row.originType,
       status: row.status,
       financialStatus: row.financialStatus,

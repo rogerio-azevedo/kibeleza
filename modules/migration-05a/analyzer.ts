@@ -6,7 +6,12 @@ import type {
   LegacySourceFileMetadata,
   LegacyStagingClassification,
 } from "@/db/schema/migration";
-import type { PersonAddress, PersonStatus } from "@/db/schema/people";
+import type {
+  PersonAddress,
+  PersonContactStatus,
+  PersonPendingReasonCode,
+  PersonStatus,
+} from "@/db/schema/people";
 import { extractDigits, normalizeSearchText } from "@/lib/br-format";
 import {
   DATASET_PRIMARY_ENTITY,
@@ -16,6 +21,7 @@ import {
   REASON_CODES,
   type ReasonCode,
 } from "./constants";
+import type { LoadedPendingsManifest } from "./pendings-manifest";
 import {
   computeCanonicalFingerprint,
   normalizeLegacyAcquisitionOrigin,
@@ -304,7 +310,7 @@ export type ExistingTenantSnapshot = {
     string,
     Array<{
       personId: string;
-      phoneE164: string;
+      phoneE164: string | null;
       customerProfileId: string | null;
       staffMemberId: string | null;
       status: PersonStatus;
@@ -333,11 +339,18 @@ export function createEmptyTenantSnapshot(): ExistingTenantSnapshot {
   };
 }
 
+export type PlannedRegistrationPending = {
+  reasonCode: PersonPendingReasonCode;
+  description: string;
+  source: "opt_in_flag" | "pendings_manifest";
+};
+
 export type NormalizedCustomerPayload = {
   kind: "customer";
   targetStatus: PersonStatus;
   fullName: string;
   fullNameNormalized: string;
+  contactStatus: PersonContactStatus;
   phoneRaw: string | null;
   phoneE164: string | null;
   phoneDdi: string | null;
@@ -355,6 +368,7 @@ export type NormalizedCustomerPayload = {
   legacyLastVisitDateIso: string | null;
   legacyPoints: number | null;
   hadLegacyLogin: boolean;
+  autoPendings: PlannedRegistrationPending[];
 };
 
 export type NormalizedProfessionalPayload = {
@@ -373,6 +387,7 @@ export type NormalizedProfessionalPayload = {
   acceptsBookings: false;
   matchedPersonId: string | null;
   matchedBatchCustomerLegacyId: string | null;
+  autoPendings: PlannedRegistrationPending[];
 };
 
 export type NormalizedServicePayload = {
@@ -566,6 +581,19 @@ export type AggregatedPreviewReport = {
     invalidRows: number;
     stagedPreviewOnlyRows: number;
   };
+  pendingsSummary: {
+    allowIncompleteLegacyPhone: boolean;
+    allowSeparateProfessionalContact: boolean;
+    incompleteLegacyPhoneCount: number;
+    separateProfessionalContactCount: number;
+    manifestFilename: string | null;
+    manifestSha256: string | null;
+    manifestEntriesTotal: number;
+    manifestMatchedCount: number;
+    manifestUnmatchedCount: number;
+    totalPendingsToOpen: number;
+    byReasonCode: Record<string, number>;
+  };
   gapsAndBlockers: string[];
 };
 
@@ -750,11 +778,19 @@ export function analyzeMigrationSources(params: {
   timezone?: string;
   referenceDate?: Date;
   holdRemoved?: boolean;
+  allowIncompleteLegacyPhone?: boolean;
+  allowSeparateProfessionalContact?: boolean;
+  pendingsManifest?: LoadedPendingsManifest | null;
 }): AnalyzedMigrationPlan {
   const timezone = params.timezone ?? DEFAULT_LEGACY_TIMEZONE;
   const referenceDate = params.referenceDate ?? new Date();
   const existing = params.existingTenant ?? createEmptyTenantSnapshot();
   const holdRemoved = Boolean(params.holdRemoved);
+  const allowIncompleteLegacyPhone = Boolean(params.allowIncompleteLegacyPhone);
+  const allowSeparateProfessionalContact = Boolean(
+    params.allowSeparateProfessionalContact,
+  );
+  const pendingsManifest = params.pendingsManifest ?? null;
 
   const presentDatasets = (
     Object.keys(params.sources) as LegacyDataset[]
@@ -779,7 +815,7 @@ export function analyzeMigrationSources(params: {
     });
   }
 
-  const manifestChecksum = computeManifestChecksum(
+  const baseManifestChecksum = computeManifestChecksum(
     sourceFiles.map((f) => ({
       dataset: f.dataset,
       sha256: f.sha256,
@@ -787,6 +823,44 @@ export function analyzeMigrationSources(params: {
     })),
     batchKind,
   );
+  const manifestChecksum =
+    allowIncompleteLegacyPhone ||
+    allowSeparateProfessionalContact ||
+    holdRemoved ||
+    pendingsManifest
+      ? computeCanonicalFingerprint({
+          baseManifestChecksum,
+          holdRemoved,
+          allowIncompleteLegacyPhone,
+          allowSeparateProfessionalContact,
+          pendingsManifestSha256: pendingsManifest?.sha256 ?? null,
+        })
+      : baseManifestChecksum;
+
+  const matchedManifestEntryKeys = new Set<string>();
+  let incompleteLegacyPhoneCount = 0;
+  let separateProfessionalContactCount = 0;
+
+  const collectManifestPendings = (
+    dataset: LegacyDataset,
+    legacyId: string | null,
+    reasons: ReasonCode[],
+  ): PlannedRegistrationPending[] => {
+    if (!pendingsManifest || !legacyId) return [];
+    const hits = pendingsManifest.byDatasetAndLegacyId.get(
+      `${dataset}:${legacyId}`,
+    );
+    if (!hits || hits.length === 0) return [];
+    addReason(reasons, REASON_CODES.PENDING_MANIFEST_ATTACHED);
+    return hits.map((h) => {
+      matchedManifestEntryKeys.add(`${h.dataset}:${h.legacyId}:${h.reasonCode}`);
+      return {
+        reasonCode: h.reasonCode,
+        description: h.description,
+        source: "pendings_manifest" as const,
+      };
+    });
+  };
 
   const allPlans: StagedRowPlan[] = [];
   const byDataset: Partial<Record<LegacyDataset, DatasetAggregatedCounts>> = {};
@@ -1148,11 +1222,35 @@ export function analyzeMigrationSources(params: {
         }
       }
 
+      const isIncompletePhoneOptIn =
+        allowIncompleteLegacyPhone && phone.kind !== "valid";
+      const customerAutoPendings: PlannedRegistrationPending[] = [];
+
+      if (isIncompletePhoneOptIn) {
+        addReason(reasons, REASON_CODES.LEGACY_PHONE_PENDING_CORRECTION);
+        incompleteLegacyPhoneCount += 1;
+        customerAutoPendings.push({
+          reasonCode: "missing_valid_phone",
+          description:
+            phone.kind === "too_short"
+              ? `Celular legado incompleto (${phone.digitsLength} dígitos) não importado; informar celular válido com DDD.`
+              : "Celular legado ausente ou inválido não importado; informar celular válido com DDD.",
+          source: "opt_in_flag",
+        });
+      }
+
+      for (const mp of collectManifestPendings(dataset, legacyId, reasons)) {
+        if (!customerAutoPendings.some((p) => p.reasonCode === mp.reasonCode)) {
+          customerAutoPendings.push(mp);
+        }
+      }
+
       const normalizedPayload: NormalizedCustomerPayload = {
         kind: "customer",
         targetStatus: isRemoved ? "inactive" : "active",
         fullName,
         fullNameNormalized,
+        contactStatus: isIncompletePhoneOptIn ? "pending_phone" : "valid",
         phoneRaw: phone.kind === "valid" ? phone.formatted : null,
         phoneE164: phone.kind === "valid" ? phone.e164 : null,
         phoneDdi:
@@ -1175,12 +1273,14 @@ export function analyzeMigrationSources(params: {
           lastVisit.kind === "valid" ? lastVisit.isoDate : null,
         legacyPoints: pointsVal,
         hadLegacyLogin,
+        autoPendings: customerAutoPendings,
       };
 
       const rowFingerprint = computeCanonicalFingerprint({
         dataset,
         legacyId,
         fullName: normalizedPayload.fullName,
+        contactStatus: normalizedPayload.contactStatus,
         phoneE164: normalizedPayload.phoneE164,
         secondaryPhoneE164: normalizedPayload.secondaryPhoneE164,
         email: normalizedPayload.email,
@@ -1199,7 +1299,7 @@ export function analyzeMigrationSources(params: {
 
       const hasHardDataError =
         fullName.length < 2 ||
-        phone.kind !== "valid" ||
+        (phone.kind !== "valid" && !isIncompletePhoneOptIn) ||
         secPhone.kind === "too_short" ||
         secPhone.kind === "invalid" ||
         cpf.kind === "invalid" ||
@@ -1674,6 +1774,9 @@ export function analyzeMigrationSources(params: {
           )
         : undefined;
 
+      const profAutoPendings: PlannedRegistrationPending[] =
+        collectManifestPendings(dataset, legacyId, reasons);
+
       const normalizedPayload: NormalizedProfessionalPayload = {
         kind: "professional",
         targetStatus: isRemoved ? "inactive" : "active",
@@ -1690,6 +1793,7 @@ export function analyzeMigrationSources(params: {
         acceptsBookings: false,
         matchedPersonId,
         matchedBatchCustomerLegacyId,
+        autoPendings: profAutoPendings,
       };
 
       const rowFingerprint = computeCanonicalFingerprint({
@@ -1805,12 +1909,35 @@ export function analyzeMigrationSources(params: {
             batchPhoneHits.length > 0 ||
             dbEmailHits.length > 0
           ) {
-            classification = "conflict_requires_review";
-            addReason(
-              reasons,
-              REASON_CODES.CANDIDATE_EXISTING_CUSTOMER_NEEDS_REVIEW,
-            );
-            professionalMetrics.candidateCustomerReviewCount += 1;
+            if (allowSeparateProfessionalContact) {
+              // Opt-in explícito: preserva identidade separada sem mesclar, sem login/convite/papel,
+              // sinalizando pendência auditável de revisão cadastral.
+              classification = "valid_new";
+              addReason(
+                reasons,
+                REASON_CODES.SEPARATE_IDENTITY_CONTACT_OVERLAP_FLAGGED,
+              );
+              separateProfessionalContactCount += 1;
+              if (
+                !profAutoPendings.some(
+                  (p) => p.reasonCode === "shared_contact_separate_identity",
+                )
+              ) {
+                profAutoPendings.push({
+                  reasonCode: "shared_contact_separate_identity",
+                  description:
+                    "Profissional preservado com identidade separada de cliente que possui o mesmo contato no legado; revisar vínculo sem mescla automática.",
+                  source: "opt_in_flag",
+                });
+              }
+            } else {
+              classification = "conflict_requires_review";
+              addReason(
+                reasons,
+                REASON_CODES.CANDIDATE_EXISTING_CUSTOMER_NEEDS_REVIEW,
+              );
+              professionalMetrics.candidateCustomerReviewCount += 1;
+            }
             for (const hit of dbPhoneHits.slice(0, 2)) {
               candidates.push({
                 candidateType: "existing_db",
@@ -2678,11 +2805,53 @@ export function analyzeMigrationSources(params: {
     }
   }
 
+  // Contabilização agregada de pendências a abrir (ZERO PII)
+  const pendingsByReasonCode: Record<string, number> = {};
+  let totalPendingsToOpen = 0;
+  for (const plan of allPlans) {
+    if (
+      plan.normalizedPayload.kind === "customer" ||
+      plan.normalizedPayload.kind === "professional"
+    ) {
+      for (const pending of plan.normalizedPayload.autoPendings) {
+        totalPendingsToOpen += 1;
+        pendingsByReasonCode[pending.reasonCode] =
+          (pendingsByReasonCode[pending.reasonCode] ?? 0) + 1;
+      }
+    }
+  }
+
+  const manifestEntriesTotal = pendingsManifest?.entries.length ?? 0;
+  const manifestMatchedCount = matchedManifestEntryKeys.size;
+  const manifestUnmatchedCount = Math.max(
+    0,
+    manifestEntriesTotal - manifestMatchedCount,
+  );
+
   // Lista objetiva de lacunas e bloqueadores para revisão humana
   const gapsAndBlockers: string[] = [];
-  if (customerMetrics.shortPhoneCount > 0 || customerMetrics.invalidPhoneCount > 0) {
+  if (
+    (customerMetrics.shortPhoneCount > 0 ||
+      customerMetrics.invalidPhoneCount > 0) &&
+    !allowIncompleteLegacyPhone
+  ) {
     gapsAndBlockers.push(
       `Clientes com telefone curto/inválido retidos em staging (${customerMetrics.shortPhoneCount} curtos, ${customerMetrics.invalidPhoneCount} inválidos) — nunca inventar DDD ou número.`,
+    );
+  }
+  if (incompleteLegacyPhoneCount > 0) {
+    gapsAndBlockers.push(
+      `Clientes legados sem celular válido marcados em estado explícito pending_phone (${incompleteLegacyPhoneCount}) com etiqueta 'Corrigir cadastro' e bloqueio de contato automático até correção.`,
+    );
+  }
+  if (separateProfessionalContactCount > 0) {
+    gapsAndBlockers.push(
+      `Profissionais com contato compartilhado com cliente preservados em identidade separada (${separateProfessionalContactCount}) com pendência de revisão e sem concessão automática de acesso/papéis.`,
+    );
+  }
+  if (manifestUnmatchedCount > 0) {
+    gapsAndBlockers.push(
+      `Manifesto de pendências contém ${manifestUnmatchedCount} entrada(s) não localizada(s) nos datasets fornecidos.`,
     );
   }
   if (customerMetrics.invalidCpfCount > 0) {
@@ -2765,6 +2934,19 @@ export function analyzeMigrationSources(params: {
       blockedOrReviewRows,
       invalidRows,
       stagedPreviewOnlyRows,
+    },
+    pendingsSummary: {
+      allowIncompleteLegacyPhone,
+      allowSeparateProfessionalContact,
+      incompleteLegacyPhoneCount,
+      separateProfessionalContactCount,
+      manifestFilename: pendingsManifest?.filename ?? null,
+      manifestSha256: pendingsManifest?.sha256 ?? null,
+      manifestEntriesTotal,
+      manifestMatchedCount,
+      manifestUnmatchedCount,
+      totalPendingsToOpen,
+      byReasonCode: pendingsByReasonCode,
     },
     gapsAndBlockers,
   };
