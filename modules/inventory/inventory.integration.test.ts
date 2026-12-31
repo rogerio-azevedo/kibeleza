@@ -35,6 +35,9 @@ import {
   commissionEntries,
   ledgerEntries,
   memberships,
+  membershipAccessProfiles,
+  tenantAccessProfiles,
+  tenantAccessProfilePermissions,
   payables,
   productLocationStocks,
   roleAssignments,
@@ -252,6 +255,34 @@ describe("Plano 04F — Produtos, estoque por unidade, baixa atômica no checkou
       customerId,
     };
   }
+
+  it("preserva acesso e edição de catálogo para perfil personalizado com products:manage sem conceder custo, estoque ou outra unidade", async () => {
+    const env = await setupSalon();
+    const db = getDb();
+    const [member] = await db.select().from(memberships).where(and(eq(memberships.userId, env.recepLoc1.userId), eq(memberships.locationId, env.boot.locationId)));
+    // Perfil sintético somente operações e gestão de produtos; remove papel base
+    // para provar que products:view não é exigida adicionalmente.
+    await db.delete(roleAssignments).where(eq(roleAssignments.membershipId, member!.id));
+    const [profile] = await db.insert(tenantAccessProfiles).values({organizationId:env.boot.organizationId,slug:"catalogo-personalizado",name:"Catálogo personalizado",description:"Gestão de produtos sem estoque/custos"}).returning();
+    await db.insert(tenantAccessProfilePermissions).values(["operations:view","products:manage"].map(permissionCode=>({organizationId:env.boot.organizationId,profileId:profile!.id,permissionCode})));
+    await db.insert(membershipAccessProfiles).values({organizationId:env.boot.organizationId,locationId:env.boot.locationId,membershipId:member!.id,profileId:profile!.id});
+    const created=await createProductRoute(jsonReq("http://localhost/api/p","POST",env.recepLoc1.cookie,{
+      name:"Produto sintético de venda",purpose:"resale",stockUnit:"un",consumptionUnit:"un",priceCents:1200,
+    }),env.loc1Params);
+    expect(created.status).toBe(201);
+    const createdDTO=(await created.json()) as {product:{id:string;version:number}};
+    const dashboardRes=await getInventoryDashboardRoute(jsonReq("http://localhost/api/inventory","GET",env.recepLoc1.cookie),env.loc1Params);
+    expect(dashboardRes.status).toBe(200);
+    const dashboard=(await dashboardRes.json()).dashboard;
+    expect(dashboard.permissions).toMatchObject({canManageProducts:true,canViewCost:false,canManageInventory:false,canViewInventory:false});
+    expect(dashboard.products.find((p:{id:string})=>p.id===createdDTO.product.id)).toMatchObject({priceCents:1200, referenceCostCents:null});
+    const statusRes=await updateProductRoute(jsonReq("http://localhost/api/p","PATCH",env.recepLoc1.cookie,{
+      expectedVersion:createdDTO.product.version,name:"Produto sintético de venda",priceCents:1200,status:"inactive",
+    }),{params:Promise.resolve({organizationSlug:"salao-04f",locationSlug:"matriz",productId:createdDTO.product.id})});
+    expect(statusRes.status).toBe(200);
+    const forbidden=await getInventoryDashboardRoute(jsonReq("http://localhost/api/inventory","GET",env.recepLoc1.cookie),env.loc2Params);
+    expect(forbidden.status).toBe(403);
+  });
 
   it("valida conversão de unidades, custo médio ponderado, redação de custo para recepção, transferência autorizada, inventário e compensação", async () => {
     const env = await setupSalon();

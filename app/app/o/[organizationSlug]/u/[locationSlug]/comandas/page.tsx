@@ -10,7 +10,6 @@ import { checkLocationAccess } from "@/modules/authorization/service";
 import {
   listLocationCommandsPage,
   listOwnProfessionalCommandItems,
-  listProducts,
 } from "@/modules/commands/service";
 import { COMMAND_STATUS_LABELS, uuidParamSchema, type CommandListFilters } from "@/modules/commands/schemas";
 import { resolveCommandPeriod } from "@/modules/commands/period";
@@ -84,10 +83,8 @@ async function CommandsPageContent({
         filters={{}}
         period={period}
         currentMonth={currentMonth}
-        products={[]}
         professionals={[]}
         canManageCommands={false}
-        canManageProducts={false}
         canManageCustomers={false}
       />
     );
@@ -100,18 +97,12 @@ async function CommandsPageContent({
   const filters: CommandListFilters = { search, status, dateFrom: period.from, dateTo: period.to, professionalProfileId };
   const page = typeof query.pagina === "string" ? Number(query.pagina) : 1;
   const pageSize = query.porPagina === "50" ? 50 : 25;
-  const [data, products, professionals] = await Promise.all([
+  const [data, professionals] = await Promise.all([
     listLocationCommandsPage({
       actor,
       organizationSlug,
       locationSlug,
       filters, page, pageSize,
-    }),
-    listProducts({
-      actor,
-      organizationSlug,
-      locationSlug,
-      includeInactive: true,
     }),
     listEligibleProfessionalsForLocation({
       organizationId: scope.organizationId,
@@ -141,10 +132,8 @@ async function CommandsPageContent({
       period={period}
       currentMonth={currentMonth}
       periodError={periodError}
-      products={products}
       professionals={professionalOptions}
       canManageCommands={scope.permissions.includes("commands:manage")}
-      canManageProducts={scope.permissions.includes("products:manage")}
       canManageCustomers={scope.permissions.includes("clients:manage")}
     />
   );
@@ -162,11 +151,7 @@ export default function UnitCommandsPage({
       fallback={
         <div className="space-y-4">
           <Skeleton className="h-10 w-64" />
-          <div className="grid gap-3 sm:grid-cols-3">
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-24 w-full" />
-            <Skeleton className="h-24 w-full" />
-          </div>
+          <Skeleton className="h-16 w-full" />
           <Skeleton className="h-64 w-full" />
         </div>
       }

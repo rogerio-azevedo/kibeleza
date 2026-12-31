@@ -39,6 +39,7 @@ async function ProductsInventoryContent({
   if (
     !scope ||
     (!scope.permissions.includes("products:view") &&
+      !scope.permissions.includes("products:manage") &&
       !scope.permissions.includes("inventory:view") &&
       !scope.permissions.includes("inventory:manage"))
   ) {

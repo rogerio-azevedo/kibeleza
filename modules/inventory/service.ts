@@ -205,7 +205,9 @@ export async function listProductCatalog(params: {
   if (
     !scope ||
     (!scope.permissions.includes("products:view") &&
+      !scope.permissions.includes("products:manage") &&
       !scope.permissions.includes("inventory:view") &&
+      !scope.permissions.includes("inventory:manage") &&
       !scope.permissions.includes("inventory:consume") &&
       !scope.permissions.includes("commands:view"))
   ) {
@@ -2584,6 +2586,7 @@ export async function getInventoryDashboard(params: {
   if (
     !scope ||
     (!scope.permissions.includes("products:view") &&
+      !scope.permissions.includes("products:manage") &&
       !scope.permissions.includes("inventory:view") &&
       !scope.permissions.includes("inventory:manage"))
   ) {

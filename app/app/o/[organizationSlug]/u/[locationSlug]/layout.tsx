@@ -67,6 +67,7 @@ async function UnitShellGuard({
   const canSeeServices = scope.permissions.includes("services:view");
   const canSeeProductsInventory =
     scope.permissions.includes("products:view") ||
+    scope.permissions.includes("products:manage") ||
     scope.permissions.includes("inventory:view") ||
     scope.permissions.includes("inventory:manage");
   const canSeeFiscal =

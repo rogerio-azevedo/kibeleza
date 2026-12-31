@@ -503,9 +503,9 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
     },
     {
       id: "comandas",
-      label: "Comandas e produtos de venda",
+      label: "Comandas",
       description:
-        "Abertura e edição de comandas, catálogo mínimo de produtos vendidos e ajustes autorizados (sem remuneração).",
+        "Abertura e edição de comandas e ajustes autorizados (sem remuneração).",
       permissions: [
         {
           code: "commands:view",
@@ -537,18 +537,6 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
           description:
             "Permite cancelar comandas ainda não encerradas mediante motivo obrigatório.",
         },
-        {
-          code: "products:view",
-          label: "Visualizar produtos de venda",
-          description:
-            "Permite consultar o catálogo mínimo de produtos vendidos ao cliente.",
-        },
-        {
-          code: "products:manage",
-          label: "Gerenciar produtos de venda",
-          description:
-            "Permite cadastrar, editar e inativar produtos vendidos na recepção.",
-        },
       ],
     },
     {
@@ -557,6 +545,18 @@ export const CUSTOM_PROFILE_PERMISSION_GROUPS: readonly PermissionCatalogGroup[]
       description:
         "Separação entre visualização de custo/margem, consumo interno de materiais e administração de estoque por unidade.",
       permissions: [
+        {
+          code: "products:view",
+          label: "Visualizar catálogo de produtos",
+          description:
+            "Permite consultar o catálogo de produtos do salão.",
+        },
+        {
+          code: "products:manage",
+          label: "Gerenciar catálogo de produtos",
+          description:
+            "Permite cadastrar, editar e inativar produtos do salão.",
+        },
         {
           code: "products:cost_view",
           label: "Visualizar custo e margem de produtos",

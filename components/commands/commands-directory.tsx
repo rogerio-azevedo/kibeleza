@@ -2,17 +2,12 @@
 
 import {
   AlertTriangle,
-  Archive,
   ArrowRight,
   CalendarDays,
-  CheckCircle2,
   ChevronLeft,
   ChevronRight,
-  Package,
-  Pencil,
   Plus,
   ReceiptText,
-  RotateCcw,
   Search,
   UserPlus,
   X,
@@ -20,21 +15,11 @@ import {
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useId, useState, useTransition, type FormEvent } from "react";
-import {
-  createProductAction,
-  openCommandAction,
-  updateProductAction,
-} from "@/app/actions/commands";
+import { openCommandAction } from "@/app/actions/commands";
 import { Alert } from "@/components/ui/alert";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
@@ -52,7 +37,6 @@ import {
   type CommandListPageDTO,
   type GroupableAppointmentDTO,
   type OwnCommandItemDTO,
-  type ProductDTO,
 } from "@/modules/commands/schemas";
 import { validCommandDateRange, type CommandPeriod, type CommandPeriodMode } from "@/modules/commands/period";
 import type { CustomerSummaryDTO } from "@/modules/customers/schemas";
@@ -125,12 +109,6 @@ function CommandPeriodFields({
   );
 }
 
-function describePeriod(period: CommandPeriod) {
-  if (period.mode === "all") return "Todo o histórico";
-  const format = (date: string) => date.split("-").reverse().join("/");
-  return `${period.mode === "month" ? "Mês atual · " : ""}${format(period.from)} a ${format(period.to)}`;
-}
-
 export function CommandsDirectory({
   organizationSlug,
   locationSlug,
@@ -145,10 +123,8 @@ export function CommandsDirectory({
   period,
   currentMonth,
   periodError,
-  products,
   professionals,
   canManageCommands,
-  canManageProducts,
   canManageCustomers,
 }: {
   organizationSlug: string;
@@ -164,10 +140,8 @@ export function CommandsDirectory({
   period: CommandPeriod;
   currentMonth: CommandPeriod & { mode: "month" };
   periodError?: string;
-  products: ProductDTO[];
   professionals: CommandListPageDTO["professionalOptions"];
   canManageCommands: boolean;
-  canManageProducts: boolean;
   canManageCustomers: boolean;
 }) {
   const router = useRouter();
@@ -180,19 +154,7 @@ export function CommandsDirectory({
   const quickNameId = useId();
   const quickPhoneId = useId();
   const cmdNotesId = useId();
-  const prodNameId = useId();
-  const prodSkuId = useId();
-  const prodPriceId = useId();
-  const prodDescId = useId();
-
-  const [activeTab, setActiveTab] = useState<"commands" | "products">(
-    "commands",
-  );
   const [filterError, setFilterError] = useState<string | null>(null);
-  const [feedback, setFeedback] = useState<{
-    type: "success" | "error";
-    message: string;
-  } | null>(null);
   const [pending, startTransition] = useTransition();
 
   // Sheet: Nova comanda avulsa
@@ -217,15 +179,6 @@ export function CommandsDirectory({
   const [idempotencyKey, setIdempotencyKey] = useState(
     makeCommandIdempotencyKey,
   );
-
-  // Sheet: Produto de venda
-  const [productSheetOpen, setProductSheetOpen] = useState(false);
-  const [editingProduct, setEditingProduct] = useState<ProductDTO | null>(null);
-  const [prodName, setProdName] = useState("");
-  const [prodSku, setProdSku] = useState("");
-  const [prodPrice, setProdPrice] = useState("");
-  const [prodDesc, setProdDesc] = useState("");
-  const [productError, setProductError] = useState<string | null>(null);
 
   const commands = data.items;
   const { counts } = data;
@@ -504,97 +457,6 @@ export function CommandsDirectory({
     });
   }
 
-  function openNewProductSheet() {
-    setEditingProduct(null);
-    setProdName("");
-    setProdSku("");
-    setProdPrice("");
-    setProdDesc("");
-    setProductError(null);
-    setProductSheetOpen(true);
-  }
-
-  function openEditProductSheet(p: ProductDTO) {
-    setEditingProduct(p);
-    setProdName(p.name);
-    setProdSku(p.sku ?? "");
-    setProdPrice((p.priceCents / 100).toFixed(2).replace(".", ","));
-    setProdDesc(p.description ?? "");
-    setProductError(null);
-    setProductSheetOpen(true);
-  }
-
-  function handleSaveProduct() {
-    setProductError(null);
-    startTransition(async () => {
-      const res = editingProduct
-        ? await updateProductAction({
-            organizationSlug,
-            locationSlug,
-            productId: editingProduct.id,
-            expectedVersion: editingProduct.version,
-            name: prodName.trim(),
-            sku: prodSku.trim() || null,
-            description: prodDesc.trim() || null,
-            priceCents: prodPrice.trim(),
-          })
-        : await createProductAction({
-            organizationSlug,
-            locationSlug,
-            name: prodName.trim(),
-            sku: prodSku.trim() || null,
-            description: prodDesc.trim() || null,
-            priceCents: prodPrice.trim(),
-          });
-
-      if (!res.ok) {
-        setProductError(res.error ?? "Não foi possível salvar o produto.");
-        return;
-      }
-      setProductSheetOpen(false);
-      setFeedback({
-        type: "success",
-        message: editingProduct
-          ? "Produto atualizado no catálogo de venda."
-          : "Produto cadastrado para venda em comandas.",
-      });
-      router.refresh();
-    });
-  }
-
-  function handleToggleProductStatus(p: ProductDTO) {
-    setFeedback(null);
-    const nextStatus = p.status === "active" ? "inactive" : "active";
-    startTransition(async () => {
-      const res = await updateProductAction({
-        organizationSlug,
-        locationSlug,
-        productId: p.id,
-        expectedVersion: p.version,
-        name: p.name,
-        sku: p.sku,
-        description: p.description,
-        priceCents: p.priceCents,
-        status: nextStatus,
-      });
-      if (!res.ok) {
-        setFeedback({
-          type: "error",
-          message: res.error ?? "Não foi possível alterar o status do produto.",
-        });
-        return;
-      }
-      setFeedback({
-        type: "success",
-        message:
-          nextStatus === "inactive"
-            ? `Produto "${p.name}" inativado (histórico em comandas preservado).`
-            : `Produto "${p.name}" reativado para venda.`,
-      });
-      router.refresh();
-    });
-  }
-
   if (isOwnOnly) {
     return (
       <div className="space-y-6">
@@ -656,76 +518,19 @@ export function CommandsDirectory({
 
   return (
     <div className="space-y-3">
-      {/* Cabeçalho compacto, abas e ação principal na mesma linha quando houver espaço. */}
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-b border-border pb-2">
-        <h1 className="order-1 shrink-0 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
+      <div className="flex items-center justify-between gap-2">
+        <h1 className="min-w-0 text-xl font-semibold tracking-tight text-foreground md:text-2xl">
           Comandas
         </h1>
-
-        <div
-          role="tablist"
-          aria-label="Seções de comandas"
-          className="order-3 flex w-full flex-wrap gap-1 md:order-2 md:w-auto"
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "commands"}
-            onClick={() => setActiveTab("commands")}
-            className={cn(
-              "inline-flex min-h-11 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9",
-              activeTab === "commands"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-foreground hover:bg-secondary",
-            )}
-          >
-            <ReceiptText className="h-4 w-4" aria-hidden="true" />
-            Comandas ({counts.all.toLocaleString("pt-BR")})
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={activeTab === "products"}
-            onClick={() => setActiveTab("products")}
-            className={cn(
-              "inline-flex min-h-11 items-center gap-1.5 rounded-[8px] px-3 text-sm font-medium transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring md:min-h-9",
-              activeTab === "products"
-                ? "bg-primary text-primary-foreground"
-                : "bg-muted text-foreground hover:bg-secondary",
-            )}
-          >
-            <Package className="h-4 w-4" aria-hidden="true" />
-            Produtos de venda ({products.length})
-          </button>
-        </div>
-
-        <div className="order-2 ml-auto flex flex-wrap items-center gap-2 md:order-3">
-          {canManageProducts && activeTab === "products" ? (
-            <Button variant="primary" size="sm" className="min-h-11 md:min-h-9" onClick={openNewProductSheet}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Novo produto de venda
-            </Button>
-          ) : null}
-          {canManageCommands && activeTab === "commands" ? (
-            <Button variant="primary" size="sm" className="min-h-11 md:min-h-9" onClick={openNewCommandSheet}>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              Nova comanda avulsa
-            </Button>
-          ) : null}
-        </div>
+        {canManageCommands ? (
+          <Button variant="primary" size="sm" className="min-h-11 shrink-0 md:min-h-9" onClick={openNewCommandSheet}>
+            <Plus className="h-4 w-4" aria-hidden="true" />
+            Nova comanda
+          </Button>
+        ) : null}
       </div>
 
-      {feedback ? (
-        <Alert
-          variant={feedback.type === "success" ? "success" : "destructive"}
-        >
-          {feedback.message}
-        </Alert>
-      ) : null}
-
-      {activeTab === "commands" ? (
-        <>
-          {/* Filtros e indicadores do período em uma única barra compacta. */}
+          {/* Filtros da lista */}
           <Card>
             <CardContent className="p-2.5 md:p-3">
               <form key={JSON.stringify(filters)} onSubmit={handleFilterSubmit}>
@@ -759,13 +564,11 @@ export function CommandsDirectory({
                     onChange={(e) => e.currentTarget.form?.requestSubmit()}
                     className={cn(selectClassName, filterControlClassName)}
                   >
-                    <option value="all">Todas as situações</option>
-                    <option value="open">Abertas</option>
-                    <option value="ready_for_payment">
-                      Prontas para receber
-                    </option>
-                    <option value="closed">Encerradas</option>
-                    <option value="cancelled">Canceladas</option>
+                    <option value="all">Todas ({counts.all.toLocaleString("pt-BR")})</option>
+                    <option value="open">Abertas ({counts.open.toLocaleString("pt-BR")})</option>
+                    <option value="ready_for_payment">Prontas para receber ({counts.ready_for_payment.toLocaleString("pt-BR")})</option>
+                    <option value="closed">Encerradas ({counts.closed.toLocaleString("pt-BR")})</option>
+                    <option value="cancelled">Canceladas ({counts.cancelled.toLocaleString("pt-BR")})</option>
                   </select>
                 </Field>
 
@@ -793,41 +596,25 @@ export function CommandsDirectory({
                     ))}
                   </select>
                 </Field>
-                <Button type="submit" variant="outline" size="sm" className="min-h-11 md:min-h-9">
-                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
-                  Buscar
-                </Button>
-              </div>
-
-              <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/70 pt-2">
-                <p className="text-xs text-muted-foreground" aria-live="polite">
-                  Exibindo: <strong className="font-medium text-foreground">{describePeriod(period)}</strong>
-                </p>
-                <dl aria-label="Resumo das comandas no período" className="flex flex-wrap items-center gap-1.5 text-xs">
-                  <div className="inline-flex items-center gap-1 rounded-full border border-info-border bg-info-surface px-2 py-0.5 text-info">
-                    <dt>Abertas</dt>
-                    <dd className="font-semibold tabular-nums">{counts.open.toLocaleString("pt-BR")}</dd>
-                  </div>
-                  <div className="inline-flex items-center gap-1 rounded-full border border-warning-border bg-warning-surface px-2 py-0.5 text-warning">
-                    <dt>Prontas para receber</dt>
-                    <dd className="font-semibold tabular-nums">{counts.ready_for_payment.toLocaleString("pt-BR")}</dd>
-                  </div>
-                  <div className="inline-flex items-center gap-1 rounded-full border border-success-border bg-success-surface px-2 py-0.5 text-success">
-                    <dt>Encerradas</dt>
-                    <dd className="font-semibold tabular-nums">{counts.closed.toLocaleString("pt-BR")}</dd>
-                  </div>
-                </dl>
-                {(search || statusFilter !== "all" || period.mode !== "month" || profFilter || filterError || periodError) ? (
-                  <Link
-                    href={buildUrl({ search: "", status: "all", periodMode: "month", professionalProfileId: "", page: 1 })}
-                    onClick={() => setFilterError(null)}
-                    className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "ml-auto min-h-11 md:min-h-8 px-2")}
-                    scroll={false}
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    Restaurar mês atual
-                  </Link>
-                ) : null}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button type="submit" variant="outline" size="sm" className="min-h-11 md:min-h-9">
+                    <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                    Buscar
+                  </Button>
+                  {(search || statusFilter !== "all" || period.mode !== "month" || profFilter || filterError || periodError) ? (
+                    <Link
+                      href={buildUrl({ search: "", status: "all", periodMode: "month", professionalProfileId: "", page: 1 })}
+                      onClick={() => setFilterError(null)}
+                      className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "min-h-11 px-2 md:min-h-9")}
+                      scroll={false}
+                      aria-label="Limpar filtros e restaurar mês atual"
+                      title="Limpar filtros e restaurar mês atual"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      Limpar
+                    </Link>
+                  ) : null}
+                </div>
               </div>
               </form>
             </CardContent>
@@ -863,64 +650,67 @@ export function CommandsDirectory({
             />
           ) : (
             <>
-            <Card className="hidden overflow-hidden md:block">
-              <div className="border-b border-border bg-muted/30 px-3 py-1.5">
-                {renderPaginationBar()}
-              </div>
-              <Table aria-label="Lista de comandas">
+            <Card className="overflow-hidden">
+              <Table aria-label="Lista de comandas" className="table-fixed md:table-auto">
                 <TableHeader>
                   <TableRow className="hover:bg-transparent">
-                    <TableHead className="px-3">Comanda</TableHead>
-                    <TableHead className="px-3">Cliente</TableHead>
-                    <TableHead className="px-3">Situação / Origem</TableHead>
-                    <TableHead className="px-3">Profissionais</TableHead>
-                    <TableHead className="px-3">Abertura</TableHead>
-                    <TableHead className="px-3 text-right">Itens</TableHead>
-                    <TableHead className="px-3 text-right">Total líquido</TableHead>
-                    <TableHead className="px-3 text-right">Ações</TableHead>
+                    <TableHead className="hidden px-3 md:table-cell">Comanda</TableHead>
+                    <TableHead className="w-[44%] px-2 md:w-auto md:px-3">Cliente</TableHead>
+                    <TableHead className="w-[31%] px-2 md:w-auto md:px-3"><span className="md:hidden">Situação</span><span className="hidden md:inline">Situação / Origem</span></TableHead>
+                    <TableHead className="hidden px-3 md:table-cell">Profissionais</TableHead>
+                    <TableHead className="hidden px-3 md:table-cell">Abertura</TableHead>
+                    <TableHead className="hidden px-3 text-right md:table-cell">Itens</TableHead>
+                    <TableHead className="w-[25%] px-2 text-right md:w-auto md:px-3"><span className="md:hidden">Total</span><span className="hidden md:inline">Total líquido</span></TableHead>
+                    <TableHead className="hidden px-3 text-right md:table-cell">Ações</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
                   {commands.map((cmd) => (
                     <TableRow key={cmd.id}>
-                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                      <TableCell className="hidden px-3 py-1.5 whitespace-nowrap md:table-cell">
                         <span className="font-semibold tabular-nums">#{cmd.commandNumber}</span>
                         {cmd.legacyCommandCode && String(cmd.commandNumber) !== cmd.legacyCommandCode ? (
                           <p className="text-[11px] text-muted-foreground">Legado: {cmd.legacyCommandCode}</p>
                         ) : null}
                       </TableCell>
-                      <TableCell className="px-3 py-1.5 min-w-[140px] max-w-[240px]">
-                        <Link href={`${unitBase}/comandas/${cmd.id}`} className="block font-medium hover:underline hover:text-primary">
-                          {cmd.customerName}
+                      <TableCell className="px-2 py-1.5 md:min-w-[140px] md:max-w-[240px] md:px-3">
+                        <Link href={`${unitBase}/comandas/${cmd.id}`} className="block min-h-11 font-medium hover:underline hover:text-primary md:min-h-0" aria-label={`Abrir comanda ${cmd.commandNumber} de ${cmd.customerName}`}>
+                          <span className="block break-words">{cmd.customerName}</span>
+                          <span className="block text-xs font-normal text-muted-foreground md:hidden">
+                            #{cmd.commandNumber} · {formatDateTimePtBr(cmd.openedAt, locationTimezone)}
+                          </span>
+                          {cmd.legacyCommandCode && String(cmd.commandNumber) !== cmd.legacyCommandCode ? (
+                            <span className="block text-[11px] text-muted-foreground md:hidden">Legado: {cmd.legacyCommandCode}</span>
+                          ) : null}
                         </Link>
                         {cmd.customerPhoneDisplay ? <p className="text-xs text-muted-foreground">{cmd.customerPhoneDisplay}</p> : null}
                       </TableCell>
-                      <TableCell className="px-3 py-1.5">
+                      <TableCell className="px-2 py-1.5 md:px-3">
                         <div className="flex flex-wrap gap-1">
-                          <Badge variant={commandStatusVariant(cmd.status)}>{COMMAND_STATUS_LABELS[cmd.status]}</Badge>
+                          <Badge className="max-w-full whitespace-normal px-1.5 md:px-2.5" variant={commandStatusVariant(cmd.status)}>{COMMAND_STATUS_LABELS[cmd.status]}</Badge>
                           <Badge variant="outline">{COMMAND_ORIGIN_LABELS[cmd.originType]}</Badge>
                           {cmd.unperformedServicesCount > 0 && cmd.status !== "cancelled" ? (
-                            <Badge variant="warning">
+                            <Badge variant="warning" className="max-w-full whitespace-normal px-1.5 md:px-2.5">
                               <AlertTriangle className="h-3 w-3" aria-hidden="true" />
                               {cmd.unperformedServicesCount} não realizado(s)
                             </Badge>
                           ) : null}
                         </div>
                       </TableCell>
-                      <TableCell className="px-3 py-1.5 min-w-[120px] max-w-[230px] text-xs text-muted-foreground">
+                      <TableCell className="hidden min-w-[120px] max-w-[230px] px-3 py-1.5 text-xs text-muted-foreground md:table-cell">
                         {cmd.professionalNames.join(", ") || "—"}
                       </TableCell>
-                      <TableCell className="px-3 py-1.5 whitespace-nowrap text-xs text-muted-foreground">
+                      <TableCell className="hidden px-3 py-1.5 whitespace-nowrap text-xs text-muted-foreground md:table-cell">
                         {formatDateTimePtBr(cmd.openedAt, locationTimezone)}
                       </TableCell>
-                      <TableCell className="px-3 py-1.5 text-right tabular-nums">{cmd.activeItemsCount}</TableCell>
-                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap">
+                      <TableCell className="hidden px-3 py-1.5 text-right tabular-nums md:table-cell">{cmd.activeItemsCount}</TableCell>
+                      <TableCell className="px-2 py-1.5 text-right md:whitespace-nowrap md:px-3">
                         <span className="font-semibold tabular-nums">{formatCurrencyCentsPtBr(cmd.netTotalCents)}</span>
                         {cmd.totalDiscountCents > 0 ? (
                           <p className="text-[11px] text-success">Desconto: {formatCurrencyCentsPtBr(cmd.totalDiscountCents)}</p>
                         ) : null}
                       </TableCell>
-                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap w-[1%]">
+                      <TableCell className="hidden w-[1%] px-3 py-1.5 text-right whitespace-nowrap md:table-cell">
                         <Link href={`${unitBase}/comandas/${cmd.id}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "min-h-8 h-8 px-2.5")} aria-label={`Abrir comanda ${cmd.commandNumber}`}>
                           Abrir
                           <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
@@ -932,218 +722,8 @@ export function CommandsDirectory({
               </Table>
               {renderPaginationBar("border-t border-border bg-muted/30 px-3 py-1.5")}
             </Card>
-            {/* Cards empilhados no mobile, como em Clientes. */}
-            <div className="space-y-2.5 md:hidden">
-              {renderPaginationBar("pb-1")}
-              {commands.map((cmd) => (
-                <Card
-                  key={cmd.id}
-                  className="transition-colors hover:border-primary/45"
-                >
-                  <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0 space-y-1.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-base font-semibold text-foreground">
-                          Comanda #{cmd.commandNumber}
-                        </span>
-                        {cmd.legacyCommandCode && String(cmd.commandNumber) !== cmd.legacyCommandCode ? (
-                          <span className="text-xs text-muted-foreground">Legado: {cmd.legacyCommandCode}</span>
-                        ) : null}
-                        <Badge variant={commandStatusVariant(cmd.status)}>
-                          {COMMAND_STATUS_LABELS[cmd.status]}
-                        </Badge>
-                        <Badge variant="outline">
-                          {COMMAND_ORIGIN_LABELS[cmd.originType]}
-                        </Badge>
-                        {cmd.unperformedServicesCount > 0 &&
-                        cmd.status !== "cancelled" ? (
-                          <Badge variant="warning">
-                            <AlertTriangle
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
-                            {cmd.unperformedServicesCount} não realizado(s)
-                          </Badge>
-                        ) : null}
-                      </div>
-
-                      <p className="text-sm font-medium text-foreground truncate">
-                        {cmd.customerName}
-                        {cmd.customerPhoneDisplay ? (
-                          <span className="ml-2 text-xs font-normal text-muted-foreground">
-                            {cmd.customerPhoneDisplay}
-                          </span>
-                        ) : null}
-                      </p>
-
-                      <p className="text-xs text-muted-foreground">
-                        Aberta em{" "}
-                        {formatDateTimePtBr(cmd.openedAt, locationTimezone)} ·{" "}
-                        {cmd.activeItemsCount} item(ns)
-                        {cmd.professionalNames.length > 0
-                          ? ` · ${cmd.professionalNames.join(", ")}`
-                          : ""}
-                      </p>
-                    </div>
-
-                    <div className="flex items-center justify-between gap-4 border-t border-border/70 pt-3 sm:border-t-0 sm:pt-0">
-                      <div className="text-left sm:text-right">
-                        <p className="text-xs text-muted-foreground">
-                          Total líquido
-                        </p>
-                        <p className="text-lg font-semibold text-foreground">
-                          {formatCurrencyCentsPtBr(cmd.netTotalCents)}
-                        </p>
-                        {cmd.totalDiscountCents > 0 ? (
-                          <p className="text-[11px] text-success">
-                            Desconto:{" "}
-                            {formatCurrencyCentsPtBr(cmd.totalDiscountCents)}
-                          </p>
-                        ) : null}
-                      </div>
-
-                      <Link
-                        href={`${unitBase}/comandas/${cmd.id}`}
-                        className={buttonVariants({
-                          variant: "outline",
-                          size: "sm",
-                        })}
-                      >
-                        Abrir
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Link>
-                    </div>
-                  </CardContent>
-                </Card>
-              ))}
-              {renderPaginationBar("pt-2")}
-            </div>
             </>
           )}
-        </>
-      ) : (
-        /* ABA PRODUTOS DE VENDA */
-        <div className="space-y-4">
-          <Alert variant="info" title="Produtos vendidos ao cliente (catálogo mínimo)">
-            Estes itens representam produtos comercializados na recepção (ex.:
-            shampoos, máscaras, óleos). Material de consumo interno do salão e
-            baixa física de estoque pertencem a uma fase própria futura.
-          </Alert>
-
-          {products.length === 0 ? (
-            <EmptyState
-              icon={<Package className="h-5 w-5" aria-hidden="true" />}
-              title="Nenhum produto de venda cadastrado"
-              description="Cadastre produtos para incluí-los rapidamente nas comandas das clientes."
-              action={
-                canManageProducts ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={openNewProductSheet}
-                  >
-                    <Plus className="h-4 w-4" aria-hidden="true" />
-                    Cadastrar produto
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : (
-            <Card>
-              <CardHeader>
-                <CardTitle className="text-base">
-                  Catálogo de produtos para venda
-                </CardTitle>
-                <CardDescription>
-                  Preços cadastrados em reais (armazenados em centavos
-                  inteiros). Inativar um produto preserva comandas anteriores.
-                </CardDescription>
-              </CardHeader>
-              <CardContent className="divide-y divide-border p-0">
-                {products.map((prod) => (
-                  <div
-                    key={prod.id}
-                    className="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-medium text-foreground">
-                          {prod.name}
-                        </span>
-                        {prod.sku ? (
-                          <Badge variant="outline">SKU {prod.sku}</Badge>
-                        ) : null}
-                        {prod.status === "active" ? (
-                          <Badge variant="success">
-                            <CheckCircle2
-                              className="h-3 w-3"
-                              aria-hidden="true"
-                            />
-                            Ativo
-                          </Badge>
-                        ) : (
-                          <Badge variant="outline">
-                            <Archive className="h-3 w-3" aria-hidden="true" />
-                            Inativo
-                          </Badge>
-                        )}
-                      </div>
-                      {prod.description ? (
-                        <p className="text-xs text-muted-foreground">
-                          {prod.description}
-                        </p>
-                      ) : null}
-                    </div>
-
-                    <div className="flex items-center gap-2">
-                      <span className="text-sm font-semibold text-foreground mr-2">
-                        {formatCurrencyCentsPtBr(prod.priceCents)}
-                      </span>
-                      {canManageProducts ? (
-                        <>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={pending}
-                            onClick={() => openEditProductSheet(prod)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            Editar
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={pending}
-                            onClick={() => handleToggleProductStatus(prod)}
-                          >
-                            {prod.status === "active" ? (
-                              <>
-                                <Archive
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                                Inativar
-                              </>
-                            ) : (
-                              <>
-                                <RotateCcw
-                                  className="h-3.5 w-3.5"
-                                  aria-hidden="true"
-                                />
-                                Reativar
-                              </>
-                            )}
-                          </Button>
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                ))}
-              </CardContent>
-            </Card>
-          )}
-        </div>
-      )}
 
       {/* Sheet: Nova comanda avulsa */}
       <Sheet
@@ -1347,77 +927,6 @@ export function CommandsDirectory({
         </div>
       </Sheet>
 
-      {/* Sheet: Cadastro/Edição de Produto de venda */}
-      <Sheet
-        open={productSheetOpen}
-        onOpenChange={setProductSheetOpen}
-        size="sm"
-        title={editingProduct ? "Editar produto de venda" : "Novo produto de venda"}
-        description="Cadastro mínimo de produto comercializado para clientes na comanda."
-      >
-        <div className="space-y-4">
-          {productError ? (
-            <Alert variant="destructive">{productError}</Alert>
-          ) : null}
-
-          <Field label="Nome do produto" htmlFor={prodNameId} required>
-            <Input
-              id={prodNameId}
-              type="text"
-              autoComplete="off"
-              placeholder="Ex.: Shampoo Hidratante 300ml"
-              value={prodName}
-              onChange={(e) => setProdName(e.target.value)}
-            />
-          </Field>
-
-          <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="SKU (opcional)" htmlFor={prodSkuId}>
-              <Input
-                id={prodSkuId}
-                type="text"
-                autoComplete="off"
-                placeholder="Ex.: PROD-001"
-                value={prodSku}
-                onChange={(e) => setProdSku(e.target.value)}
-              />
-            </Field>
-
-            <Field label="Preço de venda (R$)" htmlFor={prodPriceId} required>
-              <Input
-                id={prodPriceId}
-                type="text"
-                inputMode="decimal"
-                autoComplete="off"
-                placeholder="89,90"
-                value={prodPrice}
-                onChange={(e) => setProdPrice(e.target.value)}
-              />
-            </Field>
-          </div>
-
-          <Field label="Descrição (opcional)" htmlFor={prodDescId}>
-            <Input
-              id={prodDescId}
-              type="text"
-              autoComplete="off"
-              value={prodDesc}
-              onChange={(e) => setProdDesc(e.target.value)}
-            />
-          </Field>
-
-          <Button
-            type="button"
-            variant="primary"
-            size="md"
-            className="w-full"
-            disabled={pending}
-            onClick={handleSaveProduct}
-          >
-            {pending ? "Salvando..." : "Salvar produto"}
-          </Button>
-        </div>
-      </Sheet>
     </div>
   );
 }
