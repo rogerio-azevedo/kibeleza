@@ -1,5 +1,6 @@
 import "server-only";
 import { createHash } from "node:crypto";
+import {assertPackageAppointmentOpeningTx} from "@/modules/package-balances/operational-service";
 import { hasProtectedLegacyReference, inspectLegacyCutoverGroup, assertExactCutoverGroup, isMirrorFiscalAppointment } from "./legacy-cutover";
 import { and, asc, count, desc, eq, exists, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
@@ -1563,7 +1564,7 @@ export async function openCommand(params: {
   const db = getDb();
 
   // Deduplicação rápida por idempotencyKey antes da transação
-  if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover) {
+  if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover && !parsed.data.packageAppointmentApprovalId) {
     const [existing] = await db
       .select({ id: commands.id })
       .from(commands)
@@ -1589,7 +1590,7 @@ export async function openCommand(params: {
 
   try {
     const result = await db.transaction(async (tx) => {
-      if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover) {
+      if (parsed.data.idempotencyKey && !parsed.data.confirmLegacyCutover && !parsed.data.packageAppointmentApprovalId) {
         const [existingInTx] = await tx
           .select({ id: commands.id })
           .from(commands)
@@ -1611,6 +1612,10 @@ export async function openCommand(params: {
       let adoptedSourceStatus: "open"|"closed"|null = null;
       let adoptedSnapshot: string | null = null;
       const adoptedItems = new Map<string,string>();
+      if(parsed.data.packageAppointmentApprovalId){
+        if(parsed.data.confirmLegacyCutover||uniqueApptIds.length!==1)throw new DomainError("CONFLICT","Aprovação de pacote exige um único atendimento, sem comanda histórica.");
+        await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`migration_05b:${scope.organizationId}`}))`);
+      }
       if(parsed.data.confirmLegacyCutover){
         if(uniqueApptIds.length===0)throw new DomainError("VALIDATION_ERROR","Selecione a comanda legada na agenda.");
         // Same tenant lock as 05B importer: no history import may race an adoption.
@@ -1668,6 +1673,9 @@ export async function openCommand(params: {
           );
         }
 
+        if(parsed.data.packageAppointmentApprovalId){
+          await assertPackageAppointmentOpeningTx(tx,scope,lockedRows[0]!.id,parsed.data.packageAppointmentApprovalId);
+        }
         if(parsed.data.confirmLegacyCutover){
           const code=lockedRows[0]?.legacyCommandCode;
           if(!code||lockedRows.some(a=>!a.isLegacyImport||a.legacyCommandCode!==code||a.locationId!==scope.locationId))throw new DomainError("CONFLICT","A confirmação de corte exige um único código oficial na unidade.");
@@ -1712,7 +1720,7 @@ export async function openCommand(params: {
               "Agendamentos cancelados ou com ausência não podem ser vinculados a uma comanda.",
             );
           }
-          if (hasProtectedLegacyReference(a) && !adoptedItems.has(a.id)) {
+          if (hasProtectedLegacyReference(a) && !adoptedItems.has(a.id) && !parsed.data.packageAppointmentApprovalId) {
             throw new DomainError(
               "CONFLICT",
               "Este agendamento importado do legado já possui referência de comanda/pacote no AppBeleza e está protegido contra duplicação de faturamento.",
@@ -1903,6 +1911,7 @@ export async function openCommand(params: {
           fiscalSuppressedForCutover: Boolean(adoptedCode),
           legacyCutoverSourceStatus: adoptedSourceStatus,
           legacyCutoverSnapshotSha256: adoptedSnapshot,
+          packageAppointmentApprovalId:parsed.data.packageAppointmentApprovalId??null,
         },
       });
 
@@ -1948,7 +1957,7 @@ export async function openCommand(params: {
     if (
       pgErr.code === "23505" &&
       pgErr.constraint === "commands_org_loc_idempotency_uidx" &&
-      parsed.data.idempotencyKey
+      parsed.data.idempotencyKey && !parsed.data.packageAppointmentApprovalId
     ) {
       const [existing] = await db
         .select({ id: commands.id })

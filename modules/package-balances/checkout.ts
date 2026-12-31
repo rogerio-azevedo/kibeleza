@@ -6,6 +6,7 @@ import * as s from "@/db/schema";
 import {DomainError} from "@/lib/errors";
 import {computeCommandTotals} from "@/lib/money";
 import {assertPackagePilot,lockPackageBalanceTx,redeemPackageSessionTx,reversePackageSessionTx,requirePackageActorTx,type PackageTx,type PackageScope} from "./redemption-core";
+import {readPackageAppointmentApproval} from "./operational-service";
 import {recordPackageCommissionTx} from "./paid-allocation";
 
 export const packageSelectionsSchema=z.array(z.object({commandItemId:z.uuid(),eligibilityId:z.uuid(),expectedItemQuantity:z.number().int().min(1).max(100),expectedLegacyPackageRef:z.string().max(120).nullable().optional(),reason:z.string().trim().min(8).max(240)}).strict()).max(100);
@@ -31,8 +32,18 @@ export async function verifyPackageCheckoutRetryTx(tx:PackageTx,scope:PackageSco
 export async function applyPackageCheckoutTx(tx:PackageTx,scope:PackageScope,command:Cmd,selections:Selection[],checkoutKey:string|undefined,expectedPayableCents:number|undefined,closedDateIso:string,now:Date){
   const prior=await packageReceiptSelectionsTx(tx,scope,command.id);
   gate(prior.length===0,"Comanda com resgate prévio fora do fechamento; revisão obrigatória.");
+  // A legacy package marker MUST NOT ever fall through to normal paid checkout.
+  // Even if the pilot was disabled after opening, block until reviewed.
+  const linked=await tx.select({a:s.appointments,itemId:s.commandItems.id,itemStatus:s.commandItems.status}).from(s.commandItems).innerJoin(s.appointments,and(eq(s.appointments.organizationId,s.commandItems.organizationId),eq(s.appointments.id,s.commandItems.appointmentId))).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.locationId,scope.locationId),eq(s.commandItems.commandId,command.id)));
+  const [loc]=await tx.select({timezone:s.locations.timezone}).from(s.locations).where(and(eq(s.locations.organizationId,scope.organizationId),eq(s.locations.id,scope.locationId)));
+  for(const {a,itemId,itemStatus} of linked){
+    if(!a.legacyPackageRef)continue;
+    const approval=loc&&await readPackageAppointmentApproval(tx,{...scope,locationTimezone:loc.timezone},a);
+    gate(itemStatus==="active"&&approval&&selections.some(sel=>sel.commandItemId===itemId&&sel.eligibilityId===approval.eligibilityId&&sel.expectedLegacyPackageRef===a.legacyPackageRef),"Atendimento de pacote protegido: confirme a venda aprovada; não cobrar normalmente.");
+  }
   if(!selections.length)return {command,coveredCount:0};
   assertPackagePilot(scope);await requirePackageActorTx(tx,scope,"commands:close");
+  gate(!command.isLegacyImport&&command.legacyCommandCode===null,"Comanda histórica ou espelhada não pode consumir novamente pacote.");
   gate(checkoutKey&&expectedPayableCents!==undefined&&new Set(selections.map(x=>x.commandItemId)).size===selections.length,"Seleção explícita, total esperado e chave de fechamento obrigatórios.");
   gate(command.globalDiscountCents===0&&command.globalSurchargeCents===0,"Comanda de pacote com desconto/acréscimo global exige revisão separada.");
   const active=await tx.select().from(s.commandItems).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.locationId,scope.locationId),eq(s.commandItems.commandId,command.id),eq(s.commandItems.status,"active"))).for("update");

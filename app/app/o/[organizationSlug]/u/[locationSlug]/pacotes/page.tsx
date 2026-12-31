@@ -11,12 +11,15 @@ import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
+import {PackageSetupManager} from "@/components/packages/package-setup-manager";
+import {getPackageSetupData} from "@/modules/package-balances/operational-service";
+import {packageRedemptionPilotEnabled} from "@/modules/package-balances/redemption-core";
 import { formatCurrencyCentsPtBr } from "@/lib/money";
 export const instant=false;
 export const metadata={title:"Pacotes e combos"};
 type Props={
   params:Promise<{organizationSlug:string;locationSlug:string}>;
-  searchParams:Promise<{tab?:string;q?:string;all?:string;page?:string}>;
+  searchParams:Promise<{tab?:string;q?:string;all?:string;page?:string;config?:string}>;
 };
 async function Catalog({params,searchParams}:Props){
   const [{organizationSlug,locationSlug},sp]=await Promise.all([params,searchParams]);
@@ -27,6 +30,8 @@ async function Catalog({params,searchParams}:Props){
   if(!scope) return <AccessDeniedView title="Acesso negado ao catálogo" description="Seu perfil não pode consultar os serviços desta unidade."/>;
   const customerAccess=scope.permissions.includes("clients:view")&&scope.permissions.includes("operations:view");
   const sold=sp.tab==="vendidos";
+  const canConfigure=packageRedemptionPilotEnabled(scope)&&scope.permissions.includes("services:manage")&&scope.roles.some(r=>r==="proprietario"||r==="gestor");
+  const config=sold&&canConfigure&&sp.config?await getPackageSetupData({actor,organizationSlug,locationSlug,balanceId:sp.config}):null;
   if(sold&&!customerAccess)return <AccessDeniedView title="Acesso negado" description="Seu perfil não pode consultar pacotes dos clientes nesta unidade."/>;
   const catalog=!sold?await listLegacyPackageCatalog({actor,organizationSlug,locationSlug}):[];
   const search=(sp.q??"").trim().slice(0,100),remainingOnly=sp.all!=="1";
@@ -38,7 +43,7 @@ async function Catalog({params,searchParams}:Props){
     return base+"/pacotes?"+query.toString();
   }
   return <div className="space-y-3">
-    <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="text-2xl font-semibold">Pacotes e combos</h1><Badge variant="secondary">Consulta histórica</Badge></div>
+    <div className="flex flex-wrap items-center justify-between gap-2"><h1 className="text-2xl font-semibold">Pacotes e combos</h1><Badge variant="secondary">{canConfigure?"Piloto de gestão":"Consulta histórica"}</Badge></div>
     <nav className="flex flex-wrap gap-2 border-b pb-2" aria-label="Pacotes e combos">
       <Link className={buttonVariants({variant:sold?"outline":"primary",size:"sm"})} href={base+"/pacotes"} aria-current={!sold?"page":undefined}>Catálogo</Link>
       {customerAccess?<Link className={buttonVariants({variant:sold?"primary":"outline",size:"sm"})} href={base+"/pacotes?tab=vendidos"} aria-current={sold?"page":undefined}>Pacotes dos clientes</Link>:null}
@@ -59,20 +64,21 @@ async function Catalog({params,searchParams}:Props){
         <Button type="submit" size="sm">Buscar</Button>
         {(search||!remainingOnly)?<Link className={buttonVariants({variant:"outline",size:"sm"})} href={base+"/pacotes?tab=vendidos"}>Limpar</Link>:null}
       </form>
-      <p className="text-xs text-muted-foreground">{balances.total} venda(s) registrada(s) · {remainingOnly?"Somente com sessão restante":"Todas"} · saldo de origem, resgate indisponível.</p>
+      <p className="text-xs text-muted-foreground">{balances.total} venda(s) registrada(s) · {remainingOnly?"Somente com sessão restante":"Todas"} · saldo disponível de sessões.</p>
+      {config?<PackageSetupManager key={config.id} organizationSlug={organizationSlug} locationSlug={locationSlug} data={config}/>:null}
       {balances.rows.length===0?<p className="text-sm text-muted-foreground">Nenhum pacote encontrado.</p>:
         <div className="rounded-lg border bg-card"><Table aria-label="Pacotes vendidos" className="table-fixed md:table-auto"><TableHeader><TableRow>
           <TableHead className="w-[49%] md:w-auto">Cliente / pacote</TableHead>
           <TableHead className="md:hidden">Sessões / validade</TableHead>
           <TableHead className="hidden md:table-cell text-right">Contratadas</TableHead>
           <TableHead className="hidden md:table-cell text-right">Usadas</TableHead>
-          <TableHead className="hidden md:table-cell text-right">Restantes</TableHead>
+          <TableHead className="hidden md:table-cell text-right">Disponíveis</TableHead>
           <TableHead className="hidden md:table-cell">Validade / status</TableHead>
         </TableRow></TableHeader>
           <TableBody>{balances.rows.map(row=><TableRow key={row.id}>
-            <TableCell className="align-top break-words"><Link className="inline-block min-h-8 font-medium text-primary hover:underline" href={`${base}/clientes/${row.customerId}`}>{row.customerName}</Link><p className="text-xs text-muted-foreground break-words">{row.description}</p></TableCell>
+            <TableCell className="align-top break-words"><Link className="inline-block min-h-8 font-medium text-primary hover:underline" href={`${base}/clientes/${row.customerId}`}>{row.customerName}</Link><p className="text-xs text-muted-foreground break-words">{row.description}</p>{canConfigure?<Link className={buttonVariants({variant:"outline",size:"sm",className:"mt-1"})} href={base+`/pacotes?tab=vendidos&config=${row.id}`}>Configurar</Link>:null}</TableCell>
             <TableCell className="md:hidden align-top text-xs">
-              <p className="font-semibold tabular-nums">{row.remainingSessions} restantes</p>
+              <p className="font-semibold tabular-nums">{row.remainingSessions} disponíveis</p>
               <p className="tabular-nums text-muted-foreground">{row.usedSessions}/{row.totalSessions} usadas</p>
               <p className="mt-1">{formatPackageExpiry(row)}</p>
               <Badge className="whitespace-normal" variant={row.balanceStatus==="balance_recorded"?"secondary":"warning"}>{PACKAGE_BALANCE_STATUS_LABELS[row.balanceStatus]}</Badge>

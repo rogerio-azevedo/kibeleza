@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gt, ilike, inArray, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, inArray, or, sql } from "drizzle-orm";
 import { getDb } from "@/db";
 import { appointments, customerProfiles, persons, legacyPackageBalances, legacyPackageCatalog } from "@/db/schema";
 import { getTodayIsoInTimeZone, utcToZonedDateMinute } from "@/lib/time-slots";
@@ -10,6 +10,9 @@ import { DomainError } from "@/lib/errors";
 import { z } from "zod";
 
 type Context={actor:AuthenticatedActor;organizationSlug:string;locationSlug:string};
+// Historical opening position remains untouched. Operational movement is count only.
+const operationalRemaining=sql<number>`${legacyPackageBalances.remainingSessions} - coalesce((select sum(case when r.event_type='redeem' then r.sessions else -r.sessions end) from package_session_ledger r where r.organization_id=${legacyPackageBalances.organizationId} and r.location_id=${legacyPackageBalances.locationId} and r.balance_id=${legacyPackageBalances.id}),0)::int`.mapWith(Number);
+const operationalUsed=sql<number>`${legacyPackageBalances.totalSessions}-(${operationalRemaining})`.mapWith(Number);
 export async function listCustomerPackageBalances(params:Context & {customerProfileId:string}){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"clients:view"});
   const id=z.uuid().safeParse(params.customerProfileId);
@@ -17,7 +20,7 @@ export async function listCustomerPackageBalances(params:Context & {customerProf
   const db=getDb();
   const [customer]=await db.select({id:customerProfiles.id}).from(customerProfiles).where(and(eq(customerProfiles.organizationId,scope.organizationId),eq(customerProfiles.id,id.data)));
   if(!customer) throw new DomainError("NOT_FOUND","Cliente não encontrado neste salão.");
-  return db.select({id:legacyPackageBalances.id,description:legacyPackageBalances.description,totalSessions:legacyPackageBalances.totalSessions,usedSessions:legacyPackageBalances.usedSessions,remainingSessions:legacyPackageBalances.remainingSessions,creditCents:legacyPackageBalances.creditCents,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus}).from(legacyPackageBalances).where(and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,customer.id))).orderBy(asc(legacyPackageBalances.description),asc(legacyPackageBalances.id));
+  return db.select({id:legacyPackageBalances.id,description:legacyPackageBalances.description,totalSessions:legacyPackageBalances.totalSessions,usedSessions:operationalUsed,remainingSessions:operationalRemaining,originRemainingSessions:legacyPackageBalances.remainingSessions,creditCents:legacyPackageBalances.creditCents,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus}).from(legacyPackageBalances).where(and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,customer.id))).orderBy(asc(legacyPackageBalances.description),asc(legacyPackageBalances.id));
 }
 export async function listLegacyPackageCatalog(params:Context){
   const scope=await requireLocationAccess({userId:params.actor.userId,organizationSlug:params.organizationSlug,locationSlug:params.locationSlug,requiredPermission:"services:view"});
@@ -30,7 +33,7 @@ export async function listScopedPositivePackageCustomerIds(params:{db:Pick<Retur
   if (!customerIds.length) return new Set<string>();
   const rows=await db.selectDistinct({id:legacyPackageBalances.customerProfileId}).from(legacyPackageBalances).where(and(
     eq(legacyPackageBalances.organizationId, organizationId),eq(legacyPackageBalances.locationId, locationId),
-    inArray(legacyPackageBalances.customerProfileId,[...new Set(customerIds)]),gt(legacyPackageBalances.remainingSessions,0),
+    inArray(legacyPackageBalances.customerProfileId,[...new Set(customerIds)]),sql`${operationalRemaining}>0`,
   ));
   return new Set(rows.map(r=>r.id));
 }
@@ -55,7 +58,7 @@ export async function getAppointmentPackagePreview(params:Context & {appointment
     const where=and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),eq(legacyPackageBalances.customerProfileId,appt.customerId));
     const [count]=await tx.select({n:sql<number>`count(*)`.mapWith(Number)}).from(legacyPackageBalances).where(where);
     const rows=await tx.select(packageBalanceColumns).from(legacyPackageBalances).where(where)
-      .orderBy(desc(legacyPackageBalances.remainingSessions),asc(legacyPackageBalances.description),asc(legacyPackageBalances.id)).limit(100);
+      .orderBy(desc(operationalRemaining),asc(legacyPackageBalances.description),asc(legacyPackageBalances.id)).limit(100);
     return {rows,total:count?.n??0};
   },{isolationLevel:"repeatable read",accessMode:"read only"});
   return {appointmentId:appt.id,serviceName:appt.serviceName,hasLegacyReference:Boolean(appt.hasLegacyReference),
@@ -65,8 +68,8 @@ export async function getAppointmentPackagePreview(params:Context & {appointment
 
 const packageBalanceColumns={
   id:legacyPackageBalances.id,description:legacyPackageBalances.description,
-  totalSessions:legacyPackageBalances.totalSessions,usedSessions:legacyPackageBalances.usedSessions,
-  remainingSessions:legacyPackageBalances.remainingSessions,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus,
+  totalSessions:legacyPackageBalances.totalSessions,usedSessions:operationalUsed,
+  remainingSessions:operationalRemaining,originRemainingSessions:legacyPackageBalances.remainingSessions,expiryDate:legacyPackageBalances.expiryDate,expiryStatus:legacyPackageBalances.expiryStatus,
 };
 
 export async function listUnitCustomerPackageBalances(params:Context & {search?:string;remainingOnly?:boolean;page?:number}){
@@ -77,7 +80,7 @@ export async function listUnitCustomerPackageBalances(params:Context & {search?:
   const search=(params.search??"").trim().slice(0,100);
   const term="%"+search.replace(/[\\%_]/g,v=>"\\"+v)+"%";
   const conditions=and(eq(legacyPackageBalances.organizationId,scope.organizationId),eq(legacyPackageBalances.locationId,scope.locationId),
-    params.remainingOnly!==false?gt(legacyPackageBalances.remainingSessions,0):undefined,
+    params.remainingOnly!==false?sql`${operationalRemaining}>0`:undefined,
     search?or(ilike(persons.fullName,term),ilike(legacyPackageBalances.description,term)):undefined);
   const today=getTodayIsoInTimeZone(scope.locationTimezone);
   return db.transaction(async tx=>{

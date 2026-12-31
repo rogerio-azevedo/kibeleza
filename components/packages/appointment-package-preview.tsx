@@ -1,5 +1,9 @@
 "use client";
 
+import {useRouter} from "next/navigation";
+import {getAppointmentOperationalPackageAction,approvePackageAppointmentAction} from "@/app/actions/packages";
+import {openCommandAction} from "@/app/actions/commands";
+import type {PackageAppointmentOperational} from "@/modules/package-balances/operational-contract";
 import { useState } from "react";
 import { Package } from "lucide-react";
 import type { AppointmentDTO } from "@/modules/appointments/schemas";
@@ -34,6 +38,8 @@ export function AppointmentPackageBadge({appt,compact=false}:{
 export function AppointmentPackageConsultation({organizationSlug,locationSlug,appointmentId}:{
   organizationSlug:string;locationSlug:string;appointmentId:string;
 }) {
+  const router=useRouter();
+  const [op,setOp]=useState<PackageAppointmentOperational|null>(null),[chosen,setChosen]=useState(""),[confirmed,setConfirmed]=useState(false);
   const [preview,setPreview]=useState<AppointmentPackagePreview|null>(null);
   const [selected,setSelected]=useState("");
   const [pending,setPending]=useState(false);
@@ -45,10 +51,19 @@ export function AppointmentPackageConsultation({organizationSlug,locationSlug,ap
       const data=await res.json();
       if(!res.ok)throw new Error(data.error?.message??"Não foi possível consultar os pacotes.");
       setPreview(data);
+      const r=await getAppointmentOperationalPackageAction({organizationSlug,locationSlug,appointmentId});if(r.ok)setOp(r.data);
     }catch(error){setError(error instanceof Error?error.message:"Não foi possível consultar os pacotes.")}
     finally{setPending(false)}
   }
   const candidate=preview?.balances.find(b=>b.id===selected);
+  async function approve(){
+    if(!chosen||!confirmed)return;setPending(true);setError("");
+    try{const r=await approvePackageAppointmentAction({organizationSlug,locationSlug,appointmentId,eligibilityId:chosen,confirmPendingAttendance:true});if(!r.ok){setError(r.error);return;}const next=await getAppointmentOperationalPackageAction({organizationSlug,locationSlug,appointmentId});if(next.ok)setOp(next.data);router.refresh();}finally{setPending(false);}
+  }
+  async function open(){
+    if(!op?.approvalId)return;setPending(true);setError("");
+    try{const r=await openCommandAction({organizationSlug,locationSlug,appointmentIds:[appointmentId],packageAppointmentApprovalId:op.approvalId,idempotencyKey:"pkg-appt:"+appointmentId});if(!r.ok||!r.command){setError(r.error??"Comanda não abriu.");return;}router.push(`/app/o/${organizationSlug}/u/${locationSlug}/comandas/${r.command.id}`);}finally{setPending(false);}
+  }
   return <section className="space-y-2 border-t border-border/70 pt-2.5" aria-label="Pacote do atendimento">
     <Button type="button" variant="outline" size="sm" className="w-full" disabled={pending} onClick={()=>void consult()}>
       {pending?"Consultando…":"Consultar saldo de pacote"}
@@ -76,7 +91,11 @@ export function AppointmentPackageConsultation({organizationSlug,locationSlug,ap
           <>Simulação de 1 sessão, somente se a composição e o uso forem validados: {candidate.remainingSessions} → {candidate.remainingSessions-1} restantes.</>:
           <>Não é possível simular débito com o status &quot;{PACKAGE_BALANCE_STATUS_LABELS[candidate.balanceStatus]}&quot;.</>}
       </Alert>:null}
-      <p className="text-xs font-medium text-warning">Consulta somente. Composição e resgate não homologados; nenhum saldo, cobrança ou comissão foi alterado.</p>
+      {op?.enabled?<div className="space-y-2 border-t pt-2">
+        {op.reason?<Alert variant="info">{op.reason}</Alert>:null}
+        {op.canApprove&&op.options.length>0&&!op.approvalId?<><label className="block text-xs">Venda elegível<select className="min-h-10 w-full rounded-md border bg-card p-2 text-sm" aria-label="Venda elegível" value={chosen} onChange={e=>setChosen(e.target.value)}><option value="">Escolher saldo aprovado</option>{op.options.map(o=><option key={o.eligibilityId} value={o.eligibilityId}>{o.description} · {Math.min(o.availableSessions,o.availableServiceSessions)} sessões</option>)}</select></label><label className="flex items-start gap-2 text-xs"><input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)} /> Confirmo que este atendimento ainda não foi realizado nem faturado na origem.</label><Button size="sm" disabled={pending||!chosen||!confirmed} onClick={()=>void approve()}>Autorizar atendimento</Button></>:null}
+        {op.canOpen?<Button size="sm" className="w-full" disabled={pending} onClick={()=>void open()}>Abrir comanda com sessão aprovada</Button>:null}
+      </div>:<p className="text-xs font-medium text-warning">Consulta somente. Composição e resgate não homologados; nenhum saldo, cobrança ou comissão foi alterado.</p>}
     </div>:null}
   </section>;
 }

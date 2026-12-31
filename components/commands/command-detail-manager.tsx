@@ -21,6 +21,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import type {PackageCommandContext,PackageSelection} from "@/modules/package-balances/operational-contract";
 import { useId, useMemo, useState, useTransition } from "react";
 import {
   addCommandItemAction,
@@ -114,6 +115,7 @@ export function CommandDetailManager({
   professionals,
   inventoryContext,
   fiscalStatus,
+  initialPackageContext,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -127,6 +129,7 @@ export function CommandDetailManager({
   professionals: EligibleProfessionalDTO[];
   inventoryContext?: CommandInventoryContextDTO;
   fiscalStatus?: CommandFiscalStatusDTO;
+  initialPackageContext?:PackageCommandContext;
 }) {
   const router = useRouter();
   const unitBase = `/app/o/${organizationSlug}/u/${locationSlug}`;
@@ -165,6 +168,26 @@ export function CommandDetailManager({
       value: next,
     });
   }
+  const [packageChoices,setPackageChoices]=useState<Record<string,string>>({});
+  const [refundConfirmed,setRefundConfirmed]=useState(false);
+  const mutable=command.status==="open"||command.status==="ready_for_payment";
+  const packageSelections=useMemo<PackageSelection[]>(()=>{
+    if(!mutable||!initialPackageContext?.enabled)return [];
+    return command.items.flatMap(item=>{
+      const choice=initialPackageContext.options[item.id]?.find(o=>o.eligibilityId===packageChoices[item.id]&&o.serviceId===item.serviceId);
+      if(!choice||item.status!=="active"||!item.servicePerformed||item.discountCents!==0||item.quantity%choice.serviceUnits!==0||item.quantity/choice.serviceUnits*choice.sessionsPerRedemption>Math.min(choice.availableSessions,choice.availableServiceSessions))return [];
+      const required=initialPackageContext.required[item.id];
+      if(required&&required.eligibilityId!==choice.eligibilityId)return [];
+      return [{commandItemId:item.id,eligibilityId:choice.eligibilityId,expectedItemQuantity:item.quantity,expectedLegacyPackageRef:required?.marker??null,reason:"Sessão escolhida pela recepção no fechamento"}];
+    });
+  },[command.items,initialPackageContext,mutable,packageChoices]);
+  const selectedItems=new Set(packageSelections.map(x=>x.commandItemId));
+  const coveredAmount=command.items.filter(i=>selectedItems.has(i.id)).reduce((sum,i)=>sum+i.netAmountCents,0);
+  const payableCents=command.netTotalCents-coveredAmount;
+  const requiredUnselected=Object.keys(initialPackageContext?.required??{}).some(id=>command.items.some(i=>i.id===id)&&!selectedItems.has(id));
+  const packageBlocked=mutable&&(!!initialPackageContext?.blockedItems.length||requiredUnselected||
+    (packageSelections.length>0&&(command.globalDiscountCents>0||(command.globalSurchargeCents??0)>0||payableCents<0||paymentsSummary.totalAppliedCents>payableCents)));
+  const receiptRows=initialPackageContext?.receipts??[];
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -691,6 +714,8 @@ export function CommandDetailManager({
       commandId: command.id,
       expectedCommandVersion: nextVersion,
       checkoutIdempotencyKey: checkoutKey,
+      packageSelections,
+      expectedPayableCents:packageSelections.length?payableCents:undefined,
     });
     if (!res.ok || !res.data) {
       setFeedback({
@@ -700,8 +725,11 @@ export function CommandDetailManager({
       return res.error ?? "Não foi possível concluir o fechamento da comanda.";
     }
     setCommand(res.data);
+    setPackageChoices({});
     setPaymentsSummary({
       ...nextSummary,
+      commandNetTotalCents:res.data.netTotalCents,
+      remainingCents:0,
       payments: nextSummary.payments.map((p) =>
         p.status === "staged" ? { ...p, status: "confirmed" as const } : p,
       ),
@@ -719,6 +747,7 @@ export function CommandDetailManager({
 
   function handleConfirmRefundCommand() {
     setRefundError(null);
+    if(receiptRows.some(r=>!r.reversed)&&!refundConfirmed){setRefundError("Confirme que todos os serviços cobertos não foram realizados.");return;}
     if (refundReason.trim().length < 3) {
       setRefundError("Informe o motivo do estorno (mínimo 3 caracteres).");
       return;
@@ -730,6 +759,7 @@ export function CommandDetailManager({
         commandId: command.id,
         expectedCommandVersion: command.version,
         reason: refundReason.trim(),
+        packageReversals:receiptRows.filter(r=>!r.reversed).map(r=>({redemptionId:r.redemptionId,confirmServiceNotPerformed:true as const})),
       });
       if (!res.ok || !res.data) {
         setRefundError(res.error ?? "Não foi possível estornar a comanda.");
@@ -746,6 +776,7 @@ export function CommandDetailManager({
       });
       setRefundDialogOpen(false);
       setRefundReason("");
+      setRefundConfirmed(false);
       setFeedback({
         type: "success",
         message:
@@ -759,17 +790,17 @@ export function CommandDetailManager({
   const effectivePaymentsSummary = useMemo<CommandPaymentsSummaryDTO>(() => {
     const remaining = Math.max(
       0,
-      command.netTotalCents - paymentsSummary.totalAppliedCents,
+      payableCents - paymentsSummary.totalAppliedCents,
     );
     return {
       ...paymentsSummary,
-      commandNetTotalCents: command.netTotalCents,
+      commandNetTotalCents: payableCents,
       remainingCents: remaining,
       isFullyAllocated:
-        command.netTotalCents > 0 &&
-        paymentsSummary.totalAppliedCents === command.netTotalCents,
+        !packageBlocked&&(payableCents>0||packageSelections.length>0)&&
+        paymentsSummary.totalAppliedCents===payableCents,
     };
-  }, [command.netTotalCents, paymentsSummary]);
+  }, [payableCents, paymentsSummary,packageBlocked,packageSelections.length]);
 
   function renderSummaryBody() {
     return (
@@ -836,6 +867,7 @@ export function CommandDetailManager({
               ) : null}
             </div>
           </div>
+          {coveredAmount>0?<div className="flex items-center justify-between gap-2 text-success"><span>Coberto por sessão de pacote</span><span>− {formatCurrencyCentsPtBr(coveredAmount)}</span></div>:null}
           {command.globalDiscountReason ? (
             <p className="text-[11px] text-muted-foreground bg-muted/60 rounded-[8px] px-2.5 py-1.5">
               Motivo desconto global: {command.globalDiscountReason}
@@ -846,7 +878,7 @@ export function CommandDetailManager({
         <div className="rounded-[10px] border border-border bg-muted/50 px-3.5 py-3 flex items-center justify-between gap-2">
           <div>
             <p className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              Total líquido
+              {coveredAmount>0?"Total avulso a receber":"Total líquido"}
             </p>
             <p className="text-[11px] text-muted-foreground">
               {command.status === "closed"
@@ -857,7 +889,7 @@ export function CommandDetailManager({
             </p>
           </div>
           <p className="text-2xl font-bold text-foreground">
-            {formatCurrencyCentsPtBr(command.netTotalCents)}
+            {formatCurrencyCentsPtBr(payableCents)}
           </p>
         </div>
 
@@ -1091,7 +1123,7 @@ export function CommandDetailManager({
                 Resumo da comanda ({command.items.length} item(ns))
               </p>
               <p className="text-lg font-bold text-foreground">
-                {formatCurrencyCentsPtBr(command.netTotalCents)}
+                {formatCurrencyCentsPtBr(payableCents)}
               </p>
             </div>
             <span className="inline-flex items-center gap-1 text-xs font-medium text-primary">
@@ -1354,6 +1386,23 @@ export function CommandDetailManager({
         </div>
 
         <aside className="space-y-3 lg:col-span-2">
+          {(mutable&&initialPackageContext?.enabled&&Object.values(initialPackageContext.options).some(v=>v.length>0))||receiptRows.length>0||packageBlocked?<Card>
+            <CardHeader className="px-3 py-2"><CardTitle className="text-sm">Sessões de pacote</CardTitle></CardHeader>
+            <CardContent className="space-y-2 px-3 pb-3">
+              {mutable&&initialPackageContext?.enabled?command.items.filter(i=>i.itemType==="service"&&initialPackageContext.options[i.id]?.length).map(i=><div key={i.id} className="space-y-1 border-b pb-2 last:border-b-0">
+                <p className="text-xs font-semibold">{i.descriptionSnapshot} · {i.professionalNameSnapshot}</p>
+                <select className="min-h-10 w-full rounded-md border bg-card px-2 text-sm" aria-label={`Pacote para ${i.descriptionSnapshot}`} value={packageChoices[i.id]??""} disabled={pending||!i.servicePerformed||i.discountCents>0} onChange={e=>setPackageChoices(p=>({...p,[i.id]:e.target.value}))}>
+                  <option value="">{initialPackageContext.required[i.id]?"Confirme a sessão autorizada":"Avulso (sem pacote)"}</option>
+                  {initialPackageContext.options[i.id]!.map(o=><option key={o.eligibilityId} value={o.eligibilityId}>{o.description} · {Math.min(o.availableSessions,o.availableServiceSessions)} disponíveis</option>)}
+                </select>
+                {!i.servicePerformed?<p className="text-xs text-muted-foreground">Marque o serviço realizado para usar sessão.</p>:null}
+                {selectedItems.has(i.id)?<Badge variant="secondary">Coberto sem cobrança</Badge>:null}
+              </div>):null}
+              {receiptRows.map(r=><div key={r.redemptionId} className="text-xs"><Badge variant="secondary">{r.reversed?"Estornada":"Consumida"}</Badge> {r.description} · {r.sessions} sessão(ões)</div>)}
+              {coveredAmount>0?<div className="flex justify-between border-t pt-2 text-sm"><span>Coberto pelo pacote</span><strong>{formatCurrencyCentsPtBr(coveredAmount)}</strong></div>:null}
+              {packageBlocked?<Alert variant="warning">Confirme a sessão obrigatória, ajuste os pagamentos ou solicite revisão do pacote. Não cobrar novamente.</Alert>:null}
+            </CardContent>
+          </Card>:null}
           {/* Painel de pagamentos divididos, troco e parcelas (04B) */}
           <CommandPaymentsPanel
             organizationSlug={organizationSlug}
@@ -1363,6 +1412,8 @@ export function CommandDetailManager({
             commandVersion={command.version}
             canClose={command.permissions.canClose}
             parentPending={pending}
+            packageCoveredAmount={coveredAmount}
+            checkoutBlocked={packageBlocked}
             isLegacyCutover={!!command.fiscalCutoverHold}
             unperformedCount={command.unperformedServicesCount}
             onCheckout={handleCloseCommandCheckout}
@@ -2058,7 +2109,7 @@ export function CommandDetailManager({
       {/* Dialog: Estornar comanda encerrada (04C) */}
       <ConfirmDialog
         open={refundDialogOpen}
-        onOpenChange={setRefundDialogOpen}
+        onOpenChange={open=>{setRefundDialogOpen(open);if(!open)setRefundConfirmed(false);}}
         title={`Estornar Comanda #${command.commandNumber}?`}
         description="Gera lançamentos compensatórios no razão financeiro e estorna recebíveis em aberto, sem apagar registros originais e sem realizar devolução bancária ou de cartão automaticamente."
         confirmLabel="Confirmar estorno compensatório"
@@ -2068,6 +2119,7 @@ export function CommandDetailManager({
       >
         <div className="space-y-3">
           {refundError ? <Alert variant="destructive">{refundError}</Alert> : null}
+          {receiptRows.some(r=>!r.reversed)?<label className="flex gap-2 rounded-md border p-2 text-sm"><input type="checkbox" checked={refundConfirmed} onChange={e=>setRefundConfirmed(e.target.checked)}/> Confirmo que todos os serviços cobertos não foram realizados; devolver as sessões e registrar estorno de comissão.</label>:null}
           <Field
             label="Motivo obrigatório do estorno"
             htmlFor={refundReasonId}

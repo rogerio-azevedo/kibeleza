@@ -64,6 +64,8 @@ export function CommandPaymentsPanel({
   commandVersion,
   canClose,
   parentPending,
+  packageCoveredAmount=0,
+  checkoutBlocked=false,
   isLegacyCutover,
   unperformedCount,
   onCheckout,
@@ -78,6 +80,8 @@ export function CommandPaymentsPanel({
   commandVersion: number;
   canClose: boolean;
   parentPending: boolean;
+  packageCoveredAmount?:number;
+  checkoutBlocked?:boolean;
   isLegacyCutover: boolean;
   unperformedCount: number;
   onCheckout: (nextSummary: CommandPaymentsSummaryDTO, nextVersion: number) => Promise<string | null>;
@@ -231,7 +235,7 @@ export function CommandPaymentsPanel({
     (selectedMethod.methodType !== "credit_receivable" || !!dueDate);
 
   function handleSubmitPayment(closeAfter: boolean) {
-    if (submitting.current || pending || parentPending) return;
+    if (submitting.current || pending || parentPending || checkoutBlocked) return;
     setSheetError(null);
     setFeedback(null);
     if (closeAfter && !canClose) return;
@@ -301,8 +305,8 @@ export function CommandPaymentsPanel({
         if (closeAfter) {
           if (
             res.commandVersion !== commandVersion + 1 ||
-            res.summary.commandNetTotalCents !== summary.commandNetTotalCents ||
-            !res.summary.isFullyAllocated
+            res.summary.commandNetTotalCents - packageCoveredAmount !== summary.commandNetTotalCents ||
+            res.summary.totalAppliedCents !== summary.commandNetTotalCents
           ) {
             setFeedback({
               type: "error",
@@ -727,7 +731,7 @@ export function CommandPaymentsPanel({
           </details>
           <div className="flex flex-wrap gap-2 items-center">
             <Button type="button" variant="outline" size="sm"
-              disabled={pending || parentPending || !paymentDraftValid || (canClose && parsedAppliedCents >= summary.remainingCents)}
+              disabled={pending || parentPending || checkoutBlocked || !paymentDraftValid || (canClose && parsedAppliedCents >= summary.remainingCents)}
               onClick={() => handleSubmitPayment(false)}>
               <Plus className="h-4 w-4" aria-hidden="true" />
               {canClose ? "Adicionar forma de pagamento" : "Registrar pagamento"}
@@ -745,12 +749,12 @@ export function CommandPaymentsPanel({
             {isLegacyCutover ? <p className="text-xs text-info">Espelhamento AppBeleza: registre somente valores efetivamente recebidos, sem cobrar novamente. Emissão fiscal suspensa.</p> : null}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
-                <p className="text-xs text-muted-foreground">Total da comanda</p>
+                <p className="text-xs text-muted-foreground">{packageCoveredAmount>0?"Valor avulso a receber":"Total da comanda"}</p>
                 <p className="text-xl font-bold">{formatCurrencyCentsPtBr(summary.commandNetTotalCents)}</p>
               </div>
               <Button type="button" variant="primary" size="md"
                 className="bg-success text-white hover:bg-success/90 max-sm:w-full"
-                disabled={pending || parentPending || !(summary.isFullyAllocated || (summary.permissions.canRecord && paymentDraftValid && parsedAppliedCents === summary.remainingCents))}
+                disabled={pending || parentPending || checkoutBlocked || !(summary.isFullyAllocated || (summary.permissions.canRecord && paymentDraftValid && parsedAppliedCents === summary.remainingCents))}
                 onClick={() => handleSubmitPayment(true)}>
                 <CheckCircle2 className="h-4 w-4" aria-hidden="true" />
                 {pending ? "Finalizando..." : "Finalizar comanda"}

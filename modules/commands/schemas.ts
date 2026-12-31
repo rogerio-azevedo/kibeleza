@@ -185,6 +185,7 @@ export const openCommandSchema = z
     notes: optionalTrimmed(500),
     idempotencyKey: optionalTrimmed(120),
     confirmLegacyCutover: z.boolean().optional().default(false),
+    packageAppointmentApprovalId:z.string().uuid().optional().nullable(),
   })
   .refine(
     (data) => data.customerProfileId !== null || data.appointmentIds.length > 0,

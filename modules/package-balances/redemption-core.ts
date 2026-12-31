@@ -101,7 +101,7 @@ export async function revokePackageEligibilityTx(tx:PackageTx,scope:PackageScope
 }
 async function lockCommandItem(tx:PackageTx,scope:PackageScope,commandId:string,itemId:string){
   const [command]=await tx.select().from(s.commands).where(and(eq(s.commands.organizationId,scope.organizationId),eq(s.commands.locationId,scope.locationId),eq(s.commands.id,commandId))).for("update");
-  gate(command&&command.commandKind==="customer"&&!command.isLegacyImport&&command.customerProfileId,"Comanda operacional de cliente não encontrada.");
+  gate(command&&command.commandKind==="customer"&&!command.isLegacyImport&&command.legacyCommandCode===null&&command.customerProfileId,"Comanda operacional de cliente não encontrada.");
   const [item]=await tx.select().from(s.commandItems).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.locationId,scope.locationId),eq(s.commandItems.commandId,commandId),eq(s.commandItems.id,itemId))).for("update");
   gate(item?.itemType==="service"&&item.serviceId,"Item de serviço desta comanda não encontrado.");
   return {command,item};
@@ -148,6 +148,7 @@ export async function redeemPackageSessionTx(tx:PackageTx,scope:PackageScope,raw
     // Marker "pacote_legado" is generic, not a sale. A specific marker's source
     // may be an ID of a sale, catalogue or even a name: matching strings is NOT proof.
     // Until typed, independently verified association exists, any specific marker is held.
+    gate(!a.isLegacyImport||!!a.legacyPackageRef,"Agenda legada sem marcador explícito precisa de conciliação gerencial.");
     if(a.legacyPackageRef)gate(input.expectedLegacyPackageRef===a.legacyPackageRef&&a.legacyPackageRef==="pacote_legado","Referência de pacote da agenda não foi confirmada como marca genérica; concilie o ID específico.");
     else gate(!input.expectedLegacyPackageRef,"Referência de pacote não existe neste agendamento.");
   }else gate(!input.expectedLegacyPackageRef,"Referência de agenda sem agendamento.");

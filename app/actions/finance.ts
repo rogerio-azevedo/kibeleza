@@ -1,4 +1,5 @@
 "use server";
+import type {PackageSelection} from "@/modules/package-balances/operational-contract";
 
 import "server-only";
 import { revalidatePath } from "next/cache";
@@ -170,6 +171,8 @@ export async function closeCommandCheckoutAction(params: {
   commandId: string;
   expectedCommandVersion: number;
   checkoutIdempotencyKey?: string | null;
+  packageSelections?:PackageSelection[];
+  expectedPayableCents?:number;
 }): Promise<FinanceMutationResult<CommandDetailDTO>> {
   try {
     const hdrs = await headers();
@@ -182,6 +185,8 @@ export async function closeCommandCheckoutAction(params: {
       input: {
         expectedCommandVersion: params.expectedCommandVersion,
         checkoutIdempotencyKey: params.checkoutIdempotencyKey ?? null,
+        packageSelections:params.packageSelections??[],
+        expectedPayableCents:params.expectedPayableCents,
       },
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),
@@ -199,6 +204,7 @@ export async function refundClosedCommandAction(params: {
   commandId: string;
   expectedCommandVersion: number;
   reason: string;
+  packageReversals?:Array<{redemptionId:string;confirmServiceNotPerformed:true}>;
 }): Promise<FinanceMutationResult<CommandDetailDTO>> {
   try {
     const hdrs = await headers();
@@ -211,6 +217,7 @@ export async function refundClosedCommandAction(params: {
       input: {
         expectedCommandVersion: params.expectedCommandVersion,
         reason: params.reason,
+        packageReversals:params.packageReversals??[],
       },
       ipAddress: extractClientIp(hdrs),
       userAgent: hdrs.get("user-agent"),
