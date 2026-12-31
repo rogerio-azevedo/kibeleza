@@ -5,7 +5,7 @@ import { extractClientIp } from "@/modules/auth/rate-limit";
 import { requireAuthenticatedActor } from "@/modules/auth/session";
 import {
   listGroupableAppointmentsForCustomer,
-  listLocationCommands,
+  listLocationCommandsPage,
   listOwnProfessionalCommandItems,
   openCommand,
 } from "@/modules/commands/service";
@@ -57,10 +57,15 @@ export async function GET(
         ? (rawStatus as CommandStatus | "all")
         : null;
 
-    const commands = await listLocationCommands({
+    const hasPagination = url.searchParams.has("page") || url.searchParams.has("pageSize");
+    const rawPage = Number(url.searchParams.get("page") ?? "1");
+    const pageSize = hasPagination ? (url.searchParams.get("pageSize") === "50" ? 50 : 25) : 120;
+    const result = await listLocationCommandsPage({
       actor,
       organizationSlug,
       locationSlug,
+      page: hasPagination ? rawPage : 1,
+      pageSize,
       filters: {
         search: url.searchParams.get("search"),
         status,
@@ -68,7 +73,7 @@ export async function GET(
         professionalProfileId: url.searchParams.get("professionalId"),
       },
     });
-    return NextResponse.json({ commands }, { status: 200 });
+    return NextResponse.json(hasPagination ? { ...result, commands: result.items } : { commands: result.items }, { status: 200 });
   } catch (error) {
     return toErrorResponse(error);
   }

@@ -1,5 +1,5 @@
 import "server-only";
-import { and, asc, desc, eq, gte, inArray, lt, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, exists, gte, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
   appointments,
@@ -52,6 +52,8 @@ import {
   type CommandHistoryEventDTO,
   type CommandItemDTO,
   type CommandSummaryDTO,
+  type CommandListFilters,
+  type CommandListPageDTO,
   type GroupableAppointmentDTO,
   type OwnCommandItemDTO,
   type ProductDTO,
@@ -977,13 +979,19 @@ export async function listLocationCommands(params: {
   actor: AuthenticatedActor;
   organizationSlug: string;
   locationSlug: string;
-  filters?: {
-    search?: string | null;
-    status?: CommandStatus | "all" | null;
-    dateIso?: string | null;
-    professionalProfileId?: string | null;
-  };
+  filters?: CommandListFilters;
 }): Promise<CommandSummaryDTO[]> {
+  return (await listLocationCommandsPage({ ...params, pageSize: 120 })).items;
+}
+
+export async function listLocationCommandsPage(params: {
+  actor: AuthenticatedActor;
+  organizationSlug: string;
+  locationSlug: string;
+  filters?: CommandListFilters;
+  page?: number;
+  pageSize?: 25 | 50 | 120;
+}): Promise<CommandListPageDTO> {
   const scope = await requireLocationAccess({
     userId: params.actor.userId,
     organizationSlug: params.organizationSlug,
@@ -992,12 +1000,13 @@ export async function listLocationCommands(params: {
   });
 
   const db = getDb();
-  const conditions = [
+  const baseConditions = [
     eq(commands.organizationId, scope.organizationId),
     eq(commands.locationId, scope.locationId),
     eq(commands.commandKind, "customer"),
   ];
 
+  const conditions = [...baseConditions];
   if (params.filters?.status && params.filters.status !== "all") {
     conditions.push(eq(commands.status, params.filters.status));
   }
@@ -1016,6 +1025,74 @@ export async function listLocationCommands(params: {
     conditions.push(gte(commands.openedAt, startUtc));
     conditions.push(lt(commands.openedAt, endUtc));
   }
+
+  // Importe o histórico completo para a busca, sem limitar os candidatos antes
+  // de filtrar. Use identidade profissional (não nome/snapshot mutável).
+  const normalizedSearch = normalizeSearchText(params.filters?.search ?? "");
+  const numericSearch = params.filters?.search?.replace(/\D+/g, "") ?? "";
+  if (normalizedSearch) {
+    const matchesName = sql`strpos(coalesce(${persons.fullNameNormalized}, 'cliente avulso (legado)'), ${normalizedSearch}) > 0`;
+    const matchesNumber = numericSearch
+      ? sql`(strpos(${commands.commandNumber}::text, ${numericSearch}) > 0 or strpos(coalesce(${commands.legacyCommandCode}, ''), ${numericSearch}) > 0)`
+      : undefined;
+    conditions.push(or(matchesName, matchesNumber)!);
+  }
+
+  const profFilter = params.filters?.professionalProfileId;
+  if (profFilter && uuidParamSchema.safeParse(profFilter).success) {
+    conditions.push(exists(db.select({ id: commandItems.id })
+      .from(commandItems)
+      .where(and(
+        eq(commandItems.commandId, commands.id),
+        eq(commandItems.organizationId, commands.organizationId),
+        eq(commandItems.locationId, commands.locationId),
+        eq(commandItems.status, "active"),
+        eq(commandItems.professionalProfileId, profFilter),
+      ))));
+  }
+
+  const customerJoin = and(
+    eq(customerProfiles.id, commands.customerProfileId),
+    eq(customerProfiles.organizationId, commands.organizationId),
+  );
+  const personJoin = and(
+    eq(persons.id, customerProfiles.personId),
+    eq(persons.organizationId, customerProfiles.organizationId),
+  );
+
+  const [statusCounts, [totalRow], historicalProfessionals] = await Promise.all([
+    db.select({ status: commands.status, count: count() })
+      .from(commands).where(and(...baseConditions)).groupBy(commands.status),
+    db.select({ total: count() })
+      .from(commands).leftJoin(customerProfiles, customerJoin)
+      .leftJoin(persons, personJoin).where(and(...conditions)),
+    db.selectDistinct({
+      professionalProfileId: professionalProfiles.id,
+      displayName: professionalProfiles.displayName,
+    }).from(commandItems)
+      .innerJoin(commands, and(
+        eq(commands.id, commandItems.commandId),
+        eq(commands.organizationId, commandItems.organizationId),
+        eq(commands.locationId, commandItems.locationId),
+      ))
+      .innerJoin(professionalProfiles, and(
+        eq(professionalProfiles.id, commandItems.professionalProfileId),
+        eq(professionalProfiles.organizationId, commandItems.organizationId),
+      ))
+      .where(and(...baseConditions, eq(commandItems.status, "active")))
+      .orderBy(asc(professionalProfiles.displayName), asc(professionalProfiles.id)),
+  ]);
+  const counts = { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0 };
+  for (const row of statusCounts) {
+    counts[row.status] = row.count;
+    counts.all += row.count;
+  }
+  const pageSize = params.pageSize ?? 25;
+  const total = totalRow?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const requestedPage = Number.isFinite(params.page) ? Math.floor(params.page!) : 1;
+  const page = Math.min(totalPages, Math.max(1, requestedPage));
+  const pagination = { total, page, pageSize, totalPages, counts, professionalOptions: historicalProfessionals };
 
   const rows = await db
     .select({
@@ -1074,9 +1151,10 @@ export async function listLocationCommands(params: {
     .leftJoin(user, eq(user.id, commands.attendantUserId))
     .where(and(...conditions))
     .orderBy(desc(commands.openedAt), desc(commands.commandNumber))
-    .limit(120);
+    .limit(pageSize)
+    .offset((page - 1) * pageSize);
 
-  if (rows.length === 0) return [];
+  if (rows.length === 0) return { ...pagination, items: [] };
 
   const itemStats = await db
     .select({
@@ -1109,35 +1187,7 @@ export async function listLocationCommands(params: {
     itemsByCommand.set(it.commandId, list);
   }
 
-  const normalizedSearch = params.filters?.search?.trim()
-    ? normalizeSearchText(params.filters.search)
-    : "";
-  const numericSearch = params.filters?.search?.replace(/\D+/g, "") ?? "";
-  const profFilter =
-    params.filters?.professionalProfileId &&
-    uuidParamSchema.safeParse(params.filters.professionalProfileId).success
-      ? params.filters.professionalProfileId
-      : null;
-
-  return rows
-    .filter((row) => {
-      const cmdItems = itemsByCommand.get(row.id) ?? [];
-      if (
-        profFilter &&
-        !cmdItems.some((i) => i.professionalProfileId === profFilter)
-      ) {
-        return false;
-      }
-      if (!normalizedSearch) return true;
-      const matchesName = (row.customerNameNormalized ?? "").includes(
-        normalizedSearch,
-      );
-      const matchesNumber =
-        numericSearch.length > 0 &&
-        String(row.commandNumber).includes(numericSearch);
-      return matchesName || matchesNumber;
-    })
-    .map((row) => {
+  const items: CommandSummaryDTO[] = rows.map((row) => {
       const cmdItems = itemsByCommand.get(row.id) ?? [];
       return {
         id: row.id,
@@ -1183,6 +1233,7 @@ export async function listLocationCommands(params: {
         version: row.version,
       };
     });
+  return { ...pagination, items };
 }
 
 export async function listCustomerCommands(params: {

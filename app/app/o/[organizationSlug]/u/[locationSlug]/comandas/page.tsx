@@ -4,14 +4,15 @@ import { Suspense } from "react";
 import { CommandsDirectory } from "@/components/commands/commands-directory";
 import { AccessDeniedView } from "@/components/ui/access-denied";
 import { Skeleton } from "@/components/ui/skeleton";
-import { getTodayIsoInTimeZone } from "@/lib/time-slots";
+import { getTodayIsoInTimeZone, isValidIsoDateString } from "@/lib/time-slots";
 import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
-  listLocationCommands,
+  listLocationCommandsPage,
   listOwnProfessionalCommandItems,
   listProducts,
 } from "@/modules/commands/service";
+import { COMMAND_STATUS_LABELS, uuidParamSchema, type CommandListFilters } from "@/modules/commands/schemas";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 
 export const instant = false;
@@ -22,10 +23,12 @@ export const metadata: Metadata = {
 
 async function CommandsPageContent({
   params,
+  searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
-  const { organizationSlug, locationSlug } = await params;
+  const [{ organizationSlug, locationSlug }, query] = await Promise.all([params, searchParams]);
   const actor = await getServerSession();
   if (!actor) {
     redirect(
@@ -74,7 +77,8 @@ async function CommandsPageContent({
         isOwnOnly
         ownProfessionalFound={own.ownProfessionalFound}
         ownItems={own.items}
-        commands={[]}
+        data={{ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1, counts: { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0 }, professionalOptions: [] }}
+        filters={{}}
         products={[]}
         professionals={[]}
         canManageCommands={false}
@@ -84,11 +88,20 @@ async function CommandsPageContent({
     );
   }
 
-  const [commands, products, professionals] = await Promise.all([
-    listLocationCommands({
+  const search = typeof query.busca === "string" ? query.busca.trim().slice(0, 200) : "";
+  const status = typeof query.situacao === "string" && Object.hasOwn(COMMAND_STATUS_LABELS, query.situacao)
+    ? query.situacao as CommandListFilters["status"] : "all";
+  const dateIso = typeof query.data === "string" && isValidIsoDateString(query.data) ? query.data : "";
+  const professionalProfileId = typeof query.profissional === "string" && uuidParamSchema.safeParse(query.profissional).success ? query.profissional : "";
+  const filters: CommandListFilters = { search, status, dateIso, professionalProfileId };
+  const page = typeof query.pagina === "string" ? Number(query.pagina) : 1;
+  const pageSize = query.porPagina === "50" ? 50 : 25;
+  const [data, products, professionals] = await Promise.all([
+    listLocationCommandsPage({
       actor,
       organizationSlug,
       locationSlug,
+      filters, page, pageSize,
     }),
     listProducts({
       actor,
@@ -102,6 +115,13 @@ async function CommandsPageContent({
     }),
   ]);
 
+  // Include inactive professionals who have historical items, while keeping
+  // active professionals eligible for new appointments as filter choices.
+  const professionalOptions = Array.from(new Map(
+    [...data.professionalOptions, ...professionals.map(({ professionalProfileId, displayName }) => ({ professionalProfileId, displayName }))]
+      .map((p) => [p.professionalProfileId, p]),
+  ).values()).sort((a, b) => a.displayName.localeCompare(b.displayName, "pt-BR"));
+
   return (
     <CommandsDirectory
       organizationSlug={scope.organizationSlug}
@@ -112,9 +132,10 @@ async function CommandsPageContent({
       isOwnOnly={false}
       ownProfessionalFound={false}
       ownItems={[]}
-      commands={commands}
+      data={data}
+      filters={filters}
       products={products}
-      professionals={professionals}
+      professionals={professionalOptions}
       canManageCommands={scope.permissions.includes("commands:manage")}
       canManageProducts={scope.permissions.includes("products:manage")}
       canManageCustomers={scope.permissions.includes("clients:manage")}
@@ -124,8 +145,10 @@ async function CommandsPageContent({
 
 export default function UnitCommandsPage({
   params,
+  searchParams,
 }: {
   params: Promise<{ organizationSlug: string; locationSlug: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   return (
     <Suspense
@@ -141,7 +164,7 @@ export default function UnitCommandsPage({
         </div>
       }
     >
-      <CommandsPageContent params={params} />
+      <CommandsPageContent params={params} searchParams={searchParams} />
     </Suspense>
   );
 }

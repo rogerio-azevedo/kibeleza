@@ -6,6 +6,8 @@ import {
   ArrowRight,
   CalendarDays,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Package,
   Pencil,
   Plus,
@@ -17,7 +19,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useId, useMemo, useState, useTransition } from "react";
+import { useId, useState, useTransition, type FormEvent } from "react";
 import {
   createProductAction,
   openCommandAction,
@@ -37,6 +39,7 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import type { CommandStatus } from "@/db/schema/commands";
 import { cn } from "@/lib/cn";
 import { formatDateTimePtBr } from "@/lib/format";
@@ -45,13 +48,13 @@ import { formatMinutesToHHMM } from "@/lib/time-slots";
 import {
   COMMAND_ORIGIN_LABELS,
   COMMAND_STATUS_LABELS,
-  type CommandSummaryDTO,
+  type CommandListFilters,
+  type CommandListPageDTO,
   type GroupableAppointmentDTO,
   type OwnCommandItemDTO,
   type ProductDTO,
 } from "@/modules/commands/schemas";
 import type { CustomerSummaryDTO } from "@/modules/customers/schemas";
-import type { EligibleProfessionalDTO } from "@/modules/team/schemas";
 
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -87,7 +90,8 @@ export function CommandsDirectory({
   isOwnOnly,
   ownProfessionalFound,
   ownItems,
-  commands,
+  data,
+  filters,
   products,
   professionals,
   canManageCommands,
@@ -102,9 +106,10 @@ export function CommandsDirectory({
   isOwnOnly: boolean;
   ownProfessionalFound: boolean;
   ownItems: OwnCommandItemDTO[];
-  commands: CommandSummaryDTO[];
+  data: CommandListPageDTO;
+  filters: CommandListFilters;
   products: ProductDTO[];
-  professionals: EligibleProfessionalDTO[];
+  professionals: CommandListPageDTO["professionalOptions"];
   canManageCommands: boolean;
   canManageProducts: boolean;
   canManageCustomers: boolean;
@@ -128,10 +133,6 @@ export function CommandsDirectory({
   const [activeTab, setActiveTab] = useState<"commands" | "products">(
     "commands",
   );
-  const [search, setSearch] = useState("");
-  const [statusFilter, setStatusFilter] = useState<CommandStatus | "all">("all");
-  const [dateFilter, setDateFilter] = useState("");
-  const [profFilter, setProfFilter] = useState("all");
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -170,52 +171,149 @@ export function CommandsDirectory({
   const [prodDesc, setProdDesc] = useState("");
   const [productError, setProductError] = useState<string | null>(null);
 
-  const filteredCommands = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    const digits = search.replace(/\D+/g, "");
-    return commands.filter((cmd) => {
-      if (statusFilter !== "all" && cmd.status !== statusFilter) return false;
-      if (dateFilter) {
-        const localDate = new Intl.DateTimeFormat("en-CA", {
-          timeZone: locationTimezone,
-          year: "numeric",
-          month: "2-digit",
-          day: "2-digit",
-        }).format(new Date(cmd.openedAt));
-        if (localDate !== dateFilter) return false;
-      }
-      if (profFilter !== "all") {
-        const selectedProf = professionals.find(
-          (p) => p.professionalProfileId === profFilter,
-        );
-        if (
-          selectedProf &&
-          !cmd.professionalNames.includes(selectedProf.displayName)
-        ) {
-          return false;
-        }
-      }
-      if (!q) return true;
-      return (
-        cmd.customerName.toLowerCase().includes(q) ||
-        (digits.length > 0 && String(cmd.commandNumber).includes(digits))
-      );
-    });
-  }, [
-    commands,
-    search,
-    statusFilter,
-    dateFilter,
-    profFilter,
-    locationTimezone,
-    professionals,
-  ]);
+  const commands = data.items;
+  const { counts } = data;
+  const { search = "", status: statusFilter = "all", dateIso: dateFilter = "", professionalProfileId: profFilter = "" } = filters;
+  function buildUrl(next: CommandListFilters & { page?: number; pageSize?: number }) {
+    const params = new URLSearchParams();
+    const s = (next.search ?? search ?? "").trim();
+    const st = next.status ?? statusFilter;
+    const date = next.dateIso ?? dateFilter;
+    const prof = next.professionalProfileId ?? profFilter;
+    const ps = next.pageSize ?? data.pageSize;
+    if (s) params.set("busca", s);
+    if (st && st !== "all") params.set("situacao", st);
+    if (date) params.set("data", date);
+    if (prof) params.set("profissional", prof);
+    if (ps !== 25) params.set("porPagina", String(ps));
+    if ((next.page ?? 1) > 1) params.set("pagina", String(next.page));
+    const qs = params.toString();
+    return qs ? `${unitBase}/comandas?${qs}` : `${unitBase}/comandas`;
+  }
 
-  const openCount = commands.filter((c) => c.status === "open").length;
-  const readyCount = commands.filter(
-    (c) => c.status === "ready_for_payment",
-  ).length;
-  const closedCount = commands.filter((c) => c.status === "closed").length;
+  function handleFilterSubmit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    router.push(buildUrl({
+      search: String(form.get("busca") ?? ""),
+      status: String(form.get("situacao") ?? "all") as CommandStatus | "all",
+      dateIso: String(form.get("data") ?? ""),
+      professionalProfileId: String(form.get("profissional") ?? ""),
+      page: 1,
+    }), { scroll: false });
+  }
+
+  const pageSizeOptions = [25, 50] as const;
+  const rangeStart =
+    data.total === 0 ? 0 : (data.page - 1) * data.pageSize + 1;
+  const rangeEnd = Math.min(data.page * data.pageSize, data.total);
+
+  function renderPaginationBar(className?: string) {
+    return (
+      <nav
+        aria-label="Paginação e densidade da lista de comandas"
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-3",
+          className,
+        )}
+      >
+        <p className="text-xs text-muted-foreground tabular-nums">
+          Mostrando{" "}
+          <strong className="font-medium text-foreground">
+            {rangeStart.toLocaleString("pt-BR")}–
+            {rangeEnd.toLocaleString("pt-BR")}
+          </strong>{" "}
+          de{" "}
+          <strong className="font-medium text-foreground">
+            {data.total.toLocaleString("pt-BR")}
+          </strong>
+          {data.totalPages > 1
+            ? ` · Página ${data.page} de ${data.totalPages}`
+            : ""}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-3">
+          <div
+            className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
+            role="group"
+            aria-label="Comandas por página"
+          >
+            <span>Por página:</span>
+            <div className="inline-flex rounded-[8px] border border-border bg-background p-0.5">
+              {pageSizeOptions.map((sizeOption) => {
+                const isSelected = data.pageSize === sizeOption;
+                return (
+                  <Link
+                    key={sizeOption}
+                    href={buildUrl({ pageSize: sizeOption, page: 1 })}
+                    aria-current={isSelected ? "page" : undefined}
+                    className={cn(
+                      "inline-flex min-h-7 min-w-8 items-center justify-center rounded-[6px] px-2 text-xs font-medium tabular-nums transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                      isSelected
+                        ? "bg-primary text-primary-foreground"
+                        : "text-foreground hover:bg-muted",
+                    )}
+                  >
+                    {sizeOption}
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+
+          {data.totalPages > 1 ? (
+            <div className="flex items-center gap-1.5">
+              {data.page > 1 ? (
+                <Link
+                  href={buildUrl({ page: data.page - 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                  Anterior
+                </Button>
+              )}
+
+              {data.page < data.totalPages ? (
+                <Link
+                  href={buildUrl({ page: data.page + 1 })}
+                  className={cn(
+                    buttonVariants({ variant: "outline", size: "sm" }),
+                    "min-h-8 h-8 px-2.5",
+                  )}
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Link>
+              ) : (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="min-h-8 h-8 px-2.5"
+                  disabled
+                >
+                  Próxima
+                  <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                </Button>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </nav>
+    );
+  }
 
   async function searchCustomers(query: string) {
     setCustomerQuery(query);
@@ -532,7 +630,7 @@ export function CommandsDirectory({
           )}
         >
           <ReceiptText className="h-4 w-4" aria-hidden="true" />
-          Comandas ({commands.length})
+          Comandas ({counts.all.toLocaleString("pt-BR")})
         </button>
         <button
           type="button"
@@ -569,7 +667,7 @@ export function CommandsDirectory({
                   Abertas em atendimento
                 </p>
                 <p className="mt-1 text-2xl font-semibold text-foreground">
-                  {openCount}
+                  {counts.open.toLocaleString("pt-BR")}
                 </p>
               </CardContent>
             </Card>
@@ -579,7 +677,7 @@ export function CommandsDirectory({
                   Prontas para receber
                 </p>
                 <p className="mt-1 text-2xl font-semibold text-warning">
-                  {readyCount}
+                  {counts.ready_for_payment.toLocaleString("pt-BR")}
                 </p>
               </CardContent>
             </Card>
@@ -589,7 +687,7 @@ export function CommandsDirectory({
                   Encerradas
                 </p>
                 <p className="mt-1 text-2xl font-semibold text-success">
-                  {closedCount}
+                  {counts.closed.toLocaleString("pt-BR")}
                 </p>
               </CardContent>
             </Card>
@@ -598,6 +696,7 @@ export function CommandsDirectory({
           {/* Filtros */}
           <Card>
             <CardContent className="p-4">
+              <form key={JSON.stringify(filters)} onSubmit={handleFilterSubmit}>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <Field label="Buscar cliente ou número" htmlFor={searchInputId}>
                   <div className="relative">
@@ -610,8 +709,8 @@ export function CommandsDirectory({
                       type="search"
                       autoComplete="off"
                       placeholder="Nome ou nº da comanda"
-                      value={search}
-                      onChange={(e) => setSearch(e.target.value)}
+                      name="busca"
+                      defaultValue={search ?? ""}
                       className="pl-9"
                     />
                   </div>
@@ -620,10 +719,9 @@ export function CommandsDirectory({
                 <Field label="Situação" htmlFor={statusSelectId}>
                   <select
                     id={statusSelectId}
-                    value={statusFilter}
-                    onChange={(e) =>
-                      setStatusFilter(e.target.value as CommandStatus | "all")
-                    }
+                    name="situacao"
+                    defaultValue={statusFilter ?? "all"}
+                    onChange={(e) => e.currentTarget.form?.requestSubmit()}
                     className={selectClassName}
                   >
                     <option value="all">Todas as situações</option>
@@ -641,19 +739,21 @@ export function CommandsDirectory({
                     id={dateFilterId}
                     type="date"
                     autoComplete="off"
-                    value={dateFilter}
-                    onChange={(e) => setDateFilter(e.target.value)}
+                    name="data"
+                    defaultValue={dateFilter ?? ""}
+                    onChange={(e) => e.currentTarget.form?.requestSubmit()}
                   />
                 </Field>
 
                 <Field label="Profissional" htmlFor={profFilterId}>
                   <select
                     id={profFilterId}
-                    value={profFilter}
-                    onChange={(e) => setProfFilter(e.target.value)}
+                    name="profissional"
+                    defaultValue={profFilter ?? ""}
+                    onChange={(e) => e.currentTarget.form?.requestSubmit()}
                     className={selectClassName}
                   >
-                    <option value="all">Todos os profissionais</option>
+                    <option value="">Todos os profissionais</option>
                     {professionals.map((p) => (
                       <option
                         key={p.professionalProfileId}
@@ -665,33 +765,33 @@ export function CommandsDirectory({
                   </select>
                 </Field>
               </div>
-              {(search || statusFilter !== "all" || dateFilter || profFilter !== "all") ? (
-                <div className="mt-3 flex justify-end">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      setSearch("");
-                      setStatusFilter("all");
-                      setDateFilter("");
-                      setProfFilter("all");
-                    }}
+              <div className="mt-3 flex flex-wrap justify-end gap-2">
+                {(search || statusFilter !== "all" || dateFilter || profFilter) ? (
+                  <Link
+                    href={buildUrl({ search: "", status: "all", dateIso: "", professionalProfileId: "", page: 1 })}
+                    className={buttonVariants({ variant: "ghost", size: "sm" })}
+                    scroll={false}
                   >
                     <X className="h-3.5 w-3.5" aria-hidden="true" />
                     Limpar filtros
-                  </Button>
-                </div>
-              ) : null}
+                  </Link>
+                ) : null}
+                <Button type="submit" variant="outline" size="sm">
+                  <Search className="h-3.5 w-3.5" aria-hidden="true" />
+                  Buscar
+                </Button>
+              </div>
+              </form>
             </CardContent>
           </Card>
 
           {/* Lista */}
-          {filteredCommands.length === 0 ? (
+          {commands.length === 0 ? (
             <EmptyState
               icon={<ReceiptText className="h-5 w-5" aria-hidden="true" />}
               title="Nenhuma comanda encontrada"
               description={
-                commands.length === 0
+                counts.all === 0
                   ? "Abra uma comanda diretamente por um agendamento na Agenda ou clique em Nova comanda avulsa."
                   : "Nenhuma comanda corresponde aos filtros informados."
               }
@@ -705,8 +805,80 @@ export function CommandsDirectory({
               }
             />
           ) : (
-            <div className="space-y-2.5">
-              {filteredCommands.map((cmd) => (
+            <>
+            <Card className="hidden overflow-hidden md:block">
+              <div className="border-b border-border bg-muted/30 px-4 py-2.5">
+                {renderPaginationBar()}
+              </div>
+              <Table aria-label="Lista de comandas">
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead className="px-3">Comanda</TableHead>
+                    <TableHead className="px-3">Cliente</TableHead>
+                    <TableHead className="px-3">Situação / Origem</TableHead>
+                    <TableHead className="px-3">Profissionais</TableHead>
+                    <TableHead className="px-3">Abertura</TableHead>
+                    <TableHead className="px-3 text-right">Itens</TableHead>
+                    <TableHead className="px-3 text-right">Total líquido</TableHead>
+                    <TableHead className="px-3 text-right">Ações</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {commands.map((cmd) => (
+                    <TableRow key={cmd.id}>
+                      <TableCell className="px-3 py-1.5 whitespace-nowrap">
+                        <span className="font-semibold tabular-nums">#{cmd.commandNumber}</span>
+                        {cmd.legacyCommandCode && String(cmd.commandNumber) !== cmd.legacyCommandCode ? (
+                          <p className="text-[11px] text-muted-foreground">Legado: {cmd.legacyCommandCode}</p>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5 min-w-[140px] max-w-[240px]">
+                        <Link href={`${unitBase}/comandas/${cmd.id}`} className="block font-medium hover:underline hover:text-primary">
+                          {cmd.customerName}
+                        </Link>
+                        {cmd.customerPhoneDisplay ? <p className="text-xs text-muted-foreground">{cmd.customerPhoneDisplay}</p> : null}
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          <Badge variant={commandStatusVariant(cmd.status)}>{COMMAND_STATUS_LABELS[cmd.status]}</Badge>
+                          <Badge variant="outline">{COMMAND_ORIGIN_LABELS[cmd.originType]}</Badge>
+                          {cmd.unperformedServicesCount > 0 && cmd.status !== "cancelled" ? (
+                            <Badge variant="warning">
+                              <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                              {cmd.unperformedServicesCount} não realizado(s)
+                            </Badge>
+                          ) : null}
+                        </div>
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5 min-w-[120px] max-w-[230px] text-xs text-muted-foreground">
+                        {cmd.professionalNames.join(", ") || "—"}
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5 whitespace-nowrap text-xs text-muted-foreground">
+                        {formatDateTimePtBr(cmd.openedAt, locationTimezone)}
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5 text-right tabular-nums">{cmd.activeItemsCount}</TableCell>
+                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap">
+                        <span className="font-semibold tabular-nums">{formatCurrencyCentsPtBr(cmd.netTotalCents)}</span>
+                        {cmd.totalDiscountCents > 0 ? (
+                          <p className="text-[11px] text-success">Desconto: {formatCurrencyCentsPtBr(cmd.totalDiscountCents)}</p>
+                        ) : null}
+                      </TableCell>
+                      <TableCell className="px-3 py-1.5 text-right whitespace-nowrap w-[1%]">
+                        <Link href={`${unitBase}/comandas/${cmd.id}`} className={cn(buttonVariants({ variant: "outline", size: "sm" }), "min-h-8 h-8 px-2.5")} aria-label={`Abrir comanda ${cmd.commandNumber}`}>
+                          Abrir
+                          <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Link>
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+              {renderPaginationBar("border-t border-border bg-muted/30 px-4 py-2.5")}
+            </Card>
+            {/* Cards empilhados no mobile, como em Clientes. */}
+            <div className="space-y-2.5 md:hidden">
+              {renderPaginationBar("pb-1")}
+              {commands.map((cmd) => (
                 <Card
                   key={cmd.id}
                   className="transition-colors hover:border-primary/45"
@@ -717,6 +889,9 @@ export function CommandsDirectory({
                         <span className="text-base font-semibold text-foreground">
                           Comanda #{cmd.commandNumber}
                         </span>
+                        {cmd.legacyCommandCode && String(cmd.commandNumber) !== cmd.legacyCommandCode ? (
+                          <span className="text-xs text-muted-foreground">Legado: {cmd.legacyCommandCode}</span>
+                        ) : null}
                         <Badge variant={commandStatusVariant(cmd.status)}>
                           {COMMAND_STATUS_LABELS[cmd.status]}
                         </Badge>
@@ -784,7 +959,9 @@ export function CommandsDirectory({
                   </CardContent>
                 </Card>
               ))}
+              {renderPaginationBar("pt-2")}
             </div>
+            </>
           )}
         </>
       ) : (
