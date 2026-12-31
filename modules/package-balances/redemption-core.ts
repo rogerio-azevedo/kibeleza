@@ -6,8 +6,8 @@ import * as s from "@/db/schema";
 import {DomainError} from "@/lib/errors";
 import {isValidIsoDateString,utcToZonedDateMinute} from "@/lib/time-slots";
 
-type Tx=Parameters<Parameters<Database["transaction"]>[0]>[0];
-type Scope={organizationId:string;locationId:string;actorUserId:string};
+export type PackageTx=Parameters<Parameters<Database["transaction"]>[0]>[0];
+export type PackageScope={organizationId:string;locationId:string;actorUserId:string};
 const scopeSchema=z.object({organizationId:z.uuid(),locationId:z.uuid(),actorUserId:z.string().trim().min(1)});
 const id=z.uuid(),reason=z.string().trim().min(8).max(600),key=z.string().trim().min(8).max(128);
 const fail=(message:string):never=>{throw new DomainError("CONFLICT",message);};
@@ -15,11 +15,11 @@ function gate(value:unknown,message:string):asserts value{if(!value)fail(message
 
 /** No HTTP route or checkout calls this module yet. Default is OFF; one exact scope
  * must be explicitly configured after the checkout/commission/fiscal contract is approved. */
-export function packageRedemptionPilotEnabled(scope:Pick<Scope,"organizationId"|"locationId">){
+export function packageRedemptionPilotEnabled(scope:Pick<PackageScope,"organizationId"|"locationId">){
   return process.env.KB_PACKAGE_REDEMPTION_PILOT==="on"&&process.env.KB_PACKAGE_REDEMPTION_SCOPE===`${scope.organizationId}:${scope.locationId}`;
 }
-function assertPilot(scope:Scope){scopeSchema.parse(scope);gate(packageRedemptionPilotEnabled(scope),"Piloto de resgate de pacotes desativado nesta unidade.");}
-async function actor(tx:Tx,scope:Scope,permission:"services:manage"|"commands:close"|"commands:cancel"|"commands:refund",management=false){
+export function assertPackagePilot(scope:PackageScope){scopeSchema.parse(scope);gate(packageRedemptionPilotEnabled(scope),"Piloto de resgate de pacotes desativado nesta unidade.");}
+export async function requirePackageActorTx(tx:PackageTx,scope:PackageScope,permission:"services:manage"|"commands:close"|"commands:cancel"|"commands:refund",management=false){
   // Conservative first pilot: active unit membership + built-in role with the actual
   // permission. No org-only access, no superadmin shortcut, no custom-profile expansion.
   const r=await tx.execute<{timezone:string}>(sql`
@@ -34,15 +34,15 @@ async function actor(tx:Tx,scope:Scope,permission:"services:manage"|"commands:cl
   gate(r.rows[0],"Ator sem autorização explícita nesta unidade.");
   return r.rows[0].timezone;
 }
-async function audit(tx:Tx,scope:Scope,action:string,targetId:string,metadata:Record<string,string|number|boolean|null>){
+async function audit(tx:PackageTx,scope:PackageScope,action:string,targetId:string,metadata:Record<string,string|number|boolean|null>){
   await tx.insert(s.auditEvents).values({organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:scope.actorUserId,action,targetType:"package_session",targetId,outcome:"succeeded",metadata});
 }
-async function lockBalance(tx:Tx,scope:Scope,balanceId:string){
+export async function lockPackageBalanceTx(tx:PackageTx,scope:PackageScope,balanceId:string){
   const [b]=await tx.select().from(s.legacyPackageBalances).where(and(eq(s.legacyPackageBalances.organizationId,scope.organizationId),eq(s.legacyPackageBalances.locationId,scope.locationId),eq(s.legacyPackageBalances.id,balanceId))).for("update");
   gate(b,"Saldo de pacote não encontrado nesta unidade.");
   return b;
 }
-async function availability(tx:Tx,scope:Scope,b:{id:string;remainingSessions:number}){
+async function availability(tx:PackageTx,scope:PackageScope,b:{id:string;remainingSessions:number}){
   const [total]=await tx.select({used:sql<number>`coalesce(sum(case when ${s.packageSessionLedger.eventType}='redeem' then ${s.packageSessionLedger.sessions} else -${s.packageSessionLedger.sessions} end),0)::int`}).from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.locationId,scope.locationId),eq(s.packageSessionLedger.balanceId,b.id)));
   const used=total?.used??0;
   gate(used>=0&&used<=b.remainingSessions,"Saldo de sessões inconsistente; revisão obrigatória.");
@@ -59,9 +59,9 @@ function expiryAllowed(b:{expiryStatus:string;expiryDate:string|null},policy:"so
 
 const eligibilityInput=z.object({balanceId:id,serviceId:id,serviceUnits:z.number().int().min(1).max(100),sessionsPerRedemption:z.number().int().min(1).max(100),expiryPolicy:z.enum(["source_reported","explicit_no_expiry"]),compositionEvidence:reason,balanceEvidence:reason});
 /** Management must verify actual composition and actual sale; no auto-match by name. */
-export async function approvePackageEligibilityTx(tx:Tx,scope:Scope,raw:z.infer<typeof eligibilityInput>){
-  assertPilot(scope);const timezone=await actor(tx,scope,"services:manage",true),input=eligibilityInput.parse(raw);
-  const b=await lockBalance(tx,scope,input.balanceId);
+export async function approvePackageEligibilityTx(tx:PackageTx,scope:PackageScope,raw:z.infer<typeof eligibilityInput>){
+  assertPackagePilot(scope);const timezone=await requirePackageActorTx(tx,scope,"services:manage",true),input=eligibilityInput.parse(raw);
+  const b=await lockPackageBalanceTx(tx,scope,input.balanceId);
   expiryAllowed(b,input.expiryPolicy,utcToZonedDateMinute(new Date(),timezone).dateIso);
   const [catalog]=await tx.select().from(s.legacyPackageCatalog).where(and(eq(s.legacyPackageCatalog.organizationId,scope.organizationId),eq(s.legacyPackageCatalog.locationId,scope.locationId),eq(s.legacyPackageCatalog.id,b.catalogId))).for("update");
   gate(catalog?.kind==="package","Combo não representa saldo resgatável.");
@@ -86,11 +86,11 @@ export async function approvePackageEligibilityTx(tx:Tx,scope:Scope,raw:z.infer<
   await audit(tx,scope,"package.balance.eligibility_approved",e.id,{balanceId:b.id,compositionId:c.id,expiryPolicy:e.expiryPolicy});
   return e;
 }
-export async function revokePackageEligibilityTx(tx:Tx,scope:Scope,eligibilityId:string,why:string){
-  assertPilot(scope);await actor(tx,scope,"services:manage",true);id.parse(eligibilityId);const memo=reason.parse(why);
+export async function revokePackageEligibilityTx(tx:PackageTx,scope:PackageScope,eligibilityId:string,why:string){
+  assertPackagePilot(scope);await requirePackageActorTx(tx,scope,"services:manage",true);id.parse(eligibilityId);const memo=reason.parse(why);
   const [prior]=await tx.select().from(s.packageBalanceEligibilities).where(and(eq(s.packageBalanceEligibilities.organizationId,scope.organizationId),eq(s.packageBalanceEligibilities.locationId,scope.locationId),eq(s.packageBalanceEligibilities.id,eligibilityId)));
   gate(prior,"Elegibilidade não encontrada.");
-  await lockBalance(tx,scope,prior.balanceId);
+  await lockPackageBalanceTx(tx,scope,prior.balanceId);
   const [e]=await tx.select().from(s.packageBalanceEligibilities).where(eq(s.packageBalanceEligibilities.id,prior.id)).for("update");
   gate(e,"Elegibilidade não encontrada.");
   if(e.revokedAt)return e;
@@ -99,18 +99,18 @@ export async function revokePackageEligibilityTx(tx:Tx,scope:Scope,eligibilityId
   await audit(tx,scope,"package.balance.eligibility_revoked",e.id,{balanceId:e.balanceId,reason:memo});
   return revoked;
 }
-async function lockCommandItem(tx:Tx,scope:Scope,commandId:string,itemId:string){
+async function lockCommandItem(tx:PackageTx,scope:PackageScope,commandId:string,itemId:string){
   const [command]=await tx.select().from(s.commands).where(and(eq(s.commands.organizationId,scope.organizationId),eq(s.commands.locationId,scope.locationId),eq(s.commands.id,commandId))).for("update");
   gate(command&&command.commandKind==="customer"&&!command.isLegacyImport&&command.customerProfileId,"Comanda operacional de cliente não encontrada.");
   const [item]=await tx.select().from(s.commandItems).where(and(eq(s.commandItems.organizationId,scope.organizationId),eq(s.commandItems.locationId,scope.locationId),eq(s.commandItems.commandId,commandId),eq(s.commandItems.id,itemId))).for("update");
   gate(item?.itemType==="service"&&item.serviceId,"Item de serviço desta comanda não encontrado.");
   return {command,item};
 }
-async function existingKey(tx:Tx,scope:Scope,k:string){
+async function existingKey(tx:PackageTx,scope:PackageScope,k:string){
   const [prior]=await tx.select().from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.idempotencyKey,k)));
   return prior;
 }
-async function reversalFor(tx:Tx,scope:Scope,eventId:string){
+async function reversalFor(tx:PackageTx,scope:PackageScope,eventId:string){
   const [r]=await tx.select().from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.locationId,scope.locationId),eq(s.packageSessionLedger.reversalOfId,eventId)));
   return r;
 }
@@ -118,12 +118,12 @@ const redeemInput=z.object({commandId:id,commandItemId:id,eligibilityId:id,idemp
 /** Future checkout-only transaction participant. Never call as an independent post-checkout action.
  * Caller must first stage covered service as zero-payable, not as generic cash credit/discount.
  * No app route invokes this yet, and this function never changes command totals or settlements. */
-export async function redeemPackageSessionTx(tx:Tx,scope:Scope,raw:z.infer<typeof redeemInput>){
-  assertPilot(scope);const timezone=await actor(tx,scope,"commands:close"),input=redeemInput.parse(raw);
+export async function redeemPackageSessionTx(tx:PackageTx,scope:PackageScope,raw:z.infer<typeof redeemInput>){
+  assertPackagePilot(scope);const timezone=await requirePackageActorTx(tx,scope,"commands:close"),input=redeemInput.parse(raw);
   const {command,item}=await lockCommandItem(tx,scope,input.commandId,input.commandItemId);
   const [selection]=await tx.select().from(s.packageBalanceEligibilities).where(and(eq(s.packageBalanceEligibilities.organizationId,scope.organizationId),eq(s.packageBalanceEligibilities.locationId,scope.locationId),eq(s.packageBalanceEligibilities.id,input.eligibilityId)));
   gate(selection&&selection.customerProfileId===command.customerProfileId&&selection.serviceId===item.serviceId,"Seleção de pacote não corresponde ao cliente/serviço.");
-  const b=await lockBalance(tx,scope,selection.balanceId);
+  const b=await lockPackageBalanceTx(tx,scope,selection.balanceId);
   const existing=await existingKey(tx,scope,input.idempotencyKey);
   if(existing){
     gate(existing.eventType==="redeem"&&existing.locationId===scope.locationId&&existing.commandId===command.id&&existing.commandItemId===item.id&&existing.eligibilityId===selection.id&&existing.actorUserId===scope.actorUserId&&existing.reason===input.reason,"Chave de idempotência pertence a outra operação.");
@@ -162,13 +162,13 @@ export async function redeemPackageSessionTx(tx:Tx,scope:Scope,raw:z.infer<typeo
 }
 const reverseInput=z.object({redemptionId:id,idempotencyKey:key,reason});
 /** Future cancellation/refund transaction participant. No financial reversal is performed here. */
-export async function reversePackageSessionTx(tx:Tx,scope:Scope,raw:z.infer<typeof reverseInput>){
-  assertPilot(scope);const input=reverseInput.parse(raw);
+export async function reversePackageSessionTx(tx:PackageTx,scope:PackageScope,raw:z.infer<typeof reverseInput>){
+  assertPackagePilot(scope);const input=reverseInput.parse(raw);
   const [original]=await tx.select().from(s.packageSessionLedger).where(and(eq(s.packageSessionLedger.organizationId,scope.organizationId),eq(s.packageSessionLedger.locationId,scope.locationId),eq(s.packageSessionLedger.id,input.redemptionId),eq(s.packageSessionLedger.eventType,"redeem")));
   gate(original,"Resgate original não encontrado.");
   const {command,item}=await lockCommandItem(tx,scope,original.commandId,original.commandItemId);
-  await actor(tx,scope,command.status==="closed"?"commands:refund":"commands:cancel",true);
-  const b=await lockBalance(tx,scope,original.balanceId);
+  await requirePackageActorTx(tx,scope,command.status==="closed"?"commands:refund":"commands:cancel",true);
+  const b=await lockPackageBalanceTx(tx,scope,original.balanceId);
   const prior=await existingKey(tx,scope,input.idempotencyKey);
   if(prior){
     gate(prior.eventType==="reverse"&&prior.reversalOfId===original.id&&prior.locationId===scope.locationId&&prior.actorUserId===scope.actorUserId&&prior.reason===input.reason,"Chave pertence a outro estorno.");

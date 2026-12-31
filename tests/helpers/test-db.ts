@@ -50,6 +50,8 @@ export async function truncateOperationalTables(
   try {
     await pool.query(`
       TRUNCATE TABLE
+        "package_session_value_snapshots",
+        "package_paid_allocations",
         "package_session_ledger",
         "package_balance_eligibilities",
         "package_service_compositions",

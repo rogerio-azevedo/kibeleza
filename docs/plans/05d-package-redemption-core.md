@@ -27,3 +27,5 @@
 ## Evidências do ensaio
 
 PostgreSQL descartável com fixtures sintéticas: piloto OFF, aprovação gerencial, validade, titular/serviço divergente, linha cobrada bloqueada, duas comandas concorrentes para uma sessão (uma só sucede), tentativa segundo resgate mesmo item/estorno idempotente, consumo de múltiplas unidades, rollback da transação externa, estimativa/marker genérico explicitamente confirmado e linha avulsa de comanda mista preservada, nenhum lançamento de dinheiro, comissão, estoque/fiscal. Imutabilidade SQL e rollback DDL bloqueado com dados. A cadeia de migrações também é aplicada, revertida vazia e reaplicada em PG descartável.
+
+**Atualização da decisão (05D.2):** o usuário definiu comissão na utilização, base líquida efetivamente paga, 50% nos quatro pacotes atuais; o candidato de continuidade está em [05d-package-paid-checkout.md](05d-package-paid-checkout.md). A aprovação de composição/alocação por venda, interface, abertura de agenda legada e demais gates permanecem necessários. Não ativar os pilotos.

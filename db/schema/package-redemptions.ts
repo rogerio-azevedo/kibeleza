@@ -1,8 +1,9 @@
 import {sql} from "drizzle-orm";
-import {check,foreignKey,index,integer,pgTable,text,timestamp,unique,uniqueIndex,uuid} from "drizzle-orm/pg-core";
+import {check,foreignKey,index,integer,jsonb,pgTable,text,timestamp,unique,uniqueIndex,uuid} from "drizzle-orm/pg-core";
 import {legacyPackageBalances,legacyPackageCatalog} from "./packages";
 import {services} from "./services";
 import {commands,commandItems} from "./commands";
+import {commissionEntries} from "./commissions";
 
 /** Explicitly reviewed single-service composition. No inference from legacy description/value. */
 export const packageServiceCompositions=pgTable("package_service_compositions",{
@@ -89,4 +90,44 @@ export const packageSessionLedger=pgTable("package_session_ledger",{
   check("pkg_ledger_event_chk",sql`(${t.eventType}='redeem' and ${t.reversalOfId} is null) or (${t.eventType}='reverse' and ${t.reversalOfId} is not null and ${t.reversalOfId}<>${t.id})`),
   check("pkg_ledger_qty_chk",sql`${t.itemQuantity} between 1 and 100 and ${t.serviceUnitsSnapshot} between 1 and 100 and ${t.sessionsPerRedemptionSnapshot} between 1 and 100 and ${t.sessions}>0 and ${t.itemQuantity} % ${t.serviceUnitsSnapshot}=0 and ${t.sessions}=${t.itemQuantity}/${t.serviceUnitsSnapshot}*${t.sessionsPerRedemptionSnapshot}`),
   check("pkg_ledger_audit_chk",sql`length(btrim(${t.idempotencyKey})) between 8 and 128 and length(btrim(${t.actorUserId}))>0 and length(btrim(${t.reason}))>=8`),
+]);
+
+/** Reviewed financial allocation of a prepaid LEGACY sale. Not a revenue/receivable. */
+export type PackagePaidAllocationLine={serviceId:string;totalSessions:number;historicalUsedSessions:number;netPaidCents:number;commissionRateBps:number};
+export const packagePaidAllocations=pgTable("package_paid_allocations",{
+  id:uuid("id").defaultRandom().primaryKey(),organizationId:uuid("organization_id").notNull(),locationId:uuid("location_id").notNull(),
+  balanceId:uuid("balance_id").notNull(),catalogId:uuid("catalog_id").notNull(),customerProfileId:uuid("customer_profile_id").notNull(),
+  version:integer("version").notNull(),mode:text("mode").$type<"homogeneous"|"explicit_multiservice">().notNull(),
+  totalSessions:integer("total_sessions").notNull(),historicalUsedSessions:integer("historical_used_sessions").notNull(),
+  netPaidCents:integer("net_paid_cents").notNull(),remainingValueCents:integer("remaining_value_cents").notNull(),
+  lines:jsonb("lines").$type<PackagePaidAllocationLine[]>().notNull(),
+  evidence:text("evidence").notNull(),approvedByUserId:text("approved_by_user_id").notNull(),
+  approvedAt:timestamp("approved_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[
+  unique("pkg_paid_version_uq").on(t.organizationId,t.locationId,t.balanceId,t.version),
+  unique("pkg_paid_scope_id_uq").on(t.organizationId,t.locationId,t.id,t.balanceId,t.catalogId,t.customerProfileId),
+  foreignKey({name:"pkg_paid_balance_fk",columns:[t.organizationId,t.locationId,t.balanceId,t.catalogId,t.customerProfileId],foreignColumns:[legacyPackageBalances.organizationId,legacyPackageBalances.locationId,legacyPackageBalances.id,legacyPackageBalances.catalogId,legacyPackageBalances.customerProfileId]}).onDelete("restrict"),
+  check("pkg_paid_amount_chk",sql`${t.version}>0 and ${t.totalSessions}>0 and ${t.historicalUsedSessions} between 0 and ${t.totalSessions} and ${t.netPaidCents}>0 and ${t.remainingValueCents} between 0 and ${t.netPaidCents}`),
+  check("pkg_paid_mode_chk",sql`${t.mode} in ('homogeneous','explicit_multiservice') and jsonb_typeof(${t.lines})='array' and jsonb_array_length(${t.lines})>0`),
+  check("pkg_paid_evidence_chk",sql`length(btrim(${t.evidence}))>=8 and length(btrim(${t.approvedByUserId}))>0`),
+]);
+
+/** Actual paid-cent allocation on one redemption, linked to original commission; immutable. */
+export const packageSessionValueSnapshots=pgTable("package_session_value_snapshots",{
+  id:uuid("id").defaultRandom().primaryKey(),organizationId:uuid("organization_id").notNull(),locationId:uuid("location_id").notNull(),
+  balanceId:uuid("balance_id").notNull(),catalogId:uuid("catalog_id").notNull(),customerProfileId:uuid("customer_profile_id").notNull(),
+  allocationId:uuid("allocation_id").notNull(),redemptionId:uuid("redemption_id").notNull(),
+  commandId:uuid("command_id").notNull(),commandItemId:uuid("command_item_id").notNull(),serviceId:uuid("service_id").notNull(),
+  commissionEntryId:uuid("commission_entry_id").notNull(),ordinals:jsonb("ordinals").$type<number[]>().notNull(),
+  baseCents:integer("base_cents").notNull(),createdAt:timestamp("created_at",{withTimezone:true}).defaultNow().notNull(),
+},t=>[
+  unique("pkg_value_redeem_uq").on(t.organizationId,t.redemptionId),
+  unique("pkg_value_item_uq").on(t.organizationId,t.commandItemId),
+  unique("pkg_value_commission_uq").on(t.organizationId,t.commissionEntryId),
+  foreignKey({name:"pkg_value_alloc_fk",columns:[t.organizationId,t.locationId,t.allocationId,t.balanceId,t.catalogId,t.customerProfileId],foreignColumns:[packagePaidAllocations.organizationId,packagePaidAllocations.locationId,packagePaidAllocations.id,packagePaidAllocations.balanceId,packagePaidAllocations.catalogId,packagePaidAllocations.customerProfileId]}).onDelete("restrict"),
+  foreignKey({name:"pkg_value_redemption_fk",columns:[t.organizationId,t.locationId,t.redemptionId],foreignColumns:[packageSessionLedger.organizationId,packageSessionLedger.locationId,packageSessionLedger.id]}).onDelete("restrict"),
+  foreignKey({name:"pkg_value_item_fk",columns:[t.organizationId,t.locationId,t.commandId,t.commandItemId,t.serviceId],foreignColumns:[commandItems.organizationId,commandItems.locationId,commandItems.commandId,commandItems.id,commandItems.serviceId]}).onDelete("restrict"),
+  foreignKey({name:"pkg_value_commission_fk",columns:[t.organizationId,t.commissionEntryId],foreignColumns:[commissionEntries.organizationId,commissionEntries.id]}).onDelete("restrict"),
+  index("pkg_value_alloc_idx").on(t.organizationId,t.locationId,t.allocationId),
+  check("pkg_value_amount_chk",sql`${t.baseCents}>=0 and jsonb_typeof(${t.ordinals})='array' and jsonb_array_length(${t.ordinals})>0`),
 ]);

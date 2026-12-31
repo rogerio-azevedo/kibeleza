@@ -196,6 +196,8 @@ export const closeCommandCheckoutSchema = z.object({
     .int()
     .min(1, "Versão da comanda inválida."),
   checkoutIdempotencyKey: optionalTrimmed(120),
+  packageSelections:z.array(z.object({commandItemId:z.uuid(),eligibilityId:z.uuid(),expectedItemQuantity:z.number().int().min(1).max(100),expectedLegacyPackageRef:z.string().max(120).nullable().optional(),reason:z.string().trim().min(8).max(240)}).strict()).max(100).default([]),
+  expectedPayableCents:z.number().int().nonnegative().optional(),
   terminalCode: z
     .string()
     .trim()
@@ -206,6 +208,7 @@ export const closeCommandCheckoutSchema = z.object({
 });
 
 export const refundClosedCommandSchema = z.object({
+  packageReversals:z.array(z.object({redemptionId:z.uuid(),confirmServiceNotPerformed:z.literal(true)}).strict()).max(100).default([]),
   expectedCommandVersion: z.coerce
     .number()
     .int()

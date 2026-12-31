@@ -14,6 +14,7 @@ import {
   fiscalServiceProfiles,
   persons,
   products,
+  packageSessionValueSnapshots,
 } from "@/db/schema";
 import { isMirrorFiscalAppointment } from "@/modules/commands/legacy-cutover";
 import type { CommandClosedHookPayload } from "@/modules/finance/hooks";
@@ -90,7 +91,7 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
     return { enqueuedDocumentIds: [] };
   }
 
-  const activeItems = await tx
+  const allActiveItems = await tx
     .select()
     .from(commandItems)
     .where(
@@ -102,6 +103,9 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
       ),
     );
 
+  const covered=await tx.select({id:packageSessionValueSnapshots.commandItemId}).from(packageSessionValueSnapshots).where(and(eq(packageSessionValueSnapshots.organizationId,organizationId),eq(packageSessionValueSnapshots.locationId,locationId),eq(packageSessionValueSnapshots.commandId,commandId)));
+  const coveredSet=new Set(covered.map(x=>x.id));
+  const activeItems=allActiveItems.filter(i=>!coveredSet.has(i.id));
   if (activeItems.length === 0) return { enqueuedDocumentIds: [] };
 
   const confirmedPayments = await tx

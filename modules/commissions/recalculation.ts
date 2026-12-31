@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { and, asc, eq, gte, inArray, lte, or, isNull, sql } from "drizzle-orm";
 import { getDb, type Database } from "@/db";
 import {
-  auditEvents, commandItems, commands, commissionEntries, commissionRules,
+  auditEvents, commandItems, commands, commissionEntries, commissionRules, packageSessionValueSnapshots,
   organizationCommissionSettings,
 } from "@/db/schema";
 import { DomainError } from "@/lib/errors";
@@ -84,6 +84,8 @@ async function plan(tx: Tx, scope: Scope, actorId: string, filters: Recalculatio
       inArray(commissionEntries.commandItemId, originals.map(o => o.entry.commandItemId)),
       or(eq(commissionEntries.entryKind, "adjustment"), eq(commissionEntries.entryKind, "reversal")))) : [];
   const withAdjustment = new Set(related.map(r => r.itemId));
+  const packageRows=originals.length?await tx.select({id:packageSessionValueSnapshots.commissionEntryId}).from(packageSessionValueSnapshots).where(and(eq(packageSessionValueSnapshots.organizationId,scope.organizationId),eq(packageSessionValueSnapshots.locationId,scope.locationId),inArray(packageSessionValueSnapshots.commissionEntryId,originals.map(o=>o.entry.id)))):[];
+  const packageEntries=new Set(packageRows.map(p=>p.id));
   const settingsQuery = tx.select().from(organizationCommissionSettings)
     .where(eq(organizationCommissionSettings.organizationId, scope.organizationId)).limit(1);
   const [settings] = await (lock ? settingsQuery.for("share") : settingsQuery);
@@ -106,6 +108,7 @@ async function plan(tx: Tx, scope: Scope, actorId: string, filters: Recalculatio
       proposedRule: null, outcome: "held", explanation: "",
     };
     rows.push(row);
+    if(packageEntries.has(e.id)){row.explanation="Sessão pré-paga: base líquida e repasse preservados; conciliação específica.";continue;}
     // Primeiro proteger histórico e repasses: não transformar o legado em dívida.
     if (e.isLegacyImport || command.isLegacyImport || e.status === "legacy_pending_reconciliation") {
       row.explanation = "Legado: exige conciliação separada."; continue;

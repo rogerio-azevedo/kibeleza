@@ -65,6 +65,7 @@ export type CommissionEntryStatus = (typeof COMMISSION_ENTRY_STATUSES)[number];
 
 export const COMMISSION_RULE_SNAPSHOT_SCOPES = [
   ...COMMISSION_RULE_SCOPES,
+  "package_paid_session",
   "unconfigured",
 ] as const;
 export type CommissionRuleSnapshotScope =

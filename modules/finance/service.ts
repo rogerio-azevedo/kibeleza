@@ -44,6 +44,7 @@ import {
   handleReceivableSettledCommissionsTx,
 } from "@/modules/commissions/lifecycle";
 import { enqueueFiscalDocumentsOnCommandCloseTx } from "@/modules/fiscal/checkout-hook";
+import {applyPackageCheckoutTx,verifyPackageCheckoutRetryTx,validatePackageRefundTx,reversePackageRefundTx} from "@/modules/package-balances/checkout";
 import { dispatchFiscalJobsBestEffort } from "@/modules/fiscal/worker";
 import { handleCommandClosedInventoryTx } from "@/modules/inventory/lifecycle";
 import { getFinanceLifecycleHooks } from "./hooks";
@@ -932,7 +933,7 @@ export async function closeCommandCheckout(params: {
 
   try {
     const result = await db.transaction(async (tx) => {
-      const [cmd] = await tx
+      let [cmd] = await tx
         .select()
         .from(commands)
         .where(
@@ -958,6 +959,7 @@ export async function closeCommandCheckout(params: {
         parsed.data.checkoutIdempotencyKey &&
         cmd.checkoutIdempotencyKey === parsed.data.checkoutIdempotencyKey
       ) {
+        await verifyPackageCheckoutRetryTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey,parsed.data.expectedPayableCents);
         return { deduplicated: true };
       }
 
@@ -980,6 +982,8 @@ export async function closeCommandCheckout(params: {
         );
       }
 
+      const packageResult=await applyPackageCheckoutTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageSelections,parsed.data.checkoutIdempotencyKey??undefined,parsed.data.expectedPayableCents,todayIso,new Date());
+      cmd=packageResult.command;
       const activeItems = await tx
         .select({ id: commandItems.id })
         .from(commandItems)
@@ -992,7 +996,7 @@ export async function closeCommandCheckout(params: {
           ),
         );
 
-      if (activeItems.length === 0 || cmd.netTotalCents <= 0) {
+      if (activeItems.length === 0 || (cmd.netTotalCents <= 0 && packageResult.coveredCount===0)) {
         throw new DomainError(
           "VALIDATION_ERROR",
           "A comanda precisa ter itens ativos com total líquido maior que zero para ser fechada.",
@@ -1024,7 +1028,7 @@ export async function closeCommandCheckout(params: {
         )
         .orderBy(asc(commandPayments.createdAt));
 
-      if (stagedPayments.length === 0) {
+      if (stagedPayments.length === 0 && cmd.netTotalCents > 0) {
         throw new DomainError(
           "VALIDATION_ERROR",
           "Lance os meios de pagamento até destinar 100% do valor líquido antes de fechar a comanda.",
@@ -1365,7 +1369,7 @@ export async function closeCommandCheckout(params: {
     const pgErr = getPgErrorCode(error);
     if (
       pgErr.code === "23505" &&
-      pgErr.constraint === "commands_org_loc_checkout_idem_uidx"
+      pgErr.constraint === "commands_org_loc_checkout_idem_uidx" && parsed.data.packageSelections.length===0
     ) {
       const command = await getCommandDetail({
         actor: params.actor,
@@ -1450,6 +1454,7 @@ export async function refundClosedCommand(params: {
       );
     }
 
+    const packagePrior=await validatePackageRefundTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd,parsed.data.packageReversals);
     const now = new Date();
     // Busca lançamentos de entrada (command_receipt e receivable_settlement ligados aos recebíveis desta comanda)
     const cmdReceivables = await tx
@@ -1662,6 +1667,7 @@ export async function refundClosedCommand(params: {
       actorUserId: params.actor.userId,
       reason: parsed.data.reason,
     };
+    await reversePackageRefundTx(tx,{organizationId:scope.organizationId,locationId:scope.locationId,actorUserId:params.actor.userId},cmd.id,packagePrior,parsed.data.reason);
     await handleCommandRefundedCommissionsTx(refundHookPayload);
 
     const hooks = getFinanceLifecycleHooks();

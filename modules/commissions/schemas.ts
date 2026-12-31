@@ -46,6 +46,7 @@ export const COMMISSION_RULE_SCOPE_LABELS: Record<
   service_default: "Padrão do serviço",
   professional_default: "Padrão do profissional",
   organization_default: "Padrão do salão",
+  package_paid_session: "Sessão de pacote pré-pago",
   unconfigured: "Não configurada",
 };
 
