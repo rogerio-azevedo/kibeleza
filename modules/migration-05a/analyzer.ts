@@ -1,10 +1,11 @@
-import type {
-  LegacyBatchKind,
-  LegacyConflictCandidate,
-  LegacyDataset,
-  LegacyEntityType,
-  LegacySourceFileMetadata,
-  LegacyStagingClassification,
+import {
+  LEGACY_BATCH_KINDS,
+  type LegacyBatchKind,
+  type LegacyConflictCandidate,
+  type LegacyDataset,
+  type LegacyEntityType,
+  type LegacySourceFileMetadata,
+  type LegacyStagingClassification,
 } from "@/db/schema/migration";
 import type {
   PersonAddress,
@@ -325,6 +326,14 @@ export type ExistingTenantSnapshot = {
       status: PersonStatus;
     }
   >;
+  baselineCounts?: {
+    persons: number;
+    customers: number;
+    staff: number;
+    professionals: number;
+    services: number;
+    activeMappings: number;
+  };
 };
 
 export function createEmptyTenantSnapshot(): ExistingTenantSnapshot {
@@ -336,6 +345,14 @@ export function createEmptyTenantSnapshot(): ExistingTenantSnapshot {
     personsByEmail: new Map(),
     personsByName: new Map(),
     servicesByNameNormalized: new Map(),
+    baselineCounts: {
+      persons: 0,
+      customers: 0,
+      staff: 0,
+      professionals: 0,
+      services: 0,
+      activeMappings: 0,
+    },
   };
 }
 
@@ -796,8 +813,12 @@ export function analyzeMigrationSources(params: {
     Object.keys(params.sources) as LegacyDataset[]
   ).filter((d) => params.sources[d] !== undefined);
 
+  const singleDataset = presentDatasets.length === 1 ? presentDatasets[0]! : null;
   const batchKind: LegacyBatchKind =
-    presentDatasets.length === 1 ? presentDatasets[0]! : "base_05a";
+    singleDataset &&
+    (LEGACY_BATCH_KINDS as readonly string[]).includes(singleDataset)
+      ? (singleDataset as LegacyBatchKind)
+      : "base_05a";
 
   const sourceFiles: LegacySourceFileMetadata[] = [];
   for (const dataset of presentDatasets) {

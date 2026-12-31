@@ -265,7 +265,11 @@ export async function getUnitHomeDashboard(params: {
       ownCommDue = 0;
       ownCommForecast = 0;
       for (const c of commRows) {
-        if (c.status !== "settled" && c.status !== "reversed") {
+        if (
+          c.status !== "settled" &&
+          c.status !== "reversed" &&
+          c.status !== "legacy_pending_reconciliation"
+        ) {
           ownCommForecast += c.forecastCents;
           if (c.payoutId === null) ownCommDue += c.dueCents;
         }
@@ -400,6 +404,7 @@ export async function getUnitHomeDashboard(params: {
             and(
               eq(commands.organizationId, scope.organizationId),
               eq(commands.locationId, scope.locationId),
+              eq(commands.commandKind, "customer"),
               inArray(commands.status, ["open", "ready_for_payment"]),
             ),
           )
@@ -596,6 +601,7 @@ export async function getUnitHomeDashboard(params: {
               eq(commandItems.itemType, "service"),
               eq(commandItems.status, "active"),
               eq(commandItems.servicePerformed, true),
+              eq(commands.commandKind, "customer"),
               eq(commands.status, "closed"),
               ne(commands.financialStatus, "refunded"),
             ),
@@ -628,6 +634,7 @@ export async function getUnitHomeDashboard(params: {
   let openCommandsTodayTotalCents = 0;
 
   for (const c of openCommandsRows) {
+    if (!c.customerProfileId) continue;
     const openedDateIso = toIsoDateInTz(c.openedAt, tz);
     if (c.openedAt < startOfTodayUtc) {
       if (c.openedAt >= thirtyDaysAgoUtc) {
@@ -748,7 +755,7 @@ export async function getUnitHomeDashboard(params: {
     );
   }
   for (const h of historicalClosedServiceItems) {
-    if (!h.closedAt) continue;
+    if (!h.closedAt || !h.customerProfileId) continue;
     registerVisit(
       h.customerProfileId,
       h.serviceId,
@@ -931,6 +938,7 @@ export async function getUnitHomeDashboard(params: {
           and(
             eq(commands.organizationId, scope.organizationId),
             eq(commands.locationId, scope.locationId),
+            eq(commands.commandKind, "customer"),
             eq(commands.status, "closed"),
             ne(commands.financialStatus, "refunded"),
             gte(commands.closedAt, startOfMonthUtc),

@@ -73,7 +73,14 @@ export async function enqueueFiscalDocumentsOnCommandCloseTx(
     )
     .limit(1);
 
-  if (!cmd) return { enqueuedDocumentIds: [] };
+  if (
+    !cmd ||
+    cmd.isLegacyImport ||
+    cmd.commandKind !== "customer" ||
+    !cmd.customerProfileId
+  ) {
+    return { enqueuedDocumentIds: [] };
+  }
 
   const activeItems = await tx
     .select()

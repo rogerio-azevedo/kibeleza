@@ -81,6 +81,7 @@ function entryStatusBadgeVariant(
     case "settled":
       return "success";
     case "adjusted":
+    case "legacy_pending_reconciliation":
       return "secondary";
     case "reversed":
       return "destructive";

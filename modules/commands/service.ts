@@ -637,14 +637,19 @@ async function loadCommandDetailInternal(params: {
     .select({
       id: commands.id,
       commandNumber: commands.commandNumber,
+      commandKind: commands.commandKind,
+      isLegacyImport: commands.isLegacyImport,
+      legacyCommandCode: commands.legacyCommandCode,
       organizationId: commands.organizationId,
       organizationName: organizations.name,
       locationId: commands.locationId,
       locationName: locations.name,
       locationTimezone: locations.timezone,
       customerProfileId: commands.customerProfileId,
+      consumerProfessionalProfileId: commands.consumerProfessionalProfileId,
       customerName: persons.fullName,
       customerPhoneE164: persons.phoneE164,
+      consumerProfName: professionalProfiles.displayName,
       originType: commands.originType,
       status: commands.status,
       financialStatus: commands.financialStatus,
@@ -656,6 +661,7 @@ async function loadCommandDetailInternal(params: {
       attendantName: user.name,
       globalDiscountCents: commands.globalDiscountCents,
       globalDiscountReason: commands.globalDiscountReason,
+      globalSurchargeCents: commands.globalSurchargeCents,
       subtotalServicesCents: commands.subtotalServicesCents,
       subtotalProductsCents: commands.subtotalProductsCents,
       subtotalTipsCents: commands.subtotalTipsCents,
@@ -677,18 +683,25 @@ async function loadCommandDetailInternal(params: {
         eq(locations.organizationId, commands.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       customerProfiles,
       and(
         eq(customerProfiles.id, commands.customerProfileId),
         eq(customerProfiles.organizationId, commands.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       persons,
       and(
         eq(persons.id, customerProfiles.personId),
         eq(persons.organizationId, customerProfiles.organizationId),
+      ),
+    )
+    .leftJoin(
+      professionalProfiles,
+      and(
+        eq(professionalProfiles.id, commands.consumerProfessionalProfileId),
+        eq(professionalProfiles.organizationId, commands.organizationId),
       ),
     )
     .leftJoin(user, eq(user.id, commands.attendantUserId))
@@ -823,7 +836,8 @@ async function loadCommandDetailInternal(params: {
     openedLocal.dateIso;
 
   const groupableAppointments =
-    row.status === "open" || row.status === "ready_for_payment"
+    (row.status === "open" || row.status === "ready_for_payment") &&
+    row.customerProfileId
       ? await loadGroupableAppointmentsInternal({
           db: params.db,
           organizationId: params.organizationId,
@@ -862,16 +876,27 @@ async function loadCommandDetailInternal(params: {
     createdAt: h.createdAt.toISOString(),
   }));
 
+  const resolvedCustomerName =
+    row.commandKind === "professional_consumption"
+      ? `${row.consumerProfName ?? "Profissional"} (consumo interno)`
+      : (row.customerName ?? "Cliente avulso (legado)");
+
   return {
     id: row.id,
     commandNumber: row.commandNumber,
+    commandKind: row.commandKind,
+    isLegacyImport: row.isLegacyImport,
+    legacyCommandCode: row.legacyCommandCode,
     organizationName: row.organizationName,
     locationId: row.locationId,
     locationName: row.locationName,
     locationTimezone: row.locationTimezone,
     customerProfileId: row.customerProfileId,
-    customerName: row.customerName,
-    customerPhoneDisplay: formatPhoneOrPending(row.customerPhoneE164),
+    consumerProfessionalProfileId: row.consumerProfessionalProfileId,
+    customerName: resolvedCustomerName,
+    customerPhoneDisplay: row.customerProfileId
+      ? formatPhoneOrPending(row.customerPhoneE164)
+      : null,
     originType: row.originType,
     status: row.status,
     financialStatus: row.financialStatus,
@@ -889,6 +914,7 @@ async function loadCommandDetailInternal(params: {
     subtotalTipsCents: row.subtotalTipsCents,
     itemDiscountsCents: row.itemDiscountsCents,
     globalDiscountCents: row.globalDiscountCents,
+    globalSurchargeCents: row.globalSurchargeCents,
     grossSubtotalCents: row.grossSubtotalCents,
     totalDiscountCents: row.totalDiscountCents,
     netTotalCents: row.netTotalCents,
@@ -969,6 +995,7 @@ export async function listLocationCommands(params: {
   const conditions = [
     eq(commands.organizationId, scope.organizationId),
     eq(commands.locationId, scope.locationId),
+    eq(commands.commandKind, "customer"),
   ];
 
   if (params.filters?.status && params.filters.status !== "all") {
@@ -994,6 +1021,9 @@ export async function listLocationCommands(params: {
     .select({
       id: commands.id,
       commandNumber: commands.commandNumber,
+      commandKind: commands.commandKind,
+      isLegacyImport: commands.isLegacyImport,
+      legacyCommandCode: commands.legacyCommandCode,
       locationId: commands.locationId,
       locationName: locations.name,
       customerProfileId: commands.customerProfileId,
@@ -1013,6 +1043,7 @@ export async function listLocationCommands(params: {
       subtotalTipsCents: commands.subtotalTipsCents,
       itemDiscountsCents: commands.itemDiscountsCents,
       globalDiscountCents: commands.globalDiscountCents,
+      globalSurchargeCents: commands.globalSurchargeCents,
       grossSubtotalCents: commands.grossSubtotalCents,
       totalDiscountCents: commands.totalDiscountCents,
       netTotalCents: commands.netTotalCents,
@@ -1026,14 +1057,14 @@ export async function listLocationCommands(params: {
         eq(locations.organizationId, commands.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       customerProfiles,
       and(
         eq(customerProfiles.id, commands.customerProfileId),
         eq(customerProfiles.organizationId, commands.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       persons,
       and(
         eq(persons.id, customerProfiles.personId),
@@ -1098,7 +1129,9 @@ export async function listLocationCommands(params: {
         return false;
       }
       if (!normalizedSearch) return true;
-      const matchesName = row.customerNameNormalized.includes(normalizedSearch);
+      const matchesName = (row.customerNameNormalized ?? "").includes(
+        normalizedSearch,
+      );
       const matchesNumber =
         numericSearch.length > 0 &&
         String(row.commandNumber).includes(numericSearch);
@@ -1109,11 +1142,16 @@ export async function listLocationCommands(params: {
       return {
         id: row.id,
         commandNumber: row.commandNumber,
+        commandKind: row.commandKind,
+        isLegacyImport: row.isLegacyImport,
+        legacyCommandCode: row.legacyCommandCode,
         locationId: row.locationId,
         locationName: row.locationName,
         customerProfileId: row.customerProfileId,
-        customerName: row.customerName,
-        customerPhoneDisplay: formatPhoneOrPending(row.customerPhoneE164),
+        customerName: row.customerName ?? "Cliente avulso (legado)",
+        customerPhoneDisplay: row.customerProfileId
+          ? formatPhoneOrPending(row.customerPhoneE164)
+          : null,
         originType: row.originType,
         status: row.status,
         financialStatus: row.financialStatus,
@@ -1138,6 +1176,7 @@ export async function listLocationCommands(params: {
         subtotalTipsCents: row.subtotalTipsCents,
         itemDiscountsCents: row.itemDiscountsCents,
         globalDiscountCents: row.globalDiscountCents,
+        globalSurchargeCents: row.globalSurchargeCents,
         grossSubtotalCents: row.grossSubtotalCents,
         totalDiscountCents: row.totalDiscountCents,
         netTotalCents: row.netTotalCents,
@@ -1168,6 +1207,9 @@ export async function listCustomerCommands(params: {
     .select({
       id: commands.id,
       commandNumber: commands.commandNumber,
+      commandKind: commands.commandKind,
+      isLegacyImport: commands.isLegacyImport,
+      legacyCommandCode: commands.legacyCommandCode,
       locationId: commands.locationId,
       locationName: locations.name,
       customerProfileId: commands.customerProfileId,
@@ -1186,6 +1228,7 @@ export async function listCustomerCommands(params: {
       subtotalTipsCents: commands.subtotalTipsCents,
       itemDiscountsCents: commands.itemDiscountsCents,
       globalDiscountCents: commands.globalDiscountCents,
+      globalSurchargeCents: commands.globalSurchargeCents,
       grossSubtotalCents: commands.grossSubtotalCents,
       totalDiscountCents: commands.totalDiscountCents,
       netTotalCents: commands.netTotalCents,
@@ -1217,6 +1260,7 @@ export async function listCustomerCommands(params: {
     .where(
       and(
         eq(commands.organizationId, scope.organizationId),
+        eq(commands.commandKind, "customer"),
         eq(commands.customerProfileId, params.customerProfileId),
       ),
     )
@@ -1256,6 +1300,9 @@ export async function listCustomerCommands(params: {
     return {
       id: row.id,
       commandNumber: row.commandNumber,
+      commandKind: row.commandKind,
+      isLegacyImport: row.isLegacyImport,
+      legacyCommandCode: row.legacyCommandCode,
       locationId: row.locationId,
       locationName: row.locationName,
       customerProfileId: row.customerProfileId,
@@ -1285,6 +1332,7 @@ export async function listCustomerCommands(params: {
       subtotalTipsCents: row.subtotalTipsCents,
       itemDiscountsCents: row.itemDiscountsCents,
       globalDiscountCents: row.globalDiscountCents,
+      globalSurchargeCents: row.globalSurchargeCents,
       grossSubtotalCents: row.grossSubtotalCents,
       totalDiscountCents: row.totalDiscountCents,
       netTotalCents: row.netTotalCents,
@@ -1354,14 +1402,14 @@ export async function listOwnProfessionalCommandItems(params: {
         eq(commands.locationId, commandItems.locationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       customerProfiles,
       and(
         eq(customerProfiles.id, commands.customerProfileId),
         eq(customerProfiles.organizationId, commands.organizationId),
       ),
     )
-    .innerJoin(
+    .leftJoin(
       persons,
       and(
         eq(persons.id, customerProfiles.personId),
@@ -1388,7 +1436,7 @@ export async function listOwnProfessionalCommandItems(params: {
       commandNumber: r.commandNumber,
       commandStatus: r.commandStatus,
       openedAt: r.openedAt.toISOString(),
-      customerName: r.customerName,
+      customerName: r.customerName ?? "Atendimento legado / interno",
       itemType: r.itemType,
       descriptionSnapshot: r.descriptionSnapshot,
       quantity: r.quantity,

@@ -25,6 +25,9 @@ import type { ProductUnit } from "@/modules/inventory/units";
 export const COMMAND_ORIGINS = ["appointment", "walk_in"] as const;
 export type CommandOrigin = (typeof COMMAND_ORIGINS)[number];
 
+export const COMMAND_KINDS = ["customer", "professional_consumption"] as const;
+export type CommandKind = (typeof COMMAND_KINDS)[number];
+
 export const COMMAND_STATUSES = [
   "open",
   "ready_for_payment",
@@ -251,7 +254,14 @@ export const commands = pgTable(
       .references(() => organizations.id, { onDelete: "restrict" }),
     locationId: uuid("location_id").notNull(),
     commandNumber: integer("command_number").notNull(),
-    customerProfileId: uuid("customer_profile_id").notNull(),
+    commandKind: text("command_kind")
+      .$type<CommandKind>()
+      .notNull()
+      .default("customer"),
+    customerProfileId: uuid("customer_profile_id"),
+    consumerProfessionalProfileId: uuid("consumer_professional_profile_id"),
+    isLegacyImport: boolean("is_legacy_import").notNull().default(false),
+    legacyCommandCode: text("legacy_command_code"),
     originType: text("origin_type").$type<CommandOrigin>().notNull(),
     status: text("status")
       .$type<CommandStatus>()
@@ -287,6 +297,8 @@ export const commands = pgTable(
     refundReason: text("refund_reason"),
     globalDiscountCents: integer("global_discount_cents").notNull().default(0),
     globalDiscountReason: text("global_discount_reason"),
+    globalSurchargeCents: integer("global_surcharge_cents").notNull().default(0),
+    globalSurchargeReason: text("global_surcharge_reason"),
     subtotalServicesCents: integer("subtotal_services_cents")
       .notNull()
       .default(0),
@@ -327,6 +339,9 @@ export const commands = pgTable(
     uniqueIndex("commands_org_loc_checkout_idem_uidx")
       .on(table.organizationId, table.locationId, table.checkoutIdempotencyKey)
       .where(sql`${table.checkoutIdempotencyKey} IS NOT NULL`),
+    uniqueIndex("commands_org_legacy_code_uidx")
+      .on(table.organizationId, table.legacyCommandCode)
+      .where(sql`${table.legacyCommandCode} IS NOT NULL`),
     foreignKey({
       name: "commands_org_loc_fk",
       columns: [table.organizationId, table.locationId],
@@ -337,9 +352,24 @@ export const commands = pgTable(
       columns: [table.organizationId, table.customerProfileId],
       foreignColumns: [customerProfiles.organizationId, customerProfiles.id],
     }).onDelete("restrict"),
+    foreignKey({
+      name: "commands_org_consumer_prof_fk",
+      columns: [table.organizationId, table.consumerProfessionalProfileId],
+      foreignColumns: [
+        professionalProfiles.organizationId,
+        professionalProfiles.id,
+      ],
+    }).onDelete("restrict"),
     index("commands_org_loc_status_opened_idx").on(
       table.organizationId,
       table.locationId,
+      table.status,
+      table.openedAt,
+    ),
+    index("commands_org_loc_kind_status_idx").on(
+      table.organizationId,
+      table.locationId,
+      table.commandKind,
       table.status,
       table.openedAt,
     ),
@@ -349,6 +379,14 @@ export const commands = pgTable(
       table.openedAt,
     ),
     check("commands_number_chk", sql`${table.commandNumber} >= 1`),
+    check(
+      "commands_kind_chk",
+      sql`${table.commandKind} IN ('customer', 'professional_consumption')`,
+    ),
+    check(
+      "commands_owner_consistency_chk",
+      sql`(${table.commandKind} = 'customer' AND ${table.consumerProfessionalProfileId} IS NULL AND (${table.customerProfileId} IS NOT NULL OR ${table.isLegacyImport} = true)) OR (${table.commandKind} = 'professional_consumption' AND ${table.consumerProfessionalProfileId} IS NOT NULL AND ${table.customerProfileId} IS NULL)`,
+    ),
     check(
       "commands_origin_chk",
       sql`${table.originType} IN ('appointment', 'walk_in')`,
@@ -363,15 +401,19 @@ export const commands = pgTable(
     ),
     check(
       "commands_amounts_non_negative_chk",
-      sql`${table.globalDiscountCents} >= 0 AND ${table.subtotalServicesCents} >= 0 AND ${table.subtotalProductsCents} >= 0 AND ${table.subtotalTipsCents} >= 0 AND ${table.itemDiscountsCents} >= 0 AND ${table.grossSubtotalCents} >= 0 AND ${table.totalDiscountCents} >= 0 AND ${table.netTotalCents} >= 0`,
+      sql`${table.globalDiscountCents} >= 0 AND ${table.globalSurchargeCents} >= 0 AND ${table.subtotalServicesCents} >= 0 AND ${table.subtotalProductsCents} >= 0 AND ${table.subtotalTipsCents} >= 0 AND ${table.itemDiscountsCents} >= 0 AND ${table.grossSubtotalCents} >= 0 AND ${table.totalDiscountCents} >= 0 AND ${table.netTotalCents} >= 0`,
     ),
     check(
       "commands_totals_equation_chk",
-      sql`${table.grossSubtotalCents} = ${table.subtotalServicesCents} + ${table.subtotalProductsCents} + ${table.subtotalTipsCents} AND ${table.totalDiscountCents} = ${table.itemDiscountsCents} + ${table.globalDiscountCents} AND ${table.netTotalCents} = ${table.grossSubtotalCents} - ${table.totalDiscountCents}`,
+      sql`${table.grossSubtotalCents} = ${table.subtotalServicesCents} + ${table.subtotalProductsCents} + ${table.subtotalTipsCents} AND ${table.totalDiscountCents} = ${table.itemDiscountsCents} + ${table.globalDiscountCents} AND ${table.netTotalCents} = ${table.grossSubtotalCents} + ${table.globalSurchargeCents} - ${table.totalDiscountCents}`,
     ),
     check(
       "commands_global_discount_reason_chk",
       sql`${table.globalDiscountCents} = 0 OR (${table.globalDiscountReason} IS NOT NULL AND length(btrim(${table.globalDiscountReason})) >= 3)`,
+    ),
+    check(
+      "commands_global_surcharge_reason_chk",
+      sql`${table.globalSurchargeCents} = 0 OR (${table.globalSurchargeReason} IS NOT NULL AND length(btrim(${table.globalSurchargeReason})) >= 3)`,
     ),
     check(
       "commands_cancellation_reason_chk",
