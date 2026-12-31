@@ -357,7 +357,7 @@ export async function runMigration05CCli(
     }
 
     return {
-      exitCode: 0,
+      exitCode: (output.previewSummary?.blockingErrors.length ?? 0) > 0 ? 2 : 0,
       stdout: JSON.stringify(output, null, 2),
       output,
     };
@@ -480,7 +480,7 @@ export async function runMigration05CCli(
     }
 
     return {
-      exitCode: 0,
+      exitCode: (output.previewSummary?.blockingErrors.length ?? 0) > 0 ? 2 : 0,
       stdout: JSON.stringify(output, null, 2),
       output,
     };
