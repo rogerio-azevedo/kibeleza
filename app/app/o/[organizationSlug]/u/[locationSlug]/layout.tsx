@@ -186,7 +186,7 @@ async function UnitShellGuard({
         ]
       : []),
     ...(canSeeServices
-      ? [{href:`${unitBase}/pacotes`,label:"Pacotes e combos",group:"operacao" as const,icon:"services" as const,matchPrefix:true}]
+      ? [{href:`${unitBase}/pacotes`,label:"Pacotes dos clientes",group:"operacao" as const,icon:"services" as const,matchPrefix:true}]
       : []),
     ...(canSeeProductsInventory
       ? [

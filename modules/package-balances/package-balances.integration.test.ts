@@ -8,7 +8,7 @@ import { seedSynthetic05ABaseFor05C } from "@/modules/migration-05c/synthetic-fi
 import type { AuthenticatedActor } from "@/modules/auth/session";
 import { parsePackageSources } from "./parser";
 import { importPackageBalances, rollbackPackageBalances } from "./importer";
-import { listCustomerPackageBalances,listLegacyPackageCatalog,listUnitCustomerPackageBalances,getAppointmentPackagePreview } from "./service";
+import { listCustomerPackageBalances,listLegacyPackageCatalog,listUnitCustomerPackageBalances,getAppointmentPackagePreview,getDailyPackageDetail } from "./service";
 import { getTodayIsoInTimeZone, zonedDateMinuteToUtc } from "@/lib/time-slots";
 import { GET as previewRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/[appointmentId]/package-preview/route";
 import { GET as agendaRoute } from "@/app/api/organizations/[organizationSlug]/locations/[locationSlug]/appointments/route";
@@ -94,6 +94,12 @@ describe.skipIf(!enabled)("saldos legados no PostgreSQL descartável",()=>{
     const p={actor,organizationSlug:orgSlug,locationSlug:location};
     const sold=await listUnitCustomerPackageBalances(p);
     expect(sold.total).toBe(3);
+    const daily=await listUnitCustomerPackageBalances({...p,activeOnly:true});
+    expect(daily.total).toBe(2);
+    expect(daily.rows.every(r=>r.compositionConfirmed===false&&r.lines?.length===0)).toBe(true);
+    await expect(getDailyPackageDetail({...p,actor:ownActor,balanceId:daily.rows[0]!.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+    await expect(getDailyPackageDetail({...p,actor:otherActor,balanceId:daily.rows[0]!.id})).rejects.toMatchObject({code:"FORBIDDEN"});
+
     expect(sold.rows.map(r=>r.balanceStatus).sort()).toEqual(["balance_recorded","expired","expiry_unconfirmed"]);
     const all=await listUnitCustomerPackageBalances({...p,remainingOnly:false});
     expect(all.total).toBe(4);

@@ -7,7 +7,7 @@ import {resetAndMigrateTestDatabase,TEST_DATABASE_URL} from "@/tests/helpers/tes
 import {configurePackageSale,previewPackageContract,approvePackageAppointment,getAppointmentOperationalPackage,getOperationalCommandPackages} from "./operational-service";
 import {openCommand,updateCommandItem,addCommandItem} from "@/modules/commands/service";
 import {closeCommandCheckout,refundClosedCommand} from "@/modules/finance/service";
-import {listCustomerPackageBalances,listUnitCustomerPackageBalances} from "./service";
+import {listCustomerPackageBalances,listUnitCustomerPackageBalances,getDailyPackageDetail} from "./service";
 import {recordCommandPayment} from "@/modules/payments/service";
 import type {AuthenticatedActor} from "@/modules/auth/session";
 import {getTodayIsoInTimeZone,zonedDateMinuteToUtc} from "@/lib/time-slots";
@@ -105,6 +105,14 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Gestão e agenda pacote até ch
     expect(await configurePackageSale({...mg,input:setup})).toMatchObject({version:1});
     expect((await db.select().from(s.legacyPackageBalances).where(eq(s.legacyPackageBalances.id,bal!.id)))[0]).toMatchObject({totalSessions:10,usedSessions:4,creditCents:41400});
     expect(await db.select().from(s.packageContractOpenings).where(eq(s.packageContractOpenings.balanceId,bal!.id))).toHaveLength(1);
+    const daily=await listUnitCustomerPackageBalances({...mg,activeOnly:true});
+    expect(daily.rows.find(row=>row.id===bal!.id)).toMatchObject({compositionConfirmed:true,noExpiryConfirmed:true,lines:expect.arrayContaining([
+      expect.objectContaining({serviceId:service,kind:"paid",contracted:10,used:5,remaining:5,approved:true}),
+      expect.objectContaining({serviceId:gift,kind:"gift",contracted:1,used:0,remaining:1,approved:false})
+    ])});
+    vi.stubEnv("KB_PACKAGE_REDEMPTION_PILOT","off");
+    expect((await listUnitCustomerPackageBalances({...mg,activeOnly:true})).rows).toEqual(daily.rows);
+    vi.stubEnv("KB_PACKAGE_REDEMPTION_PILOT","on");
     let counter=0;
     const make=async(svc:string)=> (await db.insert(s.appointments).values({organizationId,locationId,customerProfileId:customer,professionalProfileId:prof,serviceId:svc,startsAt:zonedDateMinuteToUtc(dateIso,480+counter*45,"America/Cuiaba"),endsAt:zonedDateMinuteToUtc(dateIso,510+counter*45,"America/Cuiaba"),timezone:"America/Cuiaba",serviceNameSnapshot:"Serviço fixture",durationMinutesSnapshot:30,priceCentsSnapshot:7900,status:"scheduled",isLegacyImport:true,legacyAppointmentId:String(2000+counter++),legacyPackageRef:"pacote_legado"}).returning())[0]!;
     const paid=await make(service),free=await make(gift);
@@ -125,8 +133,25 @@ describe.skipIf(!process.env.TEST_DATABASE_URL)("Gestão e agenda pacote até ch
     const [value]=await db.select().from(s.packageSessionValueSnapshots).where(eq(s.packageSessionValueSnapshots.commandId,performed.id));expect(value!.baseCents).toBe(0);
     const [commission]=await db.select().from(s.commissionEntries).where(eq(s.commissionEntries.id,value!.commissionEntryId));expect(commission!.commissionCents).toBe(0);
     expect((await getAppointmentOperationalPackage({...mg,appointmentId:await make(gift).then(r=>r.id)})).options).toHaveLength(0);
+    const detail=await getDailyPackageDetail({...mg,balanceId:bal!.id});
+    expect(detail.row.lines).toEqual(expect.arrayContaining([expect.objectContaining({serviceId:gift,kind:"gift",contracted:1,used:1,remaining:0})]));
+    expect(detail.history).toMatchObject([{event:"redeem",sessions:1}]);
+    expect(detail.audit?.source).toMatchObject({total:10,used:4,remaining:6});
+    const recep={...manager,userId:"contract-recep",email:"contract-recep@fixture.test"};
+    await db.insert(s.user).values({id:recep.userId,name:recep.name,email:recep.email,emailVerified:true,accountStatus:"active"});
+    const [rm]=await db.insert(s.memberships).values({organizationId,locationId,userId:recep.userId,scopeType:"location"}).returning();
+    await db.insert(s.roleAssignments).values({organizationId,locationId,membershipId:rm!.id,roleCode:"recepcionista"});
+    const receptionDetail=await getDailyPackageDetail({...mg,actor:recep,balanceId:bal!.id});
+    expect(receptionDetail.audit).toBeNull();
+    expect(JSON.stringify(receptionDetail.history)).not.toContain("reason");
+    await expect(getDailyPackageDetail({...mg,balanceId:"00000000-0000-4000-8000-000000000004"})).rejects.toMatchObject({code:"NOT_FOUND"});
+
     await refundClosedCommand({...mg,commandId:performed.id,input:{expectedCommandVersion:closed.command.version,reason:"Gestão confirma que brinde não foi realizado",packageReversals:[{redemptionId:value!.redemptionId,confirmServiceNotPerformed:true}]}});
     expect((await getAppointmentOperationalPackage({...mg,appointmentId:await make(gift).then(r=>r.id)})).options[0]).toMatchObject({availableServiceSessions:1});
+    const reversed=await getDailyPackageDetail({...mg,balanceId:bal!.id});
+    expect(reversed.row.lines).toEqual(expect.arrayContaining([expect.objectContaining({serviceId:gift,used:0,remaining:1})]));
+    expect(reversed.history.map(x=>x.event).sort()).toEqual(["redeem","reverse"]);
+
     expect(await db.select().from(s.fiscalDocuments).where(eq(s.fiscalDocuments.commandId,performed.id))).toHaveLength(0);
     setup.contract!.discrepancyReason="Tentativa de rever posição após consumo auditado";
     setup.contract!.previewDigest=(await previewPackageContract({...mg,input:setup})).previewDigest;
