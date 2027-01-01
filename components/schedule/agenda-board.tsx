@@ -54,6 +54,7 @@ import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { SearchableCombobox } from "@/components/ui/searchable-combobox";
 import { selectBookingExecutor } from "./booking-service-selection";
+import { getAppointmentCardVisual, AGENDA_STATUS_LEGEND, agendaLegendSwatch, appointmentVisualLabel, CONFIRMATION_PILL_CLASS } from "./appointment-card-visual";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProfessionalFilter } from "./use-professional-filter";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
@@ -99,118 +100,6 @@ const PX_PER_MINUTE = SLOT_HEIGHT_PX / SLOT_STEP;
 
 const selectClassName =
   "flex min-h-11 w-full rounded-[10px] border border-input bg-card px-3.5 py-2 text-base md:text-sm text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
-
-type AppointmentCardVisual = {
-  cardClass: string;
-  pillClass: string;
-  timeClass: string;
-  textClass: string;
-  subTextClass: string;
-  handleClass: string;
-  isProfessionalHighlight: boolean;
-};
-
-/**
- * Esquema de cores semântico por status e origem do agendamento:
- * - Em aberto (Recepção): Verde claro operacional
- * - Confirmado (Recepção): Verde intenso
- * - Veio do Profissional (em aberto/confirmado): Azul de atenção para a recepção
- * - Concluído / Fechado: Marrom espresso
- * - Ausência (Não compareceu): Vermelho alerta
- * - Cancelado: Cinza tracejado riscado
- */
-function getAppointmentCardVisual(
-  status: AppointmentStatus,
-  bookingSource: BookingSource,
-): AppointmentCardVisual {
-  const isOpen = status === "scheduled" || status === "confirmed";
-
-  if (isOpen && bookingSource === "professional") {
-    return {
-      cardClass:
-        "bg-[#E3F0FC] hover:bg-[#D5E8FA] border-[#93C0EE] border-l-[#1D63B8]",
-      pillClass: "bg-[#1D63B8] text-white",
-      timeClass: "text-[#143D73]",
-      textClass: "text-[#0F2F5A]",
-      subTextClass: "text-[#27548A]",
-      handleClass: "bg-[#1D63B8]/55 group-hover/resize:bg-[#1D63B8]",
-      isProfessionalHighlight: true,
-    };
-  }
-
-  switch (status) {
-    case "scheduled":
-      return {
-        cardClass:
-          "bg-[#E5F4EC] hover:bg-[#D8EFE3] border-[#9ED2B7] border-l-[#2E7D5B]",
-        pillClass: "bg-[#2E7D5B] text-white",
-        timeClass: "text-[#174632]",
-        textClass: "text-[#123828]",
-        subTextClass: "text-[#285E46]",
-        handleClass: "bg-[#2E7D5B]/55 group-hover/resize:bg-[#2E7D5B]",
-        isProfessionalHighlight: false,
-      };
-    case "confirmed":
-      return {
-        cardClass:
-          "bg-[#C8E9D7] hover:bg-[#B8E1CB] border-[#66B68C] border-l-[#145339]",
-        pillClass: "bg-[#145339] text-white",
-        timeClass: "text-[#0D3826]",
-        textClass: "text-[#09291C]",
-        subTextClass: "text-[#194D37]",
-        handleClass: "bg-[#145339]/55 group-hover/resize:bg-[#145339]",
-        isProfessionalHighlight: false,
-      };
-    case "completed":
-      return {
-        cardClass:
-          "bg-[#ECE4DD] hover:bg-[#E3D7CD] border-[#C7B6A8] border-l-[#594136]",
-        pillClass: "bg-[#594136] text-white",
-        timeClass: "text-[#3B2A22]",
-        textClass: "text-[#2A1D17]",
-        subTextClass: "text-[#5D473C]",
-        handleClass: "bg-[#594136]/50",
-        isProfessionalHighlight: false,
-      };
-    case "no_show":
-      return {
-        cardClass:
-          "bg-[#FDECEC] hover:bg-[#FADADA] border-[#E7A6AA] border-l-[#A62D32]",
-        pillClass: "bg-[#A62D32] text-white",
-        timeClass: "text-[#7A1E22]",
-        textClass: "text-[#63171A]",
-        subTextClass: "text-[#8C2B30]",
-        handleClass: "bg-[#A62D32]/50",
-        isProfessionalHighlight: false,
-      };
-    case "cancelled":
-      return {
-        cardClass:
-          "bg-[#F1EEEA] border-dashed border-[#BCB3AA] border-l-[#8B8178] opacity-75",
-        pillClass: "bg-[#7D736B] text-white",
-        timeClass: "text-[#615850] line-through",
-        textClass: "text-[#5A514A] line-through",
-        subTextClass: "text-[#736961]",
-        handleClass: "bg-[#7D736B]/40",
-        isProfessionalHighlight: false,
-      };
-  }
-}
-
-function statusBadgeVariant(
-  status: AppointmentStatus,
-): "info" | "success" | "destructive" | "warning" | "outline" {
-  switch (status) {
-    case "scheduled":
-      return "info";
-    case "confirmed":
-    case "completed":
-      return "success";
-    case "cancelled":
-    case "no_show":
-      return "destructive";
-  }
-}
 
 function formatIsoDateBr(dateIso: string): string {
   const [y, m, d] = dateIso.split("-");
@@ -1647,32 +1536,14 @@ export function AgendaBoard({
                     Legenda de cores e selos
                   </p>
                   <div className="grid grid-cols-2 gap-x-3 gap-y-1.5">
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#9ED2B7] bg-[#E5F4EC] border-l-2 border-l-[#2E7D5B]" />
-                      Em aberto
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#0D3826]">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#66B68C] bg-[#C8E9D7] border-l-2 border-l-[#145339]" />
-                      <Check className="h-3 w-3 text-[#145339]" aria-hidden="true" />
-                      Confirmado
-                    </span>
-                    <span className="inline-flex items-center gap-1.5 font-medium text-[#143D73]">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#93C0EE] bg-[#E3F0FC] border-l-2 border-l-[#1D63B8]" />
-                      <Smartphone className="h-3 w-3" aria-hidden="true" />
-                      Via Profissional
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#C7B6A8] bg-[#ECE4DD] border-l-2 border-l-[#594136]" />
-                      Concluído
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-[#E7A6AA] bg-[#FDECEC] border-l-2 border-l-[#A62D32]" />
-                      Ausência
-                    </span>
-                    <span className="inline-flex items-center gap-1.5">
-                      <span className="h-3 w-3 shrink-0 rounded-xs border border-dashed border-[#BCB3AA] bg-[#F1EEEA]" />
-                      Cancelado
-                    </span>
+                    {AGENDA_STATUS_LEGEND.map(({kind,label}) => (
+                      <span key={kind} className="inline-flex items-center gap-1.5">
+                        <span className={cn("h-3 w-3 shrink-0 rounded-xs border border-l-2", agendaLegendSwatch(kind))} />
+                        {kind === "confirmed" ? <Check className="h-3 w-3 text-primary" aria-hidden="true" /> : null}
+                        {kind === "professional" ? <Smartphone className="h-3 w-3 text-[#1D63B8]" aria-hidden="true" /> : null}
+                        {label}
+                      </span>
+                    ))}
                     <span className="inline-flex items-center gap-1.5">
                       <span className="h-3 w-3 shrink-0 rounded-xs border border-[#A7B5C4] bg-[#E6EBF0]" />
                       Bloqueio
@@ -2099,6 +1970,7 @@ export function AgendaBoard({
                       const visual = getAppointmentCardVisual(
                         appt.status,
                         appt.bookingSource,
+                        appt.linkedCommand,
                       );
                       const dragBlockReason = rescheduleBlockReason(board,appt);
                       const canDragOrResize = !dragBlockReason;
@@ -2144,7 +2016,7 @@ export function AgendaBoard({
                             scheduleHoverTooltip(appt, e.currentTarget)
                           }
                           onBlur={clearHoverTooltip}
-                          aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}${appointmentPackageLabel(appt) ? ", " + appointmentPackageLabel(appt) : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}`}
+                          aria-label={`${appt.customerName}${appt.isFirstVisit ? ", primeira vez no salão" : ""}${appt.isSqueezeIn ? ", encaixe" : ""}${appointmentPackageLabel(appt) ? ", " + appointmentPackageLabel(appt) : ""}, ${appt.serviceNameSnapshot}, ${formatMinutesToHHMM(appt.startMinute)} às ${formatMinutesToHHMM(effectiveEndMinute)}, ${appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status])}`}
                           role="button"
                           title={showLocked ? dragBlockReason ?? undefined : undefined}
                           tabIndex={0}
@@ -2204,7 +2076,7 @@ export function AgendaBoard({
                                 {isConfirmedOnBlue ? (
                                   <span
                                     data-confirmed-badge={appt.id}
-                                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#145339] text-white"
+                                    className={cn("inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full", CONFIRMATION_PILL_CLASS)}
                                   >
                                     <Check
                                       className="h-2.5 w-2.5"
@@ -2215,6 +2087,7 @@ export function AgendaBoard({
                                 ) : null}
 
                                 <span
+                                  title={visual.kind === "completed_unverified" ? appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status]) : undefined}
                                   className={cn(
                                     "inline-flex min-w-0 items-center gap-0.5 truncate rounded-full text-[10px] font-semibold leading-tight",
                                     compactIconsOnly &&
@@ -2248,9 +2121,7 @@ export function AgendaBoard({
                                         ? "Prof."
                                         : appt.status === "confirmed"
                                           ? "Conf."
-                                          : APPOINTMENT_STATUS_LABELS[
-                                              appt.status
-                                            ]}
+                                          : appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status], isSideBySide)}
                                     </span>
                                   ) : !visual.isProfessionalHighlight &&
                                     appt.status !== "confirmed" &&
@@ -2258,9 +2129,7 @@ export function AgendaBoard({
                                     <span className="truncate text-[9px]">
                                       {appt.status === "scheduled"
                                         ? "Aberto"
-                                        : APPOINTMENT_STATUS_LABELS[
-                                            appt.status
-                                          ]}
+                                        : appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status], true)}
                                     </span>
                                   ) : null}
                                 </span>
@@ -2508,11 +2377,13 @@ export function AgendaBoard({
                           const visual = getAppointmentCardVisual(
                             appt.status,
                             appt.bookingSource,
+                            appt.linkedCommand,
                           );
                           return (
                             <button
                               key={appt.id}
                               type="button"
+                              data-appointment-card-mobile={appt.id}
                               onClick={() => openAppointmentDetail(appt)}
                               className={cn(
                                 "w-full rounded-[10px] border border-l-4 p-3 text-left space-y-1 cursor-pointer",
@@ -2561,7 +2432,7 @@ export function AgendaBoard({
                                   appt.status === "confirmed" ? (
                                     <span
                                       data-confirmed-badge={appt.id}
-                                      className="inline-flex items-center gap-0.5 rounded-full bg-[#145339] px-2 py-0.5 text-[11px] font-semibold text-white"
+                                      className={cn("inline-flex items-center gap-0.5 rounded-full px-2 py-0.5 text-[11px] font-semibold", CONFIRMATION_PILL_CLASS)}
                                     >
                                       <Check
                                         className="h-3 w-3"
@@ -2572,7 +2443,7 @@ export function AgendaBoard({
                                   ) : null}
                                   <span
                                     className={cn(
-                                      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold",
+                                      "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold max-w-full",
                                       visual.pillClass,
                                     )}
                                   >
@@ -2589,7 +2460,7 @@ export function AgendaBoard({
                                     ) : null}
                                     {visual.isProfessionalHighlight
                                       ? "Via Profissional"
-                                      : APPOINTMENT_STATUS_LABELS[appt.status]}
+                                      : appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status])}
                                   </span>
                                 </div>
                               </div>
@@ -3261,17 +3132,18 @@ export function AgendaBoard({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-1.5">
                   {activeAppointment.status === "confirmed" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full bg-[#145339] px-2.5 py-0.5 text-xs font-semibold text-white">
+                    <span className={cn("inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-semibold", CONFIRMATION_PILL_CLASS)}>
                       <Check className="h-3 w-3" aria-hidden="true" />
                       Confirmado pela recepção
                     </span>
                   ) : (
-                    <Badge
-                      variant={statusBadgeVariant(activeAppointment.status)}
-                    >
-                      {APPOINTMENT_STATUS_LABELS[activeAppointment.status]}
-                    </Badge>
+                    <span className={cn("inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold", getAppointmentCardVisual(activeAppointment.status, activeAppointment.bookingSource, activeAppointment.linkedCommand).pillClass)}>
+                      {appointmentVisualLabel(getAppointmentCardVisual(activeAppointment.status, activeAppointment.bookingSource, activeAppointment.linkedCommand), APPOINTMENT_STATUS_LABELS[activeAppointment.status])}
+                    </span>
                   )}
+                  {activeAppointment.status === "completed" && activeAppointment.linkedCommand?.status === "closed" ? (
+                    <span className="text-xs text-muted-foreground">Comanda encerrada</span>
+                  ) : null}
                   {activeAppointment.isSqueezeIn ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-2.5 py-0.5 text-xs font-semibold text-[#6B21A8]">
                       <Zap
@@ -3782,7 +3654,7 @@ export function AgendaBoard({
             hoveredCard.rect.viewportHeight - 260,
           ),
         );
-        const visual = getAppointmentCardVisual(appt.status, appt.bookingSource);
+        const visual = getAppointmentCardVisual(appt.status, appt.bookingSource, appt.linkedCommand);
 
         return (
           <div
@@ -3804,11 +3676,11 @@ export function AgendaBoard({
               </div>
               <span
                 className={cn(
-                  "shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold",
+                  "max-w-[58%] rounded-full px-2 py-0.5 text-[10.5px] font-semibold",
                   visual.pillClass,
                 )}
               >
-                {APPOINTMENT_STATUS_LABELS[appt.status]}
+                {appointmentVisualLabel(visual, APPOINTMENT_STATUS_LABELS[appt.status])}
               </span>
             </div>
 
@@ -3835,7 +3707,7 @@ export function AgendaBoard({
             <div className="flex flex-wrap gap-1.5">
               <AppointmentPackageBadge appt={appt}/>
               {appt.status === "confirmed" ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-[#145339] px-2 py-0.5 text-[11px] font-semibold text-white">
+                <span className={cn("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold", CONFIRMATION_PILL_CLASS)}>
                   <Check className="h-3 w-3" aria-hidden="true" />
                   Confirmado pela recepção
                 </span>
