@@ -8,7 +8,7 @@ import {
   type BookingSource,
   type LegacyAppointmentExceptionFlag,
 } from "@/db/schema/appointments";
-import type { CommandStatus } from "@/db/schema/commands";
+import type { CommandFinancialStatus, CommandStatus } from "@/db/schema/commands";
 import type { ProfessionalColorToken } from "@/db/schema/team";
 import {
   isValidIsoDateString,
@@ -262,6 +262,8 @@ export type AppointmentDTO = {
     id: string;
     commandNumber: number;
     status: CommandStatus;
+    /** Estado financeiro somente para quem pode visualizar comandas. */
+    financialStatus?: CommandFinancialStatus;
     /** Disponível somente no quadro da unidade para quem visualiza comandas. */
     netTotalCents?: number;
   } | null;

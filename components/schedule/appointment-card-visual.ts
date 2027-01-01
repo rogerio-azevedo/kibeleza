@@ -1,5 +1,5 @@
 import type { AppointmentStatus, BookingSource } from "@/db/schema/appointments";
-import type { CommandStatus } from "@/db/schema/commands";
+import type { CommandFinancialStatus, CommandStatus } from "@/db/schema/commands";
 
 export const CONFIRMATION_PILL_CLASS = "bg-primary text-primary-foreground";
 
@@ -92,22 +92,22 @@ const visuals: Record<VisualKind, AppointmentCardVisual> = {
 };
 
 /**
- * Verde comunica atendimento concluído com comanda encerrada VISÍVEL para o
- * perfil autorizado. Uma realização avulsa, um vínculo ausente/protegido ou
- * origem legada sem comanda encerrada comprovada não autoriza inferir isso.
- * O encerramento operacional não afirma quitação, saldo, estorno ou receita.
+ * Verde comunica atendimento realizado com comanda encerrada e quitada
+ * no sistema, visível ao perfil autorizado. Falta de vínculo ou de estado
+ * financeiro, quitação parcial ou estorno não autorizam inferir sucesso.
+ * A quitação da comanda não afirma conciliação bancária.
  * Marcadores de origem e todos os estados persistidos permanecem intactos.
  */
 export function getAppointmentCardVisual(
   status: AppointmentStatus,
   bookingSource: BookingSource,
-  linkedCommand?: { status: CommandStatus } | null,
+  linkedCommand?: { status: CommandStatus; financialStatus?: CommandFinancialStatus } | null,
 ): AppointmentCardVisual {
   if ((status === "scheduled" || status === "confirmed") && bookingSource === "professional") {
     return visuals.professional;
   }
   if (status === "completed") {
-    return visuals[linkedCommand?.status === "closed" ? "completed_closed" : "completed_unverified"];
+    return visuals[linkedCommand?.status === "closed" && linkedCommand.financialStatus === "settled" ? "completed_closed" : "completed_unverified"];
   }
   return visuals[status];
 }
@@ -117,8 +117,8 @@ export const AGENDA_STATUS_LEGEND = [
   { kind: "scheduled", label: "Em aberto" },
   { kind: "confirmed", label: "Confirmado" },
   { kind: "professional", label: "Via Profissional" },
-  { kind: "completed_closed", label: "Concluído · comanda encerrada" },
-  { kind: "completed_unverified", label: "Realizado · fechamento não confirmado" },
+  { kind: "completed_closed", label: "Concluído · comanda quitada" },
+  { kind: "completed_unverified", label: "Realizado · quitação não confirmada" },
   { kind: "no_show", label: "Ausência" },
   { kind: "cancelled", label: "Cancelado" },
 ] as const;
@@ -126,7 +126,7 @@ export const AGENDA_STATUS_LEGEND = [
 /** Compact cards may abbreviate, but accessible labels and detail explain why amber. */
 export function appointmentVisualLabel(visual: AppointmentCardVisual, statusLabel: string, compact = false) {
   if (visual.kind === "completed_unverified") {
-    return compact ? "Realizado" : "Realizado · fechamento não confirmado";
+    return compact ? "Realizado" : "Realizado · quitação não confirmada";
   }
   return statusLabel;
 }

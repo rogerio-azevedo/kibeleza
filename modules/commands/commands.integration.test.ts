@@ -665,6 +665,7 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
       id: cmd.id,
       commandNumber: 1,
       status: "open",
+      financialStatus: "pending",
       netTotalCents: 15000,
     });
     const agendaAppt2 = agendaBody.appointments.find(
@@ -674,6 +675,7 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
       id: cmd.id,
       commandNumber: 1,
       status: "open",
+      financialStatus: "pending",
       netTotalCents: 15000,
     });
 

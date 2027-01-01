@@ -3141,8 +3141,8 @@ export function AgendaBoard({
                       {appointmentVisualLabel(getAppointmentCardVisual(activeAppointment.status, activeAppointment.bookingSource, activeAppointment.linkedCommand), APPOINTMENT_STATUS_LABELS[activeAppointment.status])}
                     </span>
                   )}
-                  {activeAppointment.status === "completed" && activeAppointment.linkedCommand?.status === "closed" ? (
-                    <span className="text-xs text-muted-foreground">Comanda encerrada</span>
+                  {activeAppointment.status === "completed" && activeAppointment.linkedCommand?.status === "closed" && activeAppointment.linkedCommand.financialStatus === "settled" ? (
+                    <span className="text-xs text-muted-foreground">Comanda encerrada e quitada</span>
                   ) : null}
                   {activeAppointment.isSqueezeIn ? (
                     <span className="inline-flex items-center gap-1 rounded-full border border-[#C084FC] bg-[#F3E8FF] px-2.5 py-0.5 text-xs font-semibold text-[#6B21A8]">

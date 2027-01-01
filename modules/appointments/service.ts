@@ -742,6 +742,7 @@ export async function getDayAgendaBoard(params: {
             id: commands.id,
             commandNumber: commands.commandNumber,
             status: commands.status,
+            financialStatus: commands.financialStatus,
             netTotalCents: commands.netTotalCents,
           })
           .from(commandItems)
@@ -773,7 +774,7 @@ export async function getDayAgendaBoard(params: {
       )
       .map((r) => [
         r.appointmentId,
-        { id: r.id, commandNumber: r.commandNumber, status: r.status, netTotalCents: r.netTotalCents },
+        { id: r.id, commandNumber: r.commandNumber, status: r.status, financialStatus: r.financialStatus, netTotalCents: r.netTotalCents },
       ]),
   );
 
