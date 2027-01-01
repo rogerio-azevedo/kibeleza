@@ -52,6 +52,8 @@ import { EmptyState } from "@/components/ui/empty-state";
 import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
+import { SearchableCombobox } from "@/components/ui/searchable-combobox";
+import { selectBookingExecutor } from "./booking-service-selection";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useProfessionalFilter } from "./use-professional-filter";
 import { Table, TableHeader, TableRow, TableHead, TableBody, TableCell } from "@/components/ui/table";
@@ -311,7 +313,6 @@ export function AgendaBoard({
   const custSearchId = useId();
   const quickNameId = useId();
   const quickPhoneId = useId();
-  const svcFilterId = useId();
   const svcSelectId = useId();
   const profSelectId = useId();
   const bookDateId = useId();
@@ -388,15 +389,8 @@ export function AgendaBoard({
   >([]);
 
   // Serviço, profissional, data, horário e origem do novo agendamento
-  const [serviceQuery, setServiceQuery] = useState("");
-  const [selectedServiceId, setSelectedServiceId] = useState(
-    board.bookableServices[0]?.id ?? "",
-  );
-  const [selectedBookingProfId, setSelectedBookingProfId] = useState(
-    board.bookableServices[0]?.enabledProfessionals[0]?.professionalProfileId ??
-      board.professionals[0]?.professionalProfileId ??
-      "",
-  );
+  const [selectedServiceId, setSelectedServiceId] = useState("");
+  const [selectedBookingProfId, setSelectedBookingProfId] = useState("");
   const [bookingDate, setBookingDate] = useState(board.dateIso);
   const [bookingTime, setBookingTime] = useState("09:00");
   const [bookingSource, setBookingSource] =
@@ -477,15 +471,13 @@ export function AgendaBoard({
     return ticks;
   }, [board.gridStartMinute, board.gridEndMinute]);
 
-  const filteredServices = useMemo(() => {
-    const q = serviceQuery.trim().toLowerCase();
-    if (!q) return board.bookableServices;
-    return board.bookableServices.filter(
-      (s) =>
-        s.name.toLowerCase().includes(q) ||
-        (s.categoryName?.toLowerCase().includes(q) ?? false),
-    );
-  }, [board.bookableServices, serviceQuery]);
+  const serviceOptions = useMemo(() => board.bookableServices.map(service => ({
+    value: service.id,
+    label: service.name,
+    detail: [service.categoryName, `${service.durationMinutes} min`,
+      service.priceCents === null ? "Sob consulta" : formatPriceCentsPtBr(service.priceCents)].filter(Boolean).join(" · "),
+    searchText: service.categoryName ?? "",
+  })), [board.bookableServices]);
 
   const currentService = useMemo(
     () => board.bookableServices.find((s) => s.id === selectedServiceId) ?? null,
@@ -1048,36 +1040,30 @@ export function AgendaBoard({
       setBookingTime(formatMinutesToHHMM(prefill.startMinute));
     }
 
-    if (prefill?.professionalProfileId) {
-      setSelectedBookingProfId(prefill.professionalProfileId);
-      const matchingSvc = board.bookableServices.find((s) =>
-        s.enabledProfessionals.some(
-          (p) => p.professionalProfileId === prefill.professionalProfileId,
-        ),
-      );
-      if (matchingSvc) {
-        setSelectedServiceId(matchingSvc.id);
-      }
-    }
+    // Opening a new sheet never chooses a service on the customer's behalf.
+    // Preserve only the intended executor/time of a clicked agenda slot.
+    setSelectedServiceId("");
+    setSelectedBookingProfId(prefill?.professionalProfileId ?? "");
+    setSlotsResultState({ key: "", data: null });
 
     setBookingOpen(true);
     void loadCustomers(customerQuery);
   }
 
   function handleServiceChange(nextServiceId: string) {
-    setSelectedServiceId(nextServiceId);
-    setBookingError(null);
-    setConflictSuggestions([]);
     const svc = board.bookableServices.find((s) => s.id === nextServiceId);
-    if (
-      svc &&
-      !svc.enabledProfessionals.some(
-        (p) => p.professionalProfileId === selectedBookingProfId,
-      )
-    ) {
-      setSelectedBookingProfId(
-        svc.enabledProfessionals[0]?.professionalProfileId ?? "",
-      );
+    // Clearing/typing uncommitted text invalidates the service and availability
+    // but retains the intended executor until a real service is chosen.
+    setSelectedServiceId(svc?.id ?? "");
+    setBookingError(null);
+    setBookingIsConflict(false);
+    setConflictSuggestions([]);
+    setSlotsResultState({ key: "", data: null });
+    if (svc) {
+      setSelectedBookingProfId(selectBookingExecutor(
+        svc, selectedBookingProfId,
+        bookingKind === "professional_consumption" ? selectedConsumerProfId : "",
+      ));
     }
   }
 
@@ -1139,7 +1125,7 @@ export function AgendaBoard({
       setBookingError("Selecione o profissional consumidor da unidade.");
       return;
     }
-    if (!selectedServiceId || !selectedBookingProfId) {
+    if (!currentService || !selectedServiceProfMeta) {
       setBookingError("Selecione um serviço e um profissional habilitado.");
       return;
     }
@@ -3018,31 +3004,17 @@ export function AgendaBoard({
 
           {/* Passo 2 e 3: Serviço e Profissional */}
           <div className="space-y-3">
-            <Field label="Pesquisar serviço" htmlFor={svcFilterId}>
-              <Input
-                id={svcFilterId}
-                type="search"
-                autoComplete="off"
-                placeholder="Filtrar serviços (ex.: escova, corte, manicure)..."
-                value={serviceQuery}
-                onChange={(e) => setServiceQuery(e.target.value)}
-              />
-            </Field>
-
             <Field label="2. Serviço" htmlFor={svcSelectId} required>
-              <select
+              <SearchableCombobox
                 id={svcSelectId}
+                required
+                disabled={pending}
                 value={selectedServiceId}
-                onChange={(e) => handleServiceChange(e.target.value)}
-                className={selectClassName}
-              >
-                {filteredServices.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name} · {s.durationMinutes} min ·{" "}
-                    {formatPriceCentsPtBr(s.priceCents)}
-                  </option>
-                ))}
-              </select>
+                onValueChange={handleServiceChange}
+                options={serviceOptions}
+                placeholder="Digite o nome do serviço..."
+                emptyMessage="Nenhum serviço encontrado."
+              />
             </Field>
 
             <Field
@@ -3052,14 +3024,17 @@ export function AgendaBoard({
             >
               <select
                 id={profSelectId}
-                value={selectedBookingProfId}
+                value={selectedServiceProfMeta ? selectedBookingProfId : ""}
+                disabled={pending || !currentService}
                 onChange={(e) => {
                   setSelectedBookingProfId(e.target.value);
                   setBookingError(null);
+                  setBookingIsConflict(false);
                   setConflictSuggestions([]);
                 }}
                 className={selectClassName}
               >
+                <option value="">{currentService ? "Selecione o profissional..." : "Selecione o serviço primeiro"}</option>
                 {(currentService?.enabledProfessionals ?? []).map((p) => (
                   <option
                     key={p.professionalProfileId}
