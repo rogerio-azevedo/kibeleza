@@ -81,6 +81,8 @@ export function FortnightlySettlementPanel({
   mode,
   canManagePayouts,
   canAdjust,
+  initialProfessionalId,
+  initialFortnightKey,
 }: {
   organizationSlug: string;
   locationSlug: string;
@@ -90,6 +92,8 @@ export function FortnightlySettlementPanel({
   mode: "settlement" | "advances";
   canManagePayouts: boolean;
   canAdjust: boolean;
+  initialProfessionalId?: string;
+  initialFortnightKey?: string;
 }) {
   const router = useRouter();
   const [pending, startTransition] = useTransition();
@@ -100,10 +104,10 @@ export function FortnightlySettlementPanel({
 
   // Estado da prévia de acerto quinzenal
   const [selectedProfId, setSelectedProfId] = useState(
-    workspace.professionals[0]?.id ?? "",
+    workspace.professionals.some(p => p.id === initialProfessionalId) ? initialProfessionalId! : workspace.professionals[0]?.id ?? "",
   );
   const [selectedFortnightKey, setSelectedFortnightKey] = useState(
-    workspace.defaultFortnightKey,
+    workspace.fortnightOptions.some(fn => fn.fortnightKey === initialFortnightKey) ? initialFortnightKey! : workspace.defaultFortnightKey,
   );
   const [preview, setPreview] = useState<FortnightlySettlementPreviewDTO | null>(
     null,

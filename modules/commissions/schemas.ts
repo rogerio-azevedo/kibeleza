@@ -346,6 +346,13 @@ export type CommissionProfessionalSummaryDTO = {
   legacyPendingCents: number;
   legacyPendingCount: number;
   legacyDueHeldCents?: number;
+  /** Preview for a complete fortnight (confirmed deductions + eligible open balances). */
+  settlementSummary?: {
+    consumptionCents: number;
+    advanceCents: number;
+    netCents: number;
+    otherCreditsCents?: number;
+  };
   payableEntryCount: number;
   payableTipCount: number;
   tipsDueCents: number;

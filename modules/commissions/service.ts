@@ -12,6 +12,9 @@ import {
   organizationCommissionSettings,
   persons,
   professionalProfiles,
+  professionalConsumptionDebits,
+  professionalAdvanceInstallments,
+  professionalSettlementAdjustments,
   services,
   staffLocationLinks,
   staffMembers,
@@ -29,6 +32,8 @@ import { uuidParamSchema } from "@/modules/commands/schemas";
 import { hasDateRangeOverlap } from "./engine";
 import { commissionPayoutVersion, tipPayoutVersion } from "./payout-version";
 import { resolveCommissionReportPeriod } from "./period";
+import { getFortnightKeyForDate, parseFortnightKey } from "@/modules/professional-settlement/engine";
+import { calculateCommissionSettlementSummary } from "./settlement-summary";
 import {
   adjustCommissionEntrySchema,
   createCommissionPayoutSchema,
@@ -847,6 +852,11 @@ export async function getCommissionsReport(params: {
   // Agregação no banco, antes de LIMIT/OFFSET, e detalhes na mesma visão
   // transacional (read-only repeatable read). A soma histórica a conciliar é
   // deliberadamente separada de previsão/dívida, inclusive em filtros de status.
+  // Deduções têm competência quinzenal; não atribuir uma quinzena inteira a
+  // um dia, serviço ou status filtrado. Nenhuma ampliação de acesso.
+  const summaryFortnight = parseFortnightKey(getFortnightKeyForDate(startDate));
+  const includeSettlement = canViewAll && !filterServiceId && filterStatus === "all" &&
+    summaryFortnight.startDate === startDate && summaryFortnight.endDate === endDate;
   const paged = await db.transaction(async (tx) => {
     const e = commissionEntries;
     const t = tipPayoutEntries;
@@ -884,7 +894,46 @@ export async function getCommissionsReport(params: {
     const tipRows = await tx.select().from(t).where(and(...tipConditions))
       .orderBy(desc(t.createdAt), desc(t.id))
       .limit(tipPage.pageSize).offset((tipPage.page-1)*tipPage.pageSize);
-    return { entryAgg, tipAgg, entryRows, tipRows, pagination: { entries: entryPage, tips: tipPage } };
+    const debit = professionalConsumptionDebits;
+    const advance = professionalAdvanceInstallments;
+    const payout = commissionPayouts;
+    const adjustment = professionalSettlementAdjustments;
+    const consumptionRows = includeSettlement ? await tx.select({
+      id: debit.professionalProfileId,
+      cents: toNumber(sql<number>`coalesce(sum(${debit.remainingAmountCents}),0)`),
+    }).from(debit).where(and(
+      eq(debit.organizationId, scope.organizationId), eq(debit.locationId, scope.locationId),
+      filterProfId ? eq(debit.professionalProfileId, filterProfId) : undefined,
+      inArray(debit.status, ["open", "partially_deducted"]), lte(debit.occurredDate, endDate),
+    )).groupBy(debit.professionalProfileId) : [];
+    const advanceRows = includeSettlement ? await tx.select({
+      id: advance.professionalProfileId,
+      cents: toNumber(sql<number>`coalesce(sum(${advance.remainingCents}),0)`),
+    }).from(advance).where(and(
+      eq(advance.organizationId, scope.organizationId), eq(advance.locationId, scope.locationId),
+      filterProfId ? eq(advance.professionalProfileId, filterProfId) : undefined,
+      inArray(advance.status, ["open", "partially_deducted"]),
+      lte(advance.targetFortnightKey, summaryFortnight.fortnightKey),
+    )).groupBy(advance.professionalProfileId) : [];
+    const confirmedRows = includeSettlement ? await tx.select({
+      id: payout.professionalProfileId,
+      consumption: toNumber(sql<number>`coalesce(sum(${payout.totalConsumptionDeductionsCents}),0)`),
+      advance: toNumber(sql<number>`coalesce(sum(${payout.totalAdvanceDeductionsCents}),0)`),
+      adjustments: toNumber(sql<number>`coalesce(sum(${payout.totalAdjustmentsCents}),0)`),
+    }).from(payout).where(and(
+      eq(payout.organizationId, scope.organizationId), eq(payout.locationId, scope.locationId),
+      filterProfId ? eq(payout.professionalProfileId, filterProfId) : undefined,
+      eq(payout.status, "confirmed"), eq(payout.fortnightKey, summaryFortnight.fortnightKey),
+    )).groupBy(payout.professionalProfileId) : [];
+    const adjustmentRows = includeSettlement ? await tx.select({
+      id: adjustment.professionalProfileId,
+      amount: adjustment.signedAmountCents,
+    }).from(adjustment).where(and(
+      eq(adjustment.organizationId, scope.organizationId), eq(adjustment.locationId, scope.locationId),
+      filterProfId ? eq(adjustment.professionalProfileId, filterProfId) : undefined,
+      eq(adjustment.status, "open"), lte(adjustment.occurredDate, endDate),
+    )).orderBy(asc(adjustment.occurredDate), asc(adjustment.id)) : [];
+    return { entryAgg, tipAgg, entryRows, tipRows, consumptionRows, advanceRows, confirmedRows, adjustmentRows, pagination: { entries: entryPage, tips: tipPage } };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
   const { entryRows, tipRows, entryAgg, tipAgg, pagination } = paged;
 
@@ -1117,6 +1166,34 @@ export async function getCommissionsReport(params: {
   if (canViewAll) {
     for (const p of unitProfs) {
       if (!filterProfId || p.id === filterProfId) ensureProf(p.id, p.displayName);
+    }
+  }
+
+  if (includeSettlement) {
+    const consumptionByProf = new Map(paged.consumptionRows.map(row => [row.id, row.cents]));
+    const advanceByProf = new Map(paged.advanceRows.map(row => [row.id, row.cents]));
+    const confirmedByProf = new Map(paged.confirmedRows.map(row => [row.id, row]));
+    const adjustmentsByProf = new Map<string, number[]>();
+    for (const row of paged.adjustmentRows) {
+      const values = adjustmentsByProf.get(row.id) ?? [];
+      values.push(row.amount);
+      adjustmentsByProf.set(row.id, values);
+    }
+    for (const item of profMap.values()) {
+      const id = item.professionalProfileId;
+      const confirmed = confirmedByProf.get(id);
+      item.settlementSummary = calculateCommissionSettlementSummary({
+        commissionCents: item.commissionNetCents,
+        dueCents: item.duePendingCents,
+        pendingTipsCents: item.tipsDueCents,
+        settledTipsCents: item.tipsSettledCents,
+        confirmedAdjustmentCents: confirmed?.adjustments ?? 0,
+        openAdjustments: adjustmentsByProf.get(id),
+        openConsumptionCents: consumptionByProf.get(id) ?? 0,
+        openAdvanceCents: advanceByProf.get(id) ?? 0,
+        confirmedConsumptionCents: confirmed?.consumption ?? 0,
+        confirmedAdvanceCents: confirmed?.advance ?? 0,
+      });
     }
   }
 

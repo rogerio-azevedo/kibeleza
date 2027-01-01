@@ -57,11 +57,12 @@ import {
 } from "@/modules/finance/service";
 import { recordCommandPayment } from "@/modules/payments/service";
 import { getOwnAgenda } from "@/modules/professional-portal/service";
+import { getCommissionsReport } from "@/modules/commissions/service";
 import {
   resetAndMigrateTestDatabase,
   truncateOperationalTables,
 } from "@/tests/helpers/test-db";
-import { getFortnightKeyForDate, nextFortnightKey } from "./engine";
+import { getFortnightKeyForDate, nextFortnightKey, parseFortnightKey } from "./engine";
 import {
   cancelProfessionalAdvance,
   confirmFortnightlySettlement,
@@ -908,6 +909,15 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     expect(preview.totalPayoutCents).toBe(0); // Nunca negativo!
     expect(preview.carryForwardDebtCents).toBe(2333); // R$ 33,33 - R$ 10,00
     expect(preview.futureAdvanceInstallmentsCents).toBe(6667); // 3333 + 3334 futuras
+    // A mesma base, sem paginação ou atribuição indevida de abatimentos ao executor.
+    const fn = parseFortnightKey(currentFn);
+    const reportParams = { actor: f.ownerActor, organizationSlug: f.org.slug, locationSlug: f.loc.slug,
+      period: "custom" as const, startDate: fn.startDate, endDate: fn.endDate, pageSize: 25 as const };
+    const getSummary = async () => (await getCommissionsReport(reportParams)).byProfessional.find(p => p.professionalProfileId === f.profB.id)?.settlementSummary;
+    expect(await getSummary()).toEqual({ consumptionCents: 5000, advanceCents: 1000, netCents: 0, otherCreditsCents: 1000 });
+    const partial = await getCommissionsReport({...reportParams, startDate: todayIso, endDate: todayIso});
+    expect(partial.byProfessional.every(p => p.settlementSummary === undefined)).toBe(true);
+
 
     // 4) Rejeita digest desatualizado (409 CONFLICT)
     await expect(
@@ -956,6 +966,8 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     expect(rejected).toHaveLength(1);
 
     const settlementId = fulfilled[0]!.value.settlement.id;
+    expect(await getSummary()).toEqual({ consumptionCents: 5000, advanceCents: 1000, netCents: 0, otherCreditsCents: 1000 });
+
 
     // Adiantamento já teve parcela parcialmente abatida -> NÃO pode mais cancelar!
     await expect(
