@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import type { CommandStatus } from "@/db/schema/commands";
+import type { CommandDisplayStatus } from "@/modules/commands/schemas";
 import { toErrorResponse } from "@/lib/http";
 import { extractClientIp } from "@/modules/auth/rate-limit";
 import { requireAuthenticatedActor } from "@/modules/auth/session";
@@ -16,6 +16,7 @@ const VALID_STATUS_FILTERS = new Set([
   "ready_for_payment",
   "closed",
   "cancelled",
+  "refunded",
 ]);
 
 export async function GET(
@@ -54,7 +55,7 @@ export async function GET(
     const rawStatus = url.searchParams.get("status");
     const status =
       rawStatus && VALID_STATUS_FILTERS.has(rawStatus)
-        ? (rawStatus as CommandStatus | "all")
+        ? (rawStatus as CommandDisplayStatus | "all")
         : null;
 
     const hasPagination = url.searchParams.has("page") || url.searchParams.has("pageSize");

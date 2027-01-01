@@ -59,6 +59,7 @@ import {
 import {
   addCommandItemSchema,
   COMMAND_STATUS_LABELS,
+  getCommandDisplayStatus,
   linkAppointmentsSchema,
   openCommandSchema,
   removeCommandItemSchema,
@@ -1175,8 +1176,11 @@ export async function listLocationCommandsPage(params: {
   }
 
   const conditions = [...baseConditions];
-  if (params.filters?.status && params.filters.status !== "all") {
+  if (params.filters?.status === "refunded") {
+    conditions.push(eq(commands.status, "closed"), eq(commands.financialStatus, "refunded"));
+  } else if (params.filters?.status && params.filters.status !== "all") {
     conditions.push(eq(commands.status, params.filters.status));
+    if (params.filters.status === "closed") conditions.push(ne(commands.financialStatus, "refunded"));
   }
 
   if (
@@ -1237,8 +1241,8 @@ export async function listLocationCommandsPage(params: {
   );
 
   const [statusCounts, [totalRow], historicalProfessionals] = await Promise.all([
-    db.select({ status: commands.status, count: count() })
-      .from(commands).where(and(...baseConditions)).groupBy(commands.status),
+    db.select({ status: commands.status, financialStatus: commands.financialStatus, count: count() })
+      .from(commands).where(and(...baseConditions)).groupBy(commands.status, commands.financialStatus),
     db.select({ total: count() })
       .from(commands).leftJoin(customerProfiles, customerJoin)
       .leftJoin(persons, personJoin).leftJoin(consumerProf, consumerProfJoin).where(and(...conditions)),
@@ -1258,9 +1262,9 @@ export async function listLocationCommandsPage(params: {
       .where(and(...baseConditions, eq(commandItems.status, "active")))
       .orderBy(asc(professionalProfiles.displayName), asc(professionalProfiles.id)),
   ]);
-  const counts = { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0 };
+  const counts = { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0, refunded: 0 };
   for (const row of statusCounts) {
-    counts[row.status] = row.count;
+    counts[getCommandDisplayStatus(row)] += row.count;
     counts.all += row.count;
   }
   const pageSize = params.pageSize ?? 25;

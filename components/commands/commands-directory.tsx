@@ -25,7 +25,7 @@ import { Field } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Sheet } from "@/components/ui/sheet";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import type { CommandKind, CommandStatus } from "@/db/schema/commands";
+import type { CommandKind } from "@/db/schema/commands";
 import { cn } from "@/lib/cn";
 import { formatDateTimePtBr } from "@/lib/format";
 import { formatCurrencyCentsPtBr } from "@/lib/money";
@@ -33,6 +33,9 @@ import { formatMinutesToHHMM } from "@/lib/time-slots";
 import {
   COMMAND_ORIGIN_LABELS,
   COMMAND_STATUS_LABELS,
+  COMMAND_DISPLAY_STATUS_LABELS,
+  getCommandDisplayStatus,
+  type CommandDisplayStatus,
   type CommandListFilters,
   type CommandListPageDTO,
   type GroupableAppointmentDTO,
@@ -48,7 +51,7 @@ const filterControlClassName = "min-w-0 md:min-h-9 md:h-9 md:py-1.5";
 const filterFieldClassName = "min-w-0 space-y-1";
 
 function commandStatusVariant(
-  status: CommandStatus,
+  status: CommandDisplayStatus,
 ): "info" | "warning" | "success" | "destructive" | "outline" {
   switch (status) {
     case "open":
@@ -58,6 +61,7 @@ function commandStatusVariant(
     case "closed":
       return "success";
     case "cancelled":
+    case "refunded":
       return "destructive";
   }
 }
@@ -236,7 +240,7 @@ export function CommandsDirectory({
     setFilterError(null);
     router.push(buildUrl({
       search: String(form.get("busca") ?? ""),
-      status: String(form.get("situacao") ?? "all") as CommandStatus | "all",
+      status: String(form.get("situacao") ?? "all") as CommandDisplayStatus | "all",
       periodMode: mode,
       dateFrom: from,
       dateTo: to,
@@ -635,6 +639,7 @@ export function CommandsDirectory({
                     <option value="ready_for_payment">Prontas para receber ({counts.ready_for_payment.toLocaleString("pt-BR")})</option>
                     <option value="closed">Encerradas ({counts.closed.toLocaleString("pt-BR")})</option>
                     <option value="cancelled">Canceladas ({counts.cancelled.toLocaleString("pt-BR")})</option>
+                    <option value="refunded">Estornadas ({counts.refunded.toLocaleString("pt-BR")})</option>
                   </select>
                 </Field>
 
@@ -753,7 +758,7 @@ export function CommandsDirectory({
                       </TableCell>
                       <TableCell className="px-2 py-1.5 md:px-3">
                         <div className="flex flex-wrap gap-1">
-                          <Badge className="max-w-full whitespace-normal px-1.5 md:px-2.5" variant={commandStatusVariant(cmd.status)}>{COMMAND_STATUS_LABELS[cmd.status]}</Badge>
+                          <Badge className="max-w-full whitespace-normal px-1.5 md:px-2.5" variant={commandStatusVariant(getCommandDisplayStatus(cmd))}>{COMMAND_DISPLAY_STATUS_LABELS[getCommandDisplayStatus(cmd)]}</Badge>
                           <Badge variant="outline">{COMMAND_ORIGIN_LABELS[cmd.originType]}</Badge>
                           {cmd.commandKind === "professional_consumption" ? (
                             <Badge variant="secondary">Consumo prof.</Badge>

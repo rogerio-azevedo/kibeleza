@@ -19,7 +19,7 @@ import {
   listLocationCommandsPage,
   listOwnProfessionalCommandItems,
 } from "@/modules/commands/service";
-import { COMMAND_STATUS_LABELS, uuidParamSchema, type CommandListFilters } from "@/modules/commands/schemas";
+import { COMMAND_DISPLAY_STATUS_LABELS, uuidParamSchema, type CommandListFilters } from "@/modules/commands/schemas";
 import { resolveCommandPeriod } from "@/modules/commands/period";
 import { listEligibleProfessionalsForLocation } from "@/modules/team/service";
 
@@ -87,7 +87,7 @@ async function CommandsPageContent({
         isOwnOnly
         ownProfessionalFound={own.ownProfessionalFound}
         ownItems={own.items}
-        data={{ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1, counts: { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0 }, professionalOptions: [] }}
+        data={{ items: [], total: 0, page: 1, pageSize: 25, totalPages: 1, counts: { all: 0, open: 0, ready_for_payment: 0, closed: 0, cancelled: 0, refunded: 0 }, professionalOptions: [] }}
         filters={{}}
         period={period}
         currentMonth={currentMonth}
@@ -100,7 +100,7 @@ async function CommandsPageContent({
   }
 
   const search = typeof query.busca === "string" ? query.busca.trim().slice(0, 200) : "";
-  const status = typeof query.situacao === "string" && Object.hasOwn(COMMAND_STATUS_LABELS, query.situacao)
+  const status = typeof query.situacao === "string" && Object.hasOwn(COMMAND_DISPLAY_STATUS_LABELS, query.situacao)
     ? query.situacao as CommandListFilters["status"] : "all";
   const commandKind =
     query.tipo === "consumo" ? "professional_consumption" : "customer";

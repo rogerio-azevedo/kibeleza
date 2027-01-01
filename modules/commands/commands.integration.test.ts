@@ -1184,6 +1184,21 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
     );
     expect(linkDenied.status).toBe(403);
   });
+  it("separa estornada de encerrada na listagem, contadores e filtro", async () => {
+    const db=getDb();
+    const base={organizationId:orgA.id,locationId:locA1.id,customerProfileId:customer1Id,originType:"walk_in" as const,status:"closed" as const,openedAt:new Date("2026-07-16T04:00:00Z"),closedAt:new Date("2026-07-16T05:00:00Z")};
+    await db.insert(commands).values([{...base,commandNumber:1,financialStatus:"settled"},{...base,commandNumber:2,financialStatus:"refunded",refundedAt:new Date("2026-07-16T06:00:00Z")}]);
+    const params={params:Promise.resolve({organizationSlug:orgA.slug,locationSlug:locA1.slug})};
+    const list=async(status:string)=>{
+      const res=await listCommandsRoute(jsonReq("http://localhost/api/commands?page=1&status="+status,"GET",recepCookie),params);
+      expect(res.status).toBe(200);return res.json();
+    };
+    const all=await list("all");
+    expect(all.counts).toMatchObject({all:2,closed:1,refunded:1});
+    expect(all.commands).toHaveLength(2);
+    expect((await list("closed")).commands.map((c:{commandNumber:number})=>c.commandNumber)).toEqual([1]);
+    expect((await list("refunded")).commands.map((c:{commandNumber:number})=>c.commandNumber)).toEqual([2]);
+  });
   it("aplica busca, situação, data local e profissional antes da paginação de mais de 120 comandas, preservando escopo", async () => {
     const db = getDb();
     const base = {
@@ -1231,7 +1246,7 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
     const first = await list("page=1&pageSize=50");
     expect(first.total).toBe(131);
     expect(first.totalPages).toBe(3);
-    expect(first.counts).toEqual({ all: 131, open: 128, closed: 1, cancelled: 1, ready_for_payment: 1 });
+    expect(first.counts).toEqual({ all: 131, open: 128, closed: 1, cancelled: 1, ready_for_payment: 1, refunded: 0 });
     expect(first.commands).toHaveLength(50);
     expect(first.commands[0].commandNumber).toBe(131);
     expect(first.professionalOptions).toContainEqual(expect.objectContaining({ professionalProfileId: prof1Id }));
@@ -1306,7 +1321,7 @@ describe("Plano 04A — Comandas, Atendimento, Concorrência, Integridade e Isol
     const dec = "dateFrom=2026-12-01&dateTo=2026-12-31";
     const first = await list(`page=1&pageSize=50&${dec}`);
     expect(first.total).toBe(132);
-    expect(first.counts).toEqual({ all: 132, open: 130, closed: 1, cancelled: 1, ready_for_payment: 0 });
+    expect(first.counts).toEqual({ all: 132, open: 130, closed: 1, cancelled: 1, ready_for_payment: 0, refunded: 0 });
     expect(first.commands[0].commandNumber).toBe(3);
     expect(first.professionalOptions).not.toContainEqual(expect.objectContaining({ professionalProfileId: prof1Id }));
     const last = await list(`page=3&pageSize=50&${dec}`);

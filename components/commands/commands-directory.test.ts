@@ -18,7 +18,7 @@ const defaultProps: ComponentProps<typeof CommandsDirectory> = {
   filters: {}, professionals: [], canManageCommands: true, canManageCustomers: true,
   data: {
     total:1,page:1,pageSize:25,totalPages:1,
-    counts:{all:1,open:1,ready_for_payment:0,closed:0,cancelled:0},
+    counts:{all:1,open:1,ready_for_payment:0,closed:0,cancelled:0,refunded:0},
     professionalOptions:[],
     items:[{
       id:"cmd-synthetic",commandNumber:123,legacyCommandCode:"456",locationId:"unit",locationName:"Matriz",customerProfileId:"customer",customerName:"Cliente Sintético",
@@ -31,6 +31,14 @@ const defaultProps: ComponentProps<typeof CommandsDirectory> = {
 };
 
 describe("Comandas — listagem única e catálogo no menu Produtos", () => {
+  it("distingue comanda estornada da encerrada e oferece filtro próprio", () => {
+    const original=defaultProps.data.items[0];
+    const html=renderToStaticMarkup(createElement(CommandsDirectory,{...defaultProps,data:{...defaultProps.data,items:[{...original,status:"closed",financialStatus:"refunded"}],counts:{all:1,open:0,ready_for_payment:0,closed:0,cancelled:0,refunded:1}}}));
+    expect(html).toContain('value="refunded"');
+    expect(html).toContain('Estornadas (1)');
+    expect(html).toMatch(/>Estornada<\//);
+    expect(html).not.toMatch(/>Encerrada<\//);
+  });
   it("renderiza somente uma tabela responsiva, filtros e ação principal; não renderiza abas, catálogo ou cards duplicados", () => {
     const html=renderToStaticMarkup(createElement(CommandsDirectory,defaultProps));
     expect(html.match(/<table[\s>]/g)).toHaveLength(1);

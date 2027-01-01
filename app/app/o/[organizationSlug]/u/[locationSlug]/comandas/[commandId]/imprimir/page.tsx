@@ -13,7 +13,8 @@ import { getServerSession } from "@/modules/auth/session";
 import { checkLocationAccess } from "@/modules/authorization/service";
 import {
   COMMAND_ITEM_TYPE_LABELS,
-  COMMAND_STATUS_LABELS,
+  COMMAND_DISPLAY_STATUS_LABELS,
+  getCommandDisplayStatus,
   type CommandDetailDTO,
 } from "@/modules/commands/schemas";
 import { getCommandDetail } from "@/modules/commands/service";
@@ -120,7 +121,7 @@ async function CommandPrintContent({
           <div className="flex flex-wrap items-center justify-between gap-2 text-sm pt-1">
             <span>
               <strong>Comanda #{command.commandNumber}</strong> · Situação:{" "}
-              {COMMAND_STATUS_LABELS[command.status]}
+              {COMMAND_DISPLAY_STATUS_LABELS[getCommandDisplayStatus(command)]}
             </span>
             <span className="text-xs text-muted-foreground">
               Aberta em{" "}

@@ -25,6 +25,15 @@ export const COMMAND_STATUS_LABELS: Record<CommandStatus, string> = {
   cancelled: "Cancelada",
 };
 
+export type CommandDisplayStatus = CommandStatus | "refunded";
+export const COMMAND_DISPLAY_STATUS_LABELS: Record<CommandDisplayStatus, string> = {
+  ...COMMAND_STATUS_LABELS,
+  refunded: "Estornada",
+};
+export function getCommandDisplayStatus(command: { status: CommandStatus; financialStatus: CommandFinancialStatus }): CommandDisplayStatus {
+  return command.status === "closed" && command.financialStatus === "refunded" ? "refunded" : command.status;
+}
+
 export const COMMAND_FINANCIAL_STATUS_LABELS: Record<
   CommandFinancialStatus,
   string
@@ -542,7 +551,7 @@ export type CommandSummaryDTO = {
 
 export type CommandListFilters = {
   search?: string | null;
-  status?: CommandStatus | "all" | null;
+  status?: CommandDisplayStatus | "all" | null;
   commandKind?: CommandKind | "all" | null;
   dateIso?: string | null;
   dateFrom?: string | null;
@@ -556,7 +565,7 @@ export type CommandListPageDTO = {
   page: number;
   pageSize: number;
   totalPages: number;
-  counts: Record<CommandStatus | "all", number>;
+  counts: Record<CommandDisplayStatus | "all", number>;
   professionalOptions: { professionalProfileId: string; displayName: string }[];
 };
 
