@@ -948,6 +948,24 @@ export async function getCommissionsReport(params: {
       filterProfId ? eq(payout.professionalProfileId, filterProfId) : undefined,
       eq(payout.status, "confirmed"), eq(payout.fortnightKey, summaryFortnight.fortnightKey),
     )).groupBy(payout.professionalProfileId) : [];
+    // O total líquido do repasse não distingue créditos e débitos compensatórios.
+    // Leia os débitos confirmados pela relação com o repasse, sem multiplicar
+    // as somas de consumo/adiantamento do próprio repasse.
+    const confirmedAdjustmentDebits = includeSettlement ? await tx.select({
+      id: adjustment.professionalProfileId,
+      cents: toNumber(sql<number>`coalesce(sum(-${adjustment.signedAmountCents}),0)`),
+    }).from(adjustment).innerJoin(payout, and(
+      eq(payout.organizationId, adjustment.organizationId),
+      eq(payout.locationId, adjustment.locationId),
+      eq(payout.professionalProfileId, adjustment.professionalProfileId),
+      eq(payout.id, adjustment.appliedPayoutId),
+    )).where(and(
+      eq(adjustment.organizationId, scope.organizationId),
+      eq(adjustment.locationId, scope.locationId),
+      filterProfId ? eq(adjustment.professionalProfileId, filterProfId) : undefined,
+      eq(adjustment.status, "settled"), sql`${adjustment.signedAmountCents} < 0`,
+      eq(payout.status, "confirmed"), eq(payout.fortnightKey, summaryFortnight.fortnightKey),
+    )).groupBy(adjustment.professionalProfileId) : [];
     const adjustmentRows = includeSettlement ? await tx.select({
       id: adjustment.professionalProfileId,
       amount: adjustment.signedAmountCents,
@@ -956,7 +974,7 @@ export async function getCommissionsReport(params: {
       filterProfId ? eq(adjustment.professionalProfileId, filterProfId) : undefined,
       eq(adjustment.status, "open"), lte(adjustment.occurredDate, endDate),
     )).orderBy(asc(adjustment.occurredDate), asc(adjustment.id)) : [];
-    return { entryAgg, tipAgg, entryRows, consumerByCommand, tipRows, consumptionRows, advanceRows, confirmedRows, adjustmentRows, pagination: { entries: entryPage, tips: tipPage } };
+    return { entryAgg, tipAgg, entryRows, consumerByCommand, tipRows, consumptionRows, advanceRows, confirmedRows, confirmedAdjustmentDebits, adjustmentRows, pagination: { entries: entryPage, tips: tipPage } };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
   const { entryRows, consumerByCommand, tipRows, entryAgg, tipAgg, pagination } = paged;
 
@@ -1197,6 +1215,7 @@ export async function getCommissionsReport(params: {
     const consumptionByProf = new Map(paged.consumptionRows.map(row => [row.id, row.cents]));
     const advanceByProf = new Map(paged.advanceRows.map(row => [row.id, row.cents]));
     const confirmedByProf = new Map(paged.confirmedRows.map(row => [row.id, row]));
+    const confirmedAdjustmentDebitByProf = new Map(paged.confirmedAdjustmentDebits.map(row => [row.id, row.cents]));
     const adjustmentsByProf = new Map<string, number[]>();
     for (const row of paged.adjustmentRows) {
       const values = adjustmentsByProf.get(row.id) ?? [];
@@ -1212,6 +1231,7 @@ export async function getCommissionsReport(params: {
         pendingTipsCents: item.tipsDueCents,
         settledTipsCents: item.tipsSettledCents,
         confirmedAdjustmentCents: confirmed?.adjustments ?? 0,
+        confirmedAdjustmentDebitCents: confirmedAdjustmentDebitByProf.get(id) ?? 0,
         openAdjustments: adjustmentsByProf.get(id),
         openConsumptionCents: consumptionByProf.get(id) ?? 0,
         openAdvanceCents: advanceByProf.get(id) ?? 0,

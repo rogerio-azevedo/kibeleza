@@ -181,12 +181,14 @@ export function CommissionsReportManager({
   const summaryTotals = visibility.totals;
   const settlementTotals = visibility.visible.every(p => p.settlementSummary !== undefined)
     ? visibility.visible.reduce((sum,p) => ({
-        consumptionCents: sum.consumptionCents + p.settlementSummary!.consumptionCents,
+        discountCents: sum.discountCents + p.settlementSummary!.consumptionCents + (p.settlementSummary!.adjustmentDebitCents ?? 0),
         advanceCents: sum.advanceCents + p.settlementSummary!.advanceCents,
         netCents: sum.netCents + p.settlementSummary!.netCents,
         otherCreditsCents: sum.otherCreditsCents + (p.settlementSummary!.otherCreditsCents ?? 0),
-      }), {consumptionCents: 0, advanceCents: 0, netCents: 0, otherCreditsCents: 0})
+      }), {discountCents: 0, advanceCents: 0, netCents: 0, otherCreditsCents: 0})
     : undefined;
+  const discountsOf = (p: CommissionProfessionalSummaryDTO) => p.settlementSummary
+    ? p.settlementSummary.consumptionCents + (p.settlementSummary.adjustmentDebitCents ?? 0) : undefined;
   const moneyOrDash = (cents: number | undefined) => cents === undefined ? "—" : formatCurrencyCentsPtBr(cents);
   const sortedProfessionals = [...visibility.visible].sort((a,b)=>
     (sortDirection==="desc" ? b.commissionNetCents-a.commissionNetCents : a.commissionNetCents-b.commissionNetCents) ||
@@ -465,7 +467,7 @@ export function CommissionsReportManager({
     // Direct payouts are not a substitute for the fortnight settlement when
     // abatements or adjustments exist. Keep the legacy reconciliation gate.
     const canDirectPayout = report.canManagePayouts && !held &&
-      p.settlementSummary !== undefined && p.settlementSummary.consumptionCents === 0 &&
+      p.settlementSummary !== undefined && discountsOf(p) === 0 &&
       p.settlementSummary.advanceCents === 0 && !p.settlementSummary.otherCreditsCents &&
       (p.duePendingCents > 0 || p.tipsDueCents > 0) && totalCount > 0 &&
       report.filters.status !== "legacy_pending_reconciliation" && page.count > 0;
@@ -858,7 +860,7 @@ export function CommissionsReportManager({
                   <TableHead className="hidden lg:table-cell text-right">Serviços</TableHead>
                   <TableHead className="hidden lg:table-cell text-right" title="Base de cálculo registrada no snapshot de cada serviço">Base apurada</TableHead>
                   <TableHead className="hidden lg:table-cell text-right" aria-sort={sortDirection==="desc"?"descending":"ascending"}>{sortCommissionButton()}</TableHead>
-                  <TableHead className="hidden lg:table-cell text-right" title="Consumos profissionais abatidos ou previstos na quinzena">Descontos</TableHead>
+                  <TableHead className="hidden lg:table-cell text-right" title="Consumos e demais abatimentos da quinzena; motivo no acerto quinzenal">Descontos</TableHead>
                   <TableHead className="hidden lg:table-cell text-right" title="Parcelas de adiantamentos abatidas ou previstas na quinzena">Adiantamentos</TableHead>
                   <TableHead className="hidden lg:table-cell text-right" title="Apurada mais gorjetas e ajustes quando houver, menos descontos e adiantamentos">Líquido</TableHead>
                   <TableHead className="hidden lg:table-cell w-12 text-right"><span className="sr-only">Ações</span></TableHead>
@@ -876,7 +878,7 @@ export function CommissionsReportManager({
                       {[
                         { label: "Base apurada", cents: summaryTotals.totalBaseCents },
                         { label: "Apurada", cents: summaryTotals.totalCommissionNetCents },
-                        { label: "Descontos", cents: settlementTotals?.consumptionCents, color: "text-warning" },
+                        { label: "Descontos", cents: settlementTotals?.discountCents, color: "text-warning" },
                         { label: "Adiantamentos", cents: settlementTotals?.advanceCents, color: "text-warning" },
                         { label: "Líquido", cents: settlementTotals?.netCents, color: "text-foreground" },
                       ].map(t => <div key={t.label} className="min-w-0">
@@ -884,7 +886,7 @@ export function CommissionsReportManager({
                         <dd className={cn("tabular-nums break-words", t.color)}>{moneyOrDash(t.cents)}</dd>
                       </div>)}
                     </dl>
-                    {settlementTotals?.otherCreditsCents ? <p className="text-xs font-normal text-muted-foreground">Extras inclusos no líquido: {moneyOrDash(settlementTotals.otherCreditsCents)}</p> : null}
+                    {settlementTotals?.otherCreditsCents ? <p className="text-xs font-normal text-muted-foreground">Créditos inclusos no líquido: {moneyOrDash(settlementTotals.otherCreditsCents)}</p> : null}
                     {summaryTotals.unconfiguredCount > 0 ? <p className="mt-1 text-xs font-normal text-warning">{summaryTotals.unconfiguredCount} sem regra</p> : null}
                   </TableCell>
                   <TableCell className="hidden lg:table-cell whitespace-nowrap">
@@ -894,9 +896,9 @@ export function CommissionsReportManager({
                   <TableCell className="hidden lg:table-cell text-right tabular-nums">{visibility.visible.reduce((n,p) => n+p.servicesCount,0).toLocaleString("pt-BR")}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalBaseCents)}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(summaryTotals.totalCommissionNetCents)}</TableCell>
-                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(settlementTotals?.consumptionCents)}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(settlementTotals?.discountCents)}</TableCell>
                   <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(settlementTotals?.advanceCents)}</TableCell>
-                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{moneyOrDash(settlementTotals?.netCents)}{settlementTotals?.otherCreditsCents ? <p className="text-[11px] font-normal text-muted-foreground" title="Gorjetas e ajustes inclusos no líquido">Extras: {moneyOrDash(settlementTotals.otherCreditsCents)}</p> : null}</TableCell>
+                  <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{moneyOrDash(settlementTotals?.netCents)}{settlementTotals?.otherCreditsCents ? <p className="text-[11px] font-normal text-muted-foreground" title="Gorjetas e ajustes inclusos no líquido">Créditos: {moneyOrDash(settlementTotals.otherCreditsCents)}</p> : null}</TableCell>
                   <TableCell className="hidden lg:table-cell" />
                 </TableRow>
                 {sortedProfessionals.map(p=>(
@@ -914,7 +916,7 @@ export function CommissionsReportManager({
                       <dl className="space-y-1">
                         {[
                           ["Apurada",p.commissionNetCents,"text-foreground"],
-                          ["Descontos",p.settlementSummary?.consumptionCents,"text-warning"],
+                          ["Descontos",discountsOf(p),"text-warning"],
                           ["Adiantamentos",p.settlementSummary?.advanceCents,"text-warning"],
                           ["Líquido",p.settlementSummary?.netCents,"text-foreground"],
                         ].map(([label,cents,tone])=>(
@@ -924,22 +926,22 @@ export function CommissionsReportManager({
                           </div>
                         ))}
                       </dl>
-                      {p.settlementSummary?.otherCreditsCents ? <p className="text-xs text-muted-foreground">Extras: {moneyOrDash(p.settlementSummary.otherCreditsCents)}</p> : null}
+                      {p.settlementSummary?.otherCreditsCents ? <p className="text-xs text-muted-foreground">Créditos: {moneyOrDash(p.settlementSummary.otherCreditsCents)}</p> : null}
                       <div className="mt-2">{payoutControl(p)}</div>
                     </TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums">{p.servicesCount}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap">{formatCurrencyCentsPtBr(p.grossBaseCents)}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{formatCurrencyCentsPtBr(p.commissionNetCents)}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(p.settlementSummary?.consumptionCents)}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(discountsOf(p))}</TableCell>
                     <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap text-warning">{moneyOrDash(p.settlementSummary?.advanceCents)}</TableCell>
-                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{moneyOrDash(p.settlementSummary?.netCents)}{p.settlementSummary?.otherCreditsCents ? <p className="text-[11px] font-normal text-muted-foreground" title="Gorjetas e ajustes inclusos no líquido">Extras: {moneyOrDash(p.settlementSummary.otherCreditsCents)}</p> : null}</TableCell>
+                    <TableCell className="hidden lg:table-cell text-right tabular-nums whitespace-nowrap font-semibold">{moneyOrDash(p.settlementSummary?.netCents)}{p.settlementSummary?.otherCreditsCents ? <p className="text-[11px] font-normal text-muted-foreground" title="Gorjetas e ajustes inclusos no líquido">Créditos: {moneyOrDash(p.settlementSummary.otherCreditsCents)}</p> : null}</TableCell>
                     <TableCell className="hidden lg:table-cell w-12 text-right">{payoutControl(p)}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
             </Table>
             <p className="px-3 py-2 text-xs text-muted-foreground">
-              {settlementTotals ? "Líquido após consumos e parcelas; inclui gorjetas e ajustes quando houver. Abatimentos em aberto são estimativas; confira no acerto quinzenal." : "Descontos, adiantamentos e líquido disponíveis para uma quinzena completa, sem filtro de serviço ou status."}
+              {settlementTotals ? "Líquido após descontos e parcelas; inclui gorjetas e créditos quando houver. Abatimentos em aberto são estimativas; confira no acerto quinzenal." : "Descontos, adiantamentos e líquido disponíveis para uma quinzena completa, sem filtro de serviço ou status."}
             </p>
           </Card>
         )

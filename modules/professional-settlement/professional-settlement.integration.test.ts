@@ -67,6 +67,7 @@ import {
   cancelProfessionalAdvance,
   confirmFortnightlySettlement,
   createProfessionalAdvance,
+  createProfessionalSettlementAdjustment,
   getProfessionalSettlementWorkspace,
   previewFortnightlySettlement,
   reverseFortnightlySettlement,
@@ -905,6 +906,14 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
       input: { expectedCommandVersion: pCust.commandVersion },
     });
 
+    // Ajustes de sinais opostos não se escondem na visão resumida.
+    for (const adjustmentKind of ["manual_credit", "manual_debit"] as const) {
+      await createProfessionalSettlementAdjustment({
+        actor: f.ownerActor, organizationSlug: f.org.slug, locationSlug: f.loc.slug,
+        input: { professionalProfileId: f.profB.id, adjustmentKind, amountCents:200,
+          occurredDate:todayIso, reason:"Ajuste sintético para validar resumo separado" },
+      });
+    }
     // Prévia da Bia nesta quinzena
     const preview = await previewFortnightlySettlement({
       actor: f.ownerActor,
@@ -925,7 +934,7 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     const reportParams = { actor: f.ownerActor, organizationSlug: f.org.slug, locationSlug: f.loc.slug,
       period: "custom" as const, startDate: fn.startDate, endDate: fn.endDate, pageSize: 25 as const };
     const getSummary = async () => (await getCommissionsReport(reportParams)).byProfessional.find(p => p.professionalProfileId === f.profB.id)?.settlementSummary;
-    expect(await getSummary()).toEqual({ consumptionCents: 5000, advanceCents: 1000, netCents: 0, otherCreditsCents: 1000 });
+    expect(await getSummary()).toEqual({ consumptionCents: 5000, adjustmentDebitCents: 200, advanceCents: 1000, netCents: 0, otherCreditsCents: 1200 });
     const partial = await getCommissionsReport({...reportParams, startDate: todayIso, endDate: todayIso});
     expect(partial.byProfessional.every(p => p.settlementSummary === undefined)).toBe(true);
 
@@ -977,7 +986,7 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     expect(rejected).toHaveLength(1);
 
     const settlementId = fulfilled[0]!.value.settlement.id;
-    expect(await getSummary()).toEqual({ consumptionCents: 5000, advanceCents: 1000, netCents: 0, otherCreditsCents: 1000 });
+    expect(await getSummary()).toEqual({ consumptionCents: 5000, adjustmentDebitCents: 200, advanceCents: 1000, netCents: 0, otherCreditsCents: 1200 });
 
 
     // Adiantamento já teve parcela parcialmente abatida -> NÃO pode mais cancelar!
@@ -1089,7 +1098,8 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     const compCredits = await db
       .select()
       .from(professionalSettlementAdjustments)
-      .where(eq(professionalSettlementAdjustments.organizationId, f.org.id));
+      .where(and(eq(professionalSettlementAdjustments.organizationId, f.org.id),
+        eq(professionalSettlementAdjustments.adjustmentKind, "consumption_refund_credit")));
     expect(compCredits).toHaveLength(1);
     expect(compCredits[0]).toMatchObject({
       professionalProfileId: f.profB.id,

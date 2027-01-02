@@ -351,6 +351,8 @@ export type CommissionProfessionalSummaryDTO = {
   /** Preview for a complete fortnight (confirmed deductions + eligible open balances). */
   settlementSummary?: {
     consumptionCents: number;
+    /** Abatimentos de ajustes negativos, além do consumo. */
+    adjustmentDebitCents?: number;
     advanceCents: number;
     netCents: number;
     otherCreditsCents?: number;
