@@ -594,6 +594,17 @@ describe("Integração Plano 04J — consumo profissional, abatimento, adiantame
     });
     expect(closed.command.status).toBe("closed");
     expect(closed.command.consumptionSettlementMode).toBe("commission_deduction");
+    const reportScope = { organizationSlug: f.org.slug, locationSlug: f.loc.slug,
+      startDate: todayIso, endDate: todayIso };
+    const managerReport = await getCommissionsReport({ ...reportScope, actor: f.ownerActor });
+    expect(managerReport.entries.find(entry => entry.commandId === cmd.id)).toMatchObject({
+      professionalProfileId: f.profA.id,
+      consumer: { kind: "professional_consumption", name: "Consumidora Bia" },
+      commissionCents: 2500,
+    });
+    const ownReport = await getCommissionsReport({ ...reportScope, actor: f.profAActor });
+    expect(ownReport.entries.find(entry => entry.commandId === cmd.id)?.consumer).toBeUndefined();
+
 
     // Idempotência: retry com mesma chave não duplica débito nem comissão
     const retryClosed = await closeCommandCheckout({

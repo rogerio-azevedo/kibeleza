@@ -1141,6 +1141,7 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     expect(defaultOwn.mode).toBe("own");
     expect(defaultOwn.entries).toHaveLength(1);
     expect(defaultOwn.entries[0].professionalProfileId).toBe(f.profAId);
+    expect(defaultOwn.entries[0].consumer).toBeUndefined();
     expect(defaultOwn.rules).toHaveLength(0);
 
     // 3) Um perfil personalizado redundante não amplia a consulta própria.
@@ -1280,6 +1281,7 @@ describe("Plano 04D — Comissão padrão por serviço, snapshots, políticas, e
     };
     const full=await query();
     expect(full.entries).toHaveLength(400);
+    expect(full.entries[0].consumer).toEqual({kind:"customer",name:"Cliente Demo Teste"});
     expect(full.tips).toHaveLength(300);
     expect(full.pagination.entries.total).toBe(1006);
     expect(full.pagination.tips.total).toBe(360);

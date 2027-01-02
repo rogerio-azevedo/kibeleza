@@ -259,6 +259,8 @@ export type CommissionEntryDTO = {
   payoutVersion: string;
   commandId: string;
   commandNumber: number;
+  /** Contexto da comanda, disponível somente na consulta gerencial. */
+  consumer?: { kind: "customer" | "professional_consumption"; name: string | null };
   commandItemId: string;
   professionalProfileId: string;
   professionalName: string;

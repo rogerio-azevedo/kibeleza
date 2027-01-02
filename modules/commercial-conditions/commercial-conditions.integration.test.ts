@@ -558,6 +558,11 @@ describe("Integração 04K — Condições comerciais especiais, RBAC, revalida�
       expect(row!.commissionCents).toBe(expected);
     }
 
+    // Usa a competência efetivamente gravada pelo fechamento de teste, sem
+    // restringir a execução do teste a dezembro de 2026.
+    const [closedEntry] = await db.select({ occurredDate: commissionEntries.occurredDate })
+      .from(commissionEntries).where(eq(commissionEntries.id, c4.entryId));
+    expect(closedEntry).toBeDefined();
     // Recálculo em massa protege lançamentos 04K (não reaplica 50% sobre R$ 40 nem R$ 50!)
     const recalc = await recalculateCommissions({
       actor: f.ownerActor,
@@ -566,9 +571,9 @@ describe("Integração 04K — Condições comerciais especiais, RBAC, revalida�
       input: {
         operation: "preview",
         filters: {
-          startDate: "2026-12-01",
-          endDate: "2026-12-31",
-          ruleDate: "2026-12-31",
+          startDate: closedEntry!.occurredDate,
+          endDate: closedEntry!.occurredDate,
+          ruleDate: closedEntry!.occurredDate,
           professionalProfileId: null,
           serviceId: null,
         },

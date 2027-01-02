@@ -5,6 +5,8 @@ import { and, asc, desc, eq, exists, gte, inArray, isNull, lte, or, sql } from "
 import { getDb } from "@/db";
 import {
   commissionEntries,
+  commands,
+  customerProfiles,
   COMMISSION_ENTRY_STATUSES,
   commissionPayouts,
   commissionRules,
@@ -891,6 +893,27 @@ export async function getCommissionsReport(params: {
     const entryRows = await tx.select().from(e).where(and(...entryConditions))
       .orderBy(desc(e.closedAt), desc(e.createdAt), desc(e.id))
       .limit(entryPage.pageSize).offset((entryPage.page-1)*entryPage.pageSize);
+    // Enriquecimento da página, sem alterar agregações, filtros ou apurações.
+    // A identidade de quem consumiu só é enviada à consulta gerencial.
+    const commandIds = [...new Set(entryRows.map(row => row.commandId))];
+    const consumerRows = canViewAll && commandIds.length > 0 ? await tx.select({
+      commandId: commands.id,
+      kind: commands.commandKind,
+      customerName: persons.fullName,
+      professionalName: professionalProfiles.displayName,
+    }).from(commands)
+      .leftJoin(customerProfiles, and(eq(customerProfiles.organizationId, commands.organizationId),
+        eq(customerProfiles.id, commands.customerProfileId)))
+      .leftJoin(persons, and(eq(persons.organizationId, customerProfiles.organizationId),
+        eq(persons.id, customerProfiles.personId)))
+      .leftJoin(professionalProfiles, and(eq(professionalProfiles.organizationId, commands.organizationId),
+        eq(professionalProfiles.id, commands.consumerProfessionalProfileId)))
+      .where(and(eq(commands.organizationId, scope.organizationId),
+        eq(commands.locationId, scope.locationId), inArray(commands.id, commandIds))) : [];
+    const consumerByCommand = new Map(consumerRows.map(row => [row.commandId, {
+      kind: row.kind,
+      name: row.kind === "professional_consumption" ? row.professionalName : row.customerName,
+    }]));
     const tipRows = await tx.select().from(t).where(and(...tipConditions))
       .orderBy(desc(t.createdAt), desc(t.id))
       .limit(tipPage.pageSize).offset((tipPage.page-1)*tipPage.pageSize);
@@ -933,9 +956,9 @@ export async function getCommissionsReport(params: {
       filterProfId ? eq(adjustment.professionalProfileId, filterProfId) : undefined,
       eq(adjustment.status, "open"), lte(adjustment.occurredDate, endDate),
     )).orderBy(asc(adjustment.occurredDate), asc(adjustment.id)) : [];
-    return { entryAgg, tipAgg, entryRows, tipRows, consumptionRows, advanceRows, confirmedRows, adjustmentRows, pagination: { entries: entryPage, tips: tipPage } };
+    return { entryAgg, tipAgg, entryRows, consumerByCommand, tipRows, consumptionRows, advanceRows, confirmedRows, adjustmentRows, pagination: { entries: entryPage, tips: tipPage } };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });
-  const { entryRows, tipRows, entryAgg, tipAgg, pagination } = paged;
+  const { entryRows, consumerByCommand, tipRows, entryAgg, tipAgg, pagination } = paged;
 
   const [payoutRows, unitProfs, orgServices, rules] = await Promise.all([
       db
@@ -1018,6 +1041,7 @@ export async function getCommissionsReport(params: {
     payoutVersion: commissionPayoutVersion(e),
     commandId: e.commandId,
     commandNumber: e.commandNumberSnapshot,
+    consumer: consumerByCommand.get(e.commandId),
     commandItemId: e.commandItemId,
     professionalProfileId: e.professionalProfileId,
     professionalName: e.professionalNameSnapshot,

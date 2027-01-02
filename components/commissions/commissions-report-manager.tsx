@@ -989,6 +989,17 @@ export function CommissionsReportManager({
                         <Badge variant="warning">Não configurada</Badge>
                       ) : null}
                     </div>
+                    {e.consumer ? (
+                      <div className="flex flex-wrap items-center gap-1.5 text-muted-foreground">
+                        <span>
+                          {e.consumer.kind === "professional_consumption" ? "Consumo de: " : "Cliente: "}
+                          <strong className="text-foreground">{e.consumer.name ?? "Não identificado"}</strong>
+                        </span>
+                        {e.consumer.kind === "professional_consumption" ? (
+                          <Badge variant="info">Profissional</Badge>
+                        ) : null}
+                      </div>
+                    ) : null}
                     <p className="text-muted-foreground">
                       Profissional: <strong>{e.professionalName}</strong> ·
                       Data: {e.occurredDate} · Origem:{" "}
